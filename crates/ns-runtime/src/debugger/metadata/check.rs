@@ -53,9 +53,8 @@ impl Interpreter {
     /// of the statement around its block, every jump from within a record
     /// landing in it, at its end or in another record of its statement;
     /// and every record is an item of the body or of a block it lowers
-    /// inline. A temporary
-    /// shown while its inlined block runs is followed by the claim that
-    /// hides it elsewhere. Answers how many bodies it checked, or the
+    /// inline. A fallback closure's body is its arm lowered inline and
+    /// nothing else: its records are held as an inline block's are. Answers how many bodies it checked, or the
     /// first failure.
     ///
     /// A level is compiled again under the interpreter's lowering, and
@@ -155,8 +154,8 @@ fn check_every_level(mutator: &mut Mutator<'_>, shipped: bool) -> Result<usize, 
 }
 
 /// One body to check: the side that holds it, the member it belongs to,
-/// and the `local_count` of each body lexically around it, innermost
-/// first, which its `Outer` places reach.
+/// and the `local_count` of each body lexically around it that is no
+/// fallback closure's, innermost first, which its `Outer` places reach.
 struct Checked {
     code: Rc<CompiledCode>,
     side: Rc<Mixin>,
@@ -258,10 +257,10 @@ fn check_level(
 /// creates, transitively, each once.
 fn collect_side(side: &Rc<Mixin>, bodies: &mut Vec<Checked>, seen: &mut HashSet<usize>) {
     let mut roots: Vec<(Rc<CompiledCode>, Member)> = Vec::new();
-    for (selector, entry) in &side.methods {
+    for (selector, entry) in side.methods_in_source_order() {
         match entry {
             MethodEntry::Compiled(method) => {
-                roots.push((Rc::clone(&method.code), Member::Method(*selector)));
+                roots.push((Rc::clone(&method.code), Member::Method(selector)));
             }
             MethodEntry::Factory(factory) => {
                 roots.push((Rc::clone(&factory.code), Member::Factory));
@@ -288,9 +287,15 @@ fn collect_side(side: &Rc<Mixin>, bodies: &mut Vec<Checked>, seen: &mut HashSet<
             if !seen.insert(address(&code)) {
                 continue;
             }
-            let inside: Rc<[u16]> = std::iter::once(code.local_count)
-                .chain(enclosing.iter().copied())
-                .collect();
+            // No step outward counts a fallback closure's body, so a block
+            // has the same bodies around it whichever makes it.
+            let inside: Rc<[u16]> = if code.stands_in() {
+                Rc::clone(&enclosing)
+            } else {
+                std::iter::once(code.local_count)
+                    .chain(enclosing.iter().copied())
+                    .collect()
+            };
             pending.extend(
                 code.body()
                     .created_blocks()
@@ -424,6 +429,10 @@ fn body_items(
     text: &str,
     dialect: ast::Dialect,
 ) -> Result<Vec<Span>, String> {
+    // The arm a fallback closure's body lowers is an inline block of it.
+    if body.code.stands_in() {
+        return Ok(Vec::new());
+    }
     if !body.enclosing.is_empty() {
         return block_items(declaration, text, dialect, body.code.source);
     }
@@ -788,6 +797,65 @@ fn check_inline_copy(
     Ok(from_the_first || items.is_empty())
 }
 
+/// Holds the body `code` of a fallback closure to its arm's text: it is the
+/// arm lowered as an inline block, over the whole body
+/// (`Lowerer::lower_arm`), and the return of its value, unless the arm
+/// returned itself. Answers what `check_inline_copy` does.
+fn check_arm(
+    code: &CompiledCode,
+    metadata: &BodyMetadata,
+    text: &str,
+    dialect: ast::Dialect,
+) -> Result<bool, String> {
+    let length = u32::try_from(code.instruction_count()).map_err(|_| "too many instructions")?;
+    let mut arm = inline_block(text, dialect, metadata.source)?;
+    let returns_the_value = length > 0
+        && matches!(
+            code.instruction(length as usize - 1),
+            Instruction::ImplicitReturn { .. }
+        );
+    arm.answers_nil &= returns_the_value;
+    check_inline_copy(
+        code,
+        metadata,
+        &arm,
+        &(0..length - u32::from(returns_the_value)),
+    )
+}
+
+/// The registers of the frame the fallback closure's body `code` stands in
+/// for whose values the blocks made in it are handed: each loaded with a
+/// `LoadOuterLocal` right before the `MakeClosure` that hands it on, in this
+/// body or in a fallback closure's it makes, each read once.
+fn copied_through(code: &CompiledCode) -> HashSet<u16> {
+    let mut registers = HashSet::new();
+    let mut visited = HashSet::new();
+    let mut pending = vec![code.clone()];
+    while let Some(code) = pending.pop() {
+        let mut loaded: HashMap<u16, u16> = HashMap::new();
+        for instruction in code.instructions() {
+            match instruction {
+                Instruction::LoadOuterLocal {
+                    destination, index, ..
+                } => {
+                    loaded.insert(destination, index);
+                }
+                Instruction::MakeClosure {
+                    copied, code: made, ..
+                } => {
+                    registers.extend(copied.iter().filter_map(|copy| loaded.get(copy)));
+                    loaded.clear();
+                    if made.stands_in() && visited.insert(address(&made)) {
+                        pending.push((*made).clone());
+                    }
+                }
+                _ => loaded.clear(),
+            }
+        }
+    }
+    registers
+}
+
 /// Whether `instruction`, in an inline block's copy, may lie in none of
 /// the copy's statement records: what the lowering emits around the
 /// block's items rather than within one (`Lowerer::lower_inline_block_body`,
@@ -906,6 +974,10 @@ fn check_inline_records(
         let Some(block) = innermost_block(nested.span) else {
             continue;
         };
+        // The arm of a fallback closure's body is lowered in no statement.
+        if code.stands_in() && block == code.source {
+            continue;
+        }
         let around = metadata
             .statements
             .iter()
@@ -1240,12 +1312,16 @@ fn check_body(
     // block it lowers inline, whose copies `check_inline_copy` held to
     // its items.
     let expected = body_items(body, declaration, text, dialect)?;
+    if code.stands_in() && !check_arm(code, metadata, text, dialect)? {
+        return Err("the fallback closure's body does not hold all its arm's statements".into());
+    }
     let inline_blocks: Vec<Span> = metadata
         .block_sends
         .iter()
         .flat_map(|entry| entry.blocks.iter())
         .filter(|taken| matches!(taken.place, BlockPlace::Inline(_)))
         .map(|taken| taken.span)
+        .chain(code.stands_in().then_some(metadata.source))
         .collect();
     for (index, statement) in metadata.statements.iter().enumerate() {
         if metadata.statements[index + 1..].contains(statement) {
@@ -1273,8 +1349,9 @@ fn check_body(
     }
     // Around them the body holds only what its lowering emits outside a
     // statement (`is_body_start`, `is_body_end`); a factory's body is
-    // synthesized whole.
-    if !factory {
+    // synthesized whole, and a fallback closure's is its arm
+    // (`check_arm`).
+    if !factory && !code.stands_in() {
         let instruction_at = |index: u32| code.instruction(index as usize);
         let index = u32::from(length > 0 && is_body_start(&instruction_at(0)));
         let own_start = own
@@ -1303,12 +1380,37 @@ fn check_body(
         ));
     }
     // Each of them is the statement the lowering ran, the range a step
-    // stops at: the body's statement ranges, one each, in order.
+    // stops at: the body's statement ranges, one each, in order. A fallback
+    // closure's body has its arm's items for them, one of a second copy
+    // with two ranges.
+    if code.stands_in() {
+        let mut measured: Vec<_> = item_ranges
+            .iter()
+            .filter(|item| item.block == metadata.source)
+            .map(|item| {
+                (
+                    item.instructions.start as usize,
+                    item.instructions.end as usize,
+                )
+            })
+            .collect();
+        let mut ranges: Vec<_> = lowered_ranges
+            .iter()
+            .map(|(_, range)| (range.start, range.end))
+            .collect();
+        measured.sort_unstable();
+        ranges.sort_unstable();
+        if measured != ranges {
+            return Err(format!(
+                "the fallback closure's statement ranges {ranges:?} are not its arm's items', {measured:?}"
+            ));
+        }
+    }
     let lowered = lowered_ranges.iter().map(|(_, range)| range.clone());
     let own_ranges = own.iter().map(|statement| {
         statement.instructions.start as usize..statement.instructions.end as usize
     });
-    if !own_ranges.eq(lowered) {
+    if !code.stands_in() && !own_ranges.eq(lowered) {
         return Err(format!(
             "the body's own statement records {:?} are not its statement ranges {:?}",
             own.iter()
@@ -1364,43 +1466,36 @@ fn check_body(
             ))
         }
     };
-    // The lookup by name takes the first entry of a name a frame shows:
-    // an inlined temporary read in the lowering frame only while it
-    // stands in the block (`VariableEntry::while_its_block_runs`) is
-    // followed, before any other entry of its name, by its claim -- an
-    // entry `Nowhere` of the same name and depth -- so that where it is
-    // hidden no variable further out stands in for it; and a claim names
-    // an enclosing frame's temporary, unscoped and copied by nothing.
-    for (index, variable) in metadata.variables.iter().enumerate() {
-        if variable.place == VariablePlace::Nowhere
-            && (variable.depth == 0
-                || variable.scope.is_some()
-                || !variable.copied_by.is_empty()
-                || variable.while_its_block_runs)
+    let enclosing = metadata.enclosing.list();
+    if enclosing.iter().any(|variable| variable.depth == 0)
+        || metadata.variables.iter().any(|variable| variable.depth > 0)
+    {
+        return Err("a variable stands in the wrong one of the body's two tables".to_string());
+    }
+    for variable in metadata.variables.iter().chain(&enclosing) {
+        // The place `Maker` says that a temporary of an inlined block around
+        // the body is where the frame that made the closure keeps it: only
+        // such a one is looked for there, by its block. And a stop alone
+        // says that a variable is nowhere.
+        if variable.place == VariablePlace::Maker
+            && (variable.depth == 0 || variable.block.is_none())
         {
             return Err(format!(
-                "the claim of {} is no enclosing frame's unscoped temporary",
+                "the variable {} is left to the closure's maker, but is no temporary of an inlined block around the body",
                 variable.name
             ));
         }
-        if !variable.while_its_block_runs {
-            continue;
+        if variable.place == VariablePlace::Nowhere {
+            return Err(format!("the variable {} is nowhere", variable.name));
         }
-        let next = metadata.variables[index + 1..].iter().find(|other| {
-            other.name == variable.name
-                && !(other.while_its_block_runs && other.depth == variable.depth)
-        });
-        let claimed = next.is_some_and(|other| {
-            other.place == VariablePlace::Nowhere && other.depth == variable.depth
-        });
-        if !claimed {
+        // An inlined block's temporary is in scope over its block and no
+        // other variable over less than the body.
+        if variable.depth == 0 && variable.block.is_some() != variable.scope.is_some() {
             return Err(format!(
-                "the variable {}, shown only while its block runs, is not followed by its claim",
+                "the variable {} has a block without a scope, or a scope without a block",
                 variable.name
             ));
         }
-    }
-    for variable in &metadata.variables {
         if usize::from(variable.depth) > depth {
             return Err(format!(
                 "the variable {} is declared {} scopes out, past the lexical depth {depth}",
@@ -1411,10 +1506,12 @@ fn check_body(
         // A range past the body, or an enclosing frame's variable with one,
         // would show a temporary where its block's instructions are not --
         // or hide it where they are: only a block the body lowers inline
-        // bounds a variable's scope, and its end, which a frame waiting on
-        // the block's last send stands at, is an instruction of the body.
+        // bounds a variable's scope. Its end, which a frame waiting on the
+        // block's last send stands at, is an instruction of the body, or
+        // the body's end where a fallback closure's arm ends in a return,
+        // past which no frame stands.
         if let Some(scope) = &variable.scope
-            && (variable.depth != 0 || scope.start > scope.end || scope.end >= length)
+            && (variable.depth != 0 || scope.start > scope.end || scope.end > length)
         {
             return Err(format!(
                 "the variable {} is in scope over {scope:?}, not instructions of the body's own",
@@ -1439,7 +1536,9 @@ fn check_body(
                 .filter(|index| {
                     matches!(
                         code.instruction(*index as usize),
-                        Instruction::MakeClosure { copied, .. } if copied.contains(&register)
+                        Instruction::MakeClosure { copied, code, .. }
+                            if copied.contains(&register)
+                                || code.stands_in() && copied_through(&code).contains(&register)
                     )
                 })
                 .collect();
@@ -1465,7 +1564,7 @@ fn check_body(
                     register_below(register, outer_local_count(hops)?, &what)?;
                 }
             },
-            VariablePlace::Nowhere => {}
+            VariablePlace::Maker | VariablePlace::Nowhere => {}
         }
     }
 
@@ -1493,7 +1592,7 @@ mod tests {
 
     use indoc::indoc;
 
-    use super::super::{BlockSendEntry, TakenBlock};
+    use super::super::{BlockSendEntry, EnclosingVariables, TakenBlock, VariableEntry};
     use super::*;
     use crate::bytecode::CallSite;
 
@@ -1627,13 +1726,11 @@ mod tests {
                 copied_by_no_closure.variables[0].copied_by = Box::new([length - 1]);
                 broken.push(("a variable copied by no closure", copied_by_no_closure));
 
-                let enclosing = metadata
-                    .variables
-                    .iter()
-                    .position(|variable| variable.depth > 0)
-                    .expect("the method's variables");
+                let mut listed = metadata.enclosing.list();
+                assert!(!listed.is_empty(), "the method's variables");
+                listed[0].copied_by = Box::new([0]);
                 let mut enclosing_copied = metadata.clone();
-                enclosing_copied.variables[enclosing].copied_by = Box::new([0]);
+                enclosing_copied.enclosing = EnclosingVariables::Listed(listed.into());
                 broken.push(("an enclosing variable copied by a closure", enclosing_copied));
 
                 let taking = |place: BlockPlace, after: u32| {
@@ -1752,7 +1849,7 @@ mod tests {
     // spec: vm.compiler.debug-tables-describe-their-body
     // spec: vm.compiler.inlined-temporaries-fresh
     #[test]
-    fn a_temporary_shown_while_its_block_runs_without_its_claim_fails_the_check() {
+    fn a_variable_wrongly_left_to_the_closures_maker_fails_the_check() {
         let mut interpreter = loaded_from(CLAIMED, Lowering::Optimized);
         interpreter.enter(|mutator| {
             let root = mutator
@@ -1762,9 +1859,8 @@ mod tests {
                 .filter_map(|id| Some((id, mutator.heap.mixin(id)?)))
                 .find(|(_, mixin)| mixin.name.as_str() == "Root" && !mixin.shipped)
                 .expect("the module's root");
-            // The block the method makes in the inlined block -- not the
-            // fallback closure of the conditional, nor the twin that
-            // closure makes.
+            // The block made in the inlined block, by the method or by the
+            // conditional's fallback closure, not that closure.
             let block = level_bodies(mutator, root.0, &root.1)
                 .into_iter()
                 .find(|body| {
@@ -1782,39 +1878,34 @@ mod tests {
             .clone();
             assert_eq!(check_tables(&block, &metadata, CLAIMED, &ranges), Ok(()));
             let turn = Symbol::intern("turn");
-            let shown = metadata
-                .variables
+            let listed = metadata.enclosing.list();
+            let left = listed
                 .iter()
-                .position(|variable| variable.name == turn && variable.while_its_block_runs)
-                .expect("turn is shown while its block runs");
-            let claim = metadata
-                .variables
-                .iter()
-                .position(|variable| {
-                    variable.name == turn && variable.place == VariablePlace::Nowhere
-                })
-                .expect("turn is claimed");
-            assert!(shown < claim, "the claim follows the entry");
-            let mut broken: Vec<(&str, BodyMetadata)> = Vec::new();
-
-            let mut unclaimed = metadata.clone();
-            let mut variables = unclaimed.variables.to_vec();
-            variables.remove(claim);
-            unclaimed.variables = variables.into();
-            broken.push(("the claim left out", unclaimed));
-
-            let mut claimed_first = metadata.clone();
-            let mut variables = claimed_first.variables.to_vec();
-            let moved = variables.remove(claim);
-            variables.insert(shown, moved);
-            claimed_first.variables = variables.into();
-            broken.push(("the claim before the entry", claimed_first));
-
-            let mut claimed_at_home = metadata.clone();
-            let mut variables = claimed_at_home.variables.to_vec();
-            variables[claim].depth = 0;
-            claimed_at_home.variables = variables.into();
-            broken.push(("a claim of the body's own", claimed_at_home));
+                .position(|variable| variable.name == turn)
+                .expect("the block sees turn");
+            assert_eq!(listed[left].place, VariablePlace::Maker);
+            let changed = |change: &dyn Fn(&mut VariableEntry)| {
+                let mut listed = listed.clone();
+                change(&mut listed[left]);
+                BodyMetadata {
+                    enclosing: EnclosingVariables::Listed(listed.into()),
+                    ..metadata.clone()
+                }
+            };
+            let broken = [
+                (
+                    "a frame's own variable left to the maker",
+                    changed(&|variable| variable.block = None),
+                ),
+                (
+                    "a variable of the body's own left to the maker",
+                    changed(&|variable| variable.depth = 0),
+                ),
+                (
+                    "a variable nowhere",
+                    changed(&|variable| variable.place = VariablePlace::Nowhere),
+                ),
+            ];
 
             for (what, broken) in broken {
                 assert!(

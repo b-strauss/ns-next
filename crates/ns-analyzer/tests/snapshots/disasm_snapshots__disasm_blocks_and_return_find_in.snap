@@ -2,29 +2,29 @@
 source: crates/ns-analyzer/tests/disasm_snapshots.rs
 expression: "disasm(\"language/block/blocks_and_return\", &[\"find:in:\"])"
 ---
-method find:in: (args 2, registers 17)
-   0   stmt 0  MakeClosure r15, [:each] -> copying r0
-        block block (args 1, registers 20)
-           0   stmt 0  IntegerBinary Equal r16 <- r0, r14 else -> 2
+method find:in: (args 2, registers 18)
+   0   stmt 0  MakeClosure r16, [:each] -> copying r0
+        block block (args 1, registers 21)
+           0   stmt 0  IntegerBinary Equal r17 <- r0, r15 else -> 2
            1   stmt 0  Jump -> 3
-           2   stmt 0  SendPublic r16 <- r0 #= (r15 <- r14) @0
-           3   stmt 0  JumpIfNotBoolean r16 -> 13
-           4   stmt 0  BranchIfFalse r16 -> 10
-           5   stmt 0  LoadLiteral r18, 'found'
-           6   stmt 0  NonLocalReturn r18
-           7   stmt 0  LoadLiteral r19, nil
-           8   stmt 0  Move r17, r19
+           2   stmt 0  SendPublic r17 <- r0 #= (r16 <- r15) @0
+           3   stmt 0  JumpIfNotBoolean r17 -> 13
+           4   stmt 0  BranchIfFalse r17 -> 10
+           5   stmt 0  LoadLiteral r19, 'found'
+           6   stmt 0  NonLocalReturn r19
+           7   stmt 0  LoadLiteral r20, nil
+           8   stmt 0  Move r18, r20
            9   stmt 0  Jump -> 16
-          10   stmt 0  LoadLiteral r18, nil
-          11   stmt 0  Move r17, r18
+          10   stmt 0  LoadLiteral r19, nil
+          11   stmt 0  Move r18, r19
           12   stmt 0  Jump -> 16
-          13   stmt 0  MakeClosure r18, [] ->
-                block block (args 0, registers 14)
-                   0   stmt 0  LoadLiteral r13, 'found'
-                   1   stmt 0  NonLocalReturn r13
-          14   stmt 0  SendPublic r19 <- r16 #ifTrue: (r18) @1
-          15   stmt 0  Move r17, r19
-          16        -  ImplicitReturn r17
-   1   stmt 0  SendPublic r16 <- r1 #do: (r15) @2
-   2   stmt 1  LoadLiteral r15, 'not found'
-   3   stmt 1  Return r15
+          13   stmt 0  MakeClosure r19, [] ->
+                block block (args 0, registers 15)
+                   0   stmt 0  LoadLiteral r14, 'found'
+                   1   stmt 0  NonLocalReturn r14
+          14   stmt 0  SendPublic r20 <- r17 #ifTrue: (r19) @1
+          15   stmt 0  Move r18, r20
+          16        -  ImplicitReturn r18
+   1   stmt 0  SendPublic r17 <- r1 #do: (r16) @2
+   2   stmt 1  LoadLiteral r16, 'not found'
+   3   stmt 1  Return r16

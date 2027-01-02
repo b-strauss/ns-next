@@ -88,6 +88,12 @@ pub enum ProfileKind {
     /// An outer-local instruction's site was written afresh
     /// (`outer-local-site`).
     OuterLocalSite,
+    /// A register of an activation that has its registers off the stack was
+    /// read or stored by an outer-local instruction (`outer-local`).
+    OuterLocal,
+    /// An exit a collection may be behind asked whether its frames stand
+    /// through it (`stands`).
+    Stands,
     /// A future's forcing was decided (`forcing`).
     Forcing,
     /// A non-local return set out on its cut (`cut`).
@@ -108,6 +114,10 @@ pub enum ProfileKind {
     /// interpreter ran the send again (`push-refused:<stub>`), by what
     /// refused it.
     PushRefused(DeclinedStub),
+    /// A compiled call of a callee without machine code, which the interpreter
+    /// ran above its caller (`call-interpreted:<stub>`), by what the call
+    /// reached.
+    CallInterpreted(DeclinedStub),
     /// The interpreter made a send, counted at its site by how it was
     /// decided and run (`interpreted-send:<outcome>`).
     InterpretedSend(SendOutcome),
@@ -140,6 +150,8 @@ impl ProfileKind {
             ProfileKind::Divorce => "divorce",
             ProfileKind::ClosureSite => "closure-site",
             ProfileKind::OuterLocalSite => "outer-local-site",
+            ProfileKind::OuterLocal => "outer-local",
+            ProfileKind::Stands => "stands",
             ProfileKind::Forcing => "forcing",
             ProfileKind::Cut => "cut",
             ProfileKind::CutFrame => "cut-frame",
@@ -148,6 +160,7 @@ impl ProfileKind {
             ProfileKind::Budget => "budget",
             ProfileKind::Exit(_) => "exit",
             ProfileKind::PushRefused(_) => "push-refused",
+            ProfileKind::CallInterpreted(_) => "call-interpreted",
             ProfileKind::InterpretedSend(_) => "interpreted-send",
             ProfileKind::InterpretedEntry(_) => "interpreted-entry",
             ProfileKind::OptimizedSwitchRefused(_) => "optimized-switch-refused",
@@ -165,7 +178,9 @@ impl ProfileKind {
                 Some(mirror_entry(row).selector)
             }
             ProfileKind::Exit(exit) => Some(exit.name()),
-            ProfileKind::PushRefused(stub) => Some(stub.name()),
+            ProfileKind::PushRefused(stub) | ProfileKind::CallInterpreted(stub) => {
+                Some(stub.name())
+            }
             ProfileKind::InterpretedSend(outcome) => Some(outcome.name()),
             ProfileKind::InterpretedEntry(state) => Some(state.name()),
             ProfileKind::OptimizedSwitchRefused(reason) => Some(reason.name()),
@@ -181,6 +196,8 @@ impl ProfileKind {
             | ProfileKind::Divorce
             | ProfileKind::ClosureSite
             | ProfileKind::OuterLocalSite
+            | ProfileKind::OuterLocal
+            | ProfileKind::Stands
             | ProfileKind::Forcing
             | ProfileKind::Cut
             | ProfileKind::CutFrame
@@ -266,6 +283,9 @@ pub enum ProfileExit {
     /// An allocation of optimized code found eden without room under its
     /// limit, no speculation failing (`eden-full`).
     EdenFull,
+    /// A frame whose code was given up while it waited left it at its
+    /// callee's return (`left-at-return`).
+    LeftAtReturn,
 }
 
 impl ProfileExit {
@@ -279,6 +299,7 @@ impl ProfileExit {
             ProfileExit::Trap => "trap",
             ProfileExit::BudgetSpent => "budget-spent",
             ProfileExit::EdenFull => "eden-full",
+            ProfileExit::LeftAtReturn => "left-at-return",
         }
     }
 }
@@ -869,7 +890,7 @@ pub(crate) fn deliver(mutator: &mut Mutator<'_>) -> bool {
 /// stop an unchecked evaluation comes back to is entered again through a
 /// safepoint whose first flush named what the evaluation counted at. A
 /// code-zone
-/// compaction, `free_dead_bodies` and a moved feedback base free machine
+/// compaction, `unlink_dead_bodies` and a freed feedback range free machine
 /// code, never a body; an install's commit supersedes a mixin without
 /// dropping it.
 pub(crate) fn at_flush(

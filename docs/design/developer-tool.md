@@ -307,11 +307,11 @@ stale. x64 is written in Intel syntax, AArch64 in the architecture's.
 and, if the frame goes on in machine code, that code's listing, in the
 format `--print-bytecode` and `--print-code` print, each marked where
 the frame stands -- the bytecode at the instruction the frame is at,
-the machine code where the call the frame waits on returns. A stopped
-frame goes on in its body's baseline code or, reified, in its twin,
-never in an optimized copy, since a frame that goes on mid-body goes on
-in the baseline code ([execution.md](execution.md), "The optimizing
-tier's foundation"); so the listing is one of those two. The MCP
+the machine code where the call the frame waits on returns. A frame below
+the topmost stands in the code that called ([execution.md](execution.md),
+"A stop leaves the frames standing") and goes on there, in its body's
+baseline code, in its twin or in an optimized copy, which it may have been
+inlined into; the listing is that code's. The MCP
 server's tool `debug_code` passes the text on, a window of its lines
 (decision 38). DAP's `disassemble`
 request is built on memory addresses
@@ -782,7 +782,8 @@ it had not received; no category and no printing is no tracing.
   it meanwhile. **A leaf of machine code only records**
   (`r[vm.machine.tracing-changes-nothing]`;
   `jit::after_compile_trigger_in_leaf`): a flush runs the host's sink,
-  which must not run with machine code's frames on the native stack, so
+  which must not run while machine code waits for a leaf, across whose
+  shim a sink's panic would unwind, so
   the sink is called outside machine code only. A leaf's events wait
   for the next safepoint or host return the run reaches on its own, and
   no safepoint is requested for them: tracing must not change what it
@@ -855,34 +856,34 @@ the braces holding the comma and the spaces.
 | `compile` | `compiled-twin bytes=` | The body's reifying twin installed (`jit::compile_twin`). |
 | `compile` | `refused trigger= reason=` | No baseline code, for good but for `zone-full`, after which the body counts its entries again: `jit-off`, `too-many-instructions`, `unassembled`, `zone-full`, `too-large`, `exits-at-once` (`CompileRefusal::from_refusal`). |
 | `compile` | `held trigger= reason=` | A body that came due was not tried: `zone-full`, the exhausted zone is known to have no room for it (`jit::hold_compile_of`). Its first hold since it was last compiled only, not every entry the zone holds it at. |
-| `compile` | `held-twin reason=` | A frame needed the body's baseline twin, which the exhausted zone holds likewise; the frame goes on interpreted. An optimized twin's hold is `optimized-twin-held`, under `optimize`. |
+| `compile` | `held-twin reason=` | A frame needed the body's baseline twin, which the exhausted zone holds likewise; the frame goes on interpreted. |
 | `compile` | `abandoned exits=` | The body's code spent its exit budget and was freed (`jit::abandon`). |
 | `compile` | `revived by=` | An abandoned body counts its entries again: `decay` (`JitState::decay_exits`) or `entries` (`note_abandoned_entry`). |
 | `compile` | `refused-for-its-twin` | Refused for good, its code freed, since its twin was refused (`jit::refuse_for_its_twin`). |
 | `compile` | `refused-abandoned reason=` | An abandoned body refused for good rather than revived: `jit-off`, the JIT switched off (`JitState::refuse_abandoned`). |
 | `osr` | `osr-compiled at=` | Compiled at an interpreted backward jump to the loop's head `at=` (`jit::back_edge_ready`). |
 | `osr` | `osr-entered at=` | An interpreted frame switched into the body's code there (`jit::at_back_edge`). |
-| `osr` | `osr-refused at= reason=` | A frame of a body with machine code did not switch at the loop's head `at=`, and tries again after as many back jumps as compile a body (`jit::back_edge_ready`, `jit::at_back_edge`): `native-stack-full`, `no-machine-code`, `other-feedback-base` (the frame runs against another feedback base than the code), `twin-held` (a reified frame enters the twin, which the exhausted zone holds), `no-entry`. A twin refused for good is the body's `refused-for-its-twin` instead, its code freed, and a frame after it `no-machine-code`. Once per body, loop head and reason, until a frame switches there or the body is compiled again (`EventTracer::first_osr_refusal`), so that a frame that can never switch is one line, not one per wait. |
-| `osr` | `osr-optimized-entered at= folded=` | A frame interpreted at the backward jump to the loop head `at=` entered the optimized copy at that loop's poll, the facts the copy was compiled on checked against it, `folded=` the activations between it and the copy's frame, which the copy inlined and its frame took in (`jit::switched_into_optimized`; execution.md, "On-stack replacement into optimized code"). |
-| `osr` | `osr-optimized-refused at= reason=` | A frame there did not hold a fact the copy was compiled on, and goes on in its baseline code, trying again at its next backward jump once its body's budget has run out or a collection's exit has armed it (`jit::arm_for_switch_back`): `no-poll` (its own copy has no entry at that head), `eliminated-block`, `frame-reified` (a reified frame among the activations a caller's copy would inline, which none takes while it lives and which is not sent to try again, or a reified frame whose copy's optimized twin found no room or was refused, the refusal met once, since a frame whose copy can never take it is not sent again), `scope-chain` (an activation is not the scope the poll stops in), `receiver-class`, `value-kind`, `constant`, `shared-value` (two words of one value differ), `no-room`, `feedback-base`. One line a try, a budget's wait apart or, where collections come sooner, a collection's; no trap. |
-| `optimize` | `requested key= entered= spent-by={} walk-end=` | The body, the recompilee, is requested an optimization: `spent-by`'s budget ran out and the walk up the stack (`jit::find_recompilee`) stopped here for `bottom-of-stack`, `no-frames-between`, `search-length`, `inlined-into-a-copy-below`, `not-recompilable` or `not-inlined`; `not-walked` for the optimize stress mode's request of the spending frame's own copy. |
+| `osr` | `osr-refused at= reason=` | A frame of a body with machine code did not switch at the loop's head `at=`, and tries again after as many back jumps as compile a body (`jit::back_edge_ready`, `jit::at_back_edge`): `native-stack-full`, `activation-stack-full`, `no-machine-code`, `other-feedback-base` (the frame runs against another feedback base than the code), `twin-held` (a reified frame enters the twin, which the exhausted zone holds), `no-entry`. A twin refused for good is the body's `refused-for-its-twin` instead, its code freed, and a frame after it `no-machine-code`. Once per body, loop head and reason, until a frame switches there or the body is compiled again (`EventTracer::first_osr_refusal`), so that a frame that can never switch is one line, not one per wait. |
+| `osr` | `osr-optimized-entered at= folded=` | A frame interpreted at the backward jump to the loop head `at=` entered the optimized copy at that loop's head, the facts the copy was compiled on checked against it, `folded=` the activations between it and the copy's frame, which the copy inlined and its frame took in (`jit::switched_into_optimized`; execution.md, "On-stack replacement into optimized code"). |
+| `osr` | `osr-optimized-refused at= reason=` | A frame there did not hold a fact the copy was compiled on, and goes on in its baseline code, trying again at a backward jump once its body's budget has run out. `no-poll` (its own copy has no entry at that head), `value-kind`, `constant`, `shared-value` and `registers-retained` for want of a way that shares the registers, met at its own copy, are recorded and lead to a copy in that one's place (`requested walk-end=refused-switch`; execution.md, "A refused switch leads to a copy that takes the frame"). The reasons: `no-poll`, `eliminated-block`, `frame-reified` (a reified frame among the activations a caller's copy would inline, which none takes while it lives and which is not sent to try again, or a reified frame that made a block reading its registers by reference, whose own copy tests for no object, answered as `registers-retained` is), `registers-retained` (a frame, the copy's own or one a caller's copy would inline, made a block that reads its registers by reference, or made none, where the copy has no way at that head for one that did, or did not, or a reified frame made one that may write a register the copy keeps an eliminated block in), `scope-chain` (an activation is not the scope the poll stops in), `receiver-class`, `value-kind`, `constant`, `shared-value` (two words of one value differ), `no-room`, `feedback-base`. One line a try, a budget's wait apart or, where a safepoint has the frame leave its code sooner, that safepoint's; no trap. |
+| `optimize` | `requested key= entered= spent-by={} walk-end=` | The body, the recompilee, is requested an optimization: `spent-by`'s budget ran out and the walk up the stack (`jit::find_recompilee`) stopped here for `bottom-of-stack`, `no-frames-between`, `search-length`, `inlined-into-a-copy-below`, `not-recompilable` or `not-inlined`; `refused-switch` where no walk was made, the frame's own copy having refused it at a loop's head, and the request is for a copy in its place; `not-walked` for `OPTIMIZE_EARLY`'s request of the spending frame's own copy. |
 | `optimize` | `not-due key= entered= spent-by={} walk-end=` | The walk found the body, but its copy for the key was installed or refused meanwhile: nothing is requested, and `spent-by`'s budget stays parked until the next safepoint arms it. |
 | `optimize` | `dropped key= entered= cause=` | A pending request dropped before the safepoint compiled it, since what it would be compiled against changed: `edit`, `reclaimed-id` (`drop_stale_requests`); the budget is armed afresh. |
 | `optimize` | `deferred key= entered= reason=` | The optimization put off, the budget armed afresh: `patched` (a breakpoint stands in the body), `zone-full`. |
 | `optimize` | `optimized key= entered= bytes= inlined-scopes= inlined-sites= type-case-arms= eliminated-blocks=` | The copy installed. |
-| `optimize` | `optimized-twin key= entered= bytes=` | The copy's optimized twin installed, compiled from a tree of its own, planned afresh, for the first reified frame that switches into the copy since the copy's install or the twin's last free (`jit::optimized_twin`). |
-| `optimize` | `optimized-twin-held key= entered= reason=` | A reified frame needed the copy's optimized twin, whose compile the exhausted zone holds: `zone-full` (`jit::hold_optimized_twin_compile`); the frame goes on in its baseline code. Its first hold since that copy or its optimized twin was last installed only, a new copy for the key forgetting the old copy's hold, each copy's remembered apart from the body's own hold and its baseline twin's (`EventTracer::first_hold`, `HeldCode`). |
-| `optimize` | `refused key= entered= reason= check=` | The copy refused for good, the reason a `CompileRefusal`'s; `internal`, a check of the compile's own that failed in a build without debug assertions, which a debug build stops at, names the check's source file and line in `check=`, the field no other reason has -- a copy's compile, or its optimized twin's, whose refusal leaves the reified frames in baseline code (`jit::optimizing::internal_failures`; execution.md, "The code"). |
+| `optimize` | `refused key= entered= reason= check=` | The copy refused for good, the reason a `CompileRefusal`'s; `too-many-dead-registers`, a body whose dead registers, with those of what it inlines, are more than a compile takes (`leftovers::RegisterSets::answer`, `snapshot::RangesLeft`), which no other copy inlines either; `too-many-registers`, a body whose highest register, with those of what it inlines, times the steps of its graph is more than a compile takes (`optimizing::build::REGISTER_STEPS_LIMIT`; execution.md, "The registers and steps of a compile"); `makes-its-activation`, a body that asks the VM mirror for its own activation, as `signal` does, which only baseline code gives its frame (execution.md, "A row called with the frames standing"); `internal`, a check of the compile's own that failed in a build without debug assertions, which a debug build stops at, names the check's source file and line in `check=`, the field no other reason has (`jit::optimizing::internal_failures`; execution.md, "The code"). |
 | `inlining` | `inlined key= entered= in-body={} callee={} at=` | The plan inlined `callee` at the send at `at=` of the scope running `in-body`. |
-| `inlining` | `declined key= entered= in-body={} callee={} reason= at=` | The plan sends the callee instead, only for a callee that is a body (decision 16). The reasons, in declaration order, which `declined-no-body` counts in too: `not-snapshotted` (the tree holds no body of it -- a nested class's accessor, a factory, a `doesNotUnderstand:` target, or a method past the limits where it is sent) and `not-expressed` (a leaf or primitive the graph does not express), both given only for a callee that is no body and so written only by `declined-no-body`; `returns-otherwise`, `unknown-lazy-field`, `observed`, `reaches-past-the-compile`, `block-escapes`, `creates-a-block`, `over-weight`, `over-compile-limit`, `over-recursion-limit`, `out-of-registers`, given for a body, each in `declined-no-body` too where that body's code id the heap no longer names. |
+| `inlining` | `declined key= entered= in-body={} callee={} reason= at=` | The plan sends the callee instead, only for a callee that is a body (decision 16). The reasons, in declaration order, which `declined-no-body` counts in too: `not-snapshotted` (the tree holds no body of it -- a nested class's accessor, a factory, a `doesNotUnderstand:` target, or a method past the limits where it is sent) and `not-expressed` (a leaf or primitive the graph does not express), both given only for a callee that is no body and so written only by `declined-no-body`; `returns-otherwise`, `unknown-lazy-field`, `observed`, `reaches-past-the-compile`, `block-escapes`, `creates-a-block`, `over-weight`, `over-compile-limit`, `over-recursion-limit`, `out-of-registers`, `past-a-callee-sent-after-all` (the send lies past one whose callee was inlined and never comes back, so that the plan left it out, and that callee is sent after all), `before-a-reached-loop` (the callee never comes back to the copy, and a frame came past it to a loop the copy is made for), given for a body, each in `declined-no-body` too where that body's code id the heap no longer names. |
 | `inlining` | `declined-no-body key= entered= count= reasons=<reason>:<count>,…` | Once per optimizing compile that declined a callee that is no body -- a leaf or primitive, or a body the heap no longer names -- `count=` the declines in all and `reasons=` each reason given with its count, in declaration order, as the `declined` row lists them, joined by commas (decision 16). |
+| `inlining` | `split key= entered= in-body={}` | The copy lays the code of its body, `in-body`, out once more past the making of a block that names the body's variables, which stay in registers before it (execution.md, "The graph splits where a block shares its variables"); where every way makes the block, nothing is laid out more. |
+| `inlining` | `split-over-limit key= entered= in-body={}` | That would be more than a compile lays out once more, or the copy it makes was too large to install and was compiled again without it: the body has one copy, in which the variables its blocks name lie in their words from the entry on. |
 | `deoptimize` | `retired key= entered= reason= version=` | The copy retired for `traps` or `exits` (`jit::retire_optimized`), its version raised to `version=`, or `none` when it is refused for good. |
-| `deoptimize` | `invalidated key= entered= cause=` | The copy freed since what it was compiled against changed: `edit`, `bulk-forward`, `reclaimed-id`, `moved-feedback-base`, `breakpoint`, `stress` (the invalidate stress mode's round). |
-| `code-zone` | `freed key= entered= tier= cause=` | A body's `baseline`, `optimized` or `optimized-twin` code freed, an optimized copy's key named as the optimizing tier's lines name it (`zone.rs`'s `mark_free`): `compaction`, `dead-body` (by a full collection; about no body, since its code died), `moved-feedback-base`, `breakpoint`, `abandoned`, `refused-for-its-twin`. A retired or invalidated copy's free is its `deoptimize` event alone, and an optimized twin's, freed with its copy, is its copy's line; an optimized twin freed alone, since something it relied on and its copy did not changed, is `tier=optimized-twin` with the invalidation's cause, `edit`, `reclaimed-id`, `moved-feedback-base` or `breakpoint` (`JitState::free_optimized_twins`). |
+| `deoptimize` | `invalidated key= entered= cause=` | The copy freed since what it was compiled against changed: `edit`, `bulk-forward`, `reclaimed-id`, `breakpoint`, `debugger` (a debugger was attached, or the run it left in ended: copies compiled for the other lifetime of a variable go, [debugger.md](debugger.md), "Every variable is kept"), `replaced` (a copy that takes what this one refused was installed in its place, and nothing it was compiled against changed), `stress` (`DISCARD_OPTIMIZED`'s round). |
+| `code-zone` | `freed key= entered= tier= cause=` | A body's `baseline` or `optimized` code freed, an optimized copy's key named as the optimizing tier's lines name it (`zone.rs`'s `unlink`): `compaction`, `dead-body` (by a full collection; about no body where its code died, about the block's where the range of a decoded closure it was compiled against was freed), `breakpoint`, `abandoned`, `refused-for-its-twin`. A retired or invalidated copy's free is its `deoptimize` event alone. |
 | `code-zone` | `compacted freeing= bodies-freed=` | About no body: the zone compacted, freeing `to-a-quarter` or `every-inactive-body`, each body freed also its own `freed` event. |
 | `code-zone` | `replaced bodies-freed=` | About no body: the zone replaced -- its size set afresh, the JIT switched on or off -- dropping the code of `bodies-freed` bodies at once, none of them its own `freed` event. |
 | `caches` | `<before>-><after> selector=#<selector> site= receiver={}` | A miss moved a site `vacant->monomorphic`, `monomorphic->polymorphic` or `polymorphic->megamorphic` (`InlineCaches::advance` answers the transition; `global_found`, `decided_miss` and `fill` record it), the miss leaf's included; the body is the root of the family the site is in and `site=` its number within the family's range, `{}` for a site of no family's, a closure's an image decoded. A refill and a megamorphic site record nothing. |
-| `caches` | `vacated cause=` | About no body: the caches vacated -- every site, polymorphic block and the global cache at once (`inline_cache::vacate_every_cache`), but for `edit` -- so that the `vacant->` transitions after it have their reason: `edit` (an install, which vacates only the entries naming an application it re-applied or a declaration it replaced, `inline_cache::vacate_stale`, and keeps every other one), `bulk-forward`, `breakpoint` (a method's fast path switched), `jit-switched`, `zone-replaced`, `host` (`Interpreter::invalidate_caches`), `stress` (the cache stress mode's safepoint). An install traces it once. |
+| `caches` | `vacated cause=` | About no body: the caches vacated -- every site, polymorphic block and the global cache at once (`inline_cache::vacate_every_cache`), but for `edit` -- so that the `vacant->` transitions after it have their reason: `edit` (an install, which vacates only the entries naming an application it re-applied or a declaration it replaced, `inline_cache::vacate_stale`, and keeps every other one), `bulk-forward`, `breakpoint` (a method's fast path switched), `jit-switched`, `zone-replaced`, `host` (`Interpreter::invalidate_caches`), `stress` (`CLEAR_CACHES`'s safepoint). An install traces it once. |
 | `profile` | `counted at= way= receiver={} count=` | A count of the profile's, at a host run's end or a debugger stop, about its site's body, `{}` for a count of no site: how often a run left machine code or the interpreter made a send the `way=` says, at instruction `at=`, for receivers of the application `receiver=` (`trace_events/profile.rs`; "The profile"). |
 | `profile` | `profile-total way= count=` | About no body: the sum of a way's counts in the same batch, after its `counted` events. |
 
@@ -1072,17 +1073,18 @@ values, and the host formats it.
   root body named for the first time -- a method, a factory, the three
   initializer bodies, a superclass clause, never a block, which is
   listed nested under its maker -- is listed before the events, in the
-  order the mixins joined. A body a new version shares with the one it
-  superseded was named already and is not listed again. Installing the
-  sink resets the names, so `set_trace`, which flushes before it
-  returns, lists everything the boot and the load made; a shipped
-  module built on first demand and an installed edit are listed at the
-  next safepoint or host return, whose flush runs, when bytecode is
-  printed, even with no event pending (`EventTracer::flush_due`). The
-  compile trigger's own flush tests only for pending events, so
-  that nothing is added on its path. The debugger's metadata compile and
-  an edit only checked add no mixin to the heap's tables and print
-  nothing.
+  order the mixins joined and, within a mixin's side, its factory, its
+  methods in the source's order (`Mixin::methods_in_source_order`), its
+  initializers and its clauses, whatever boot path the process took. A body a
+  new version shares with the one it superseded was named already and is not
+  listed again. Installing the sink resets the names, so `set_trace`, which
+  flushes before it returns, lists everything the boot and the load made; a
+  shipped module built on first demand and an installed edit are listed at the
+  next safepoint or host return, whose flush runs, when bytecode is printed,
+  even with no event pending (`EventTracer::flush_due`). The compile trigger's
+  own flush tests only for pending events, so that nothing is added on its path.
+  The debugger's metadata compile and an edit only checked add no mixin to the
+  heap's tables and print nothing.
 - **Machine code at its install** (decision 5,
   `r[vm.machine.tracing-changes-nothing]`). A compile annotates
   when `CompileSettings::annotate` is set, which every compile reads
@@ -1153,27 +1155,25 @@ A body's bytecode, as `disasm` prints it, its blocks nested under their
 
 ```
 --- bytecode {Demo>>total}
-method Demo>>total (args 0, registers 20)
-   0        -  MakeVector r15, size 1
-   1   stmt 0  SendLexical r16 <- depth 0 #Account () @0
+method Demo>>total (args 0, registers 21)
+   0        -  MakeVector r16, size 1
+   1   stmt 0  SendLexical r17 <- depth 0 #Account () @0
    …
-   8   stmt 2  MakeClosure r18, [:index] -> copying r15 r13
-        block block (args 1, registers 19)
-           0   stmt 0  LoadVector r16 <- r14[0]
+   8   stmt 2  MakeClosure r19, [:index] -> copying r16 r14
+        block block (args 1, registers 20)
+           0   stmt 0  LoadVector r17 <- r15[0]
            …
-  11   stmt 3  Return r16
+  11   stmt 3  Return r17
 --- end
 ```
 
 Machine code (decision 14). The head is `--- code {<body>} <tier>
-<architecture>`, the tier `baseline`, `twin`, `optimized` or
-`optimized-twin` (an optimized copy's twin, listed at its install), the
+<architecture>`, the tier `baseline`, `twin` or `optimized`, the
 architecture `x64` or `aarch64`, then ` key={…}` and ` entered={…}`
 where the copy has them, as the trace's events write a key, then
 ` base=0x<address> bytes=<length>`, the base the only field that differs
 between runs. An optimized copy's head is followed by `scopes:` and its
-tree -- an optimized twin's too, whose scopes are its own plan's --, `s0`
-two spaces in and each scope two spaces deeper than the one
+tree, `s0` two spaces in and each scope two spaces deeper than the one
 it is inlined into, `  s1 {Demo/Account>>balance} at s0@14`, the
 children of a scope in the order of their numbers. Then the code: a
 position line wherever the position changes -- `  @<pc>  <instruction>`
@@ -1204,13 +1204,13 @@ bytes a line. Last, `data:` and a line per data word,
 scopes:
   s0 {Demo>>total}
     s1 {Demo/Account>>balance} at s0@14
-  s0 {Demo>>total} @0  stmt 0  SendLexical r16 <- depth 0 #Account () @0
+  s0 {Demo>>total} @0  stmt 0  SendLexical r17 <- depth 0 #Account () @0
     …
     +0x0263  mov rcx,[r14+80h]  ; stub polymorphic-stub
     …
     +0x0271  call rcx  ; cell site 0
     …
-  s1 {Demo/Account>>balance} @2  stmt 0  IntegerBinary Add r15 <- r13, r14 else -> 4
+  s1 {Demo/Account>>balance} @2  stmt 0  IntegerBinary Add r16 <- r14, r15 else -> 4
     …
     +0x073a  jmp r11  ; exit trap @2
   out of line
@@ -1255,19 +1255,25 @@ and "no frame at that index" past the stack -- answers
 `Event::FrameCode { body, bytecode, machine }`: the frame's body named
 as the stack trace names it, its bytecode marked at the frame's program
 counter, and, for a running frame whose activation is compiled, the
-code its return resumes (`jit::frame_code_listing`): the body's lean
-code compiled against the frame's feedback base, or its twin for a
-reified frame -- `None` where the frame goes on interpreted, for a
-suspended frame, and for a reified frame whose twin is not compiled
-yet, since asking compiles nothing. The bytes are read from the zone;
-the positions and annotations, which an install keeps nowhere, come
-from the same body assembled again with annotating on, a debug build
-holding every byte to the zone's -- the precedent of the debugger's
-metadata, compiled again on demand; the data words are zeroed as an
-install's listing has them, and the mark is the return of the frame's
-one call at its program counter (`ProgramCounterMap`'s `returns`). The
-top frame of a stop runs in the interpreter, so its machine code is
-`None`; a caller that called from machine code has one.
+code its return resumes (`jit::frame_code_listing`): the optimized copy it
+stands in, or the body's lean code compiled against the frame's feedback
+base, or its twin for a reified frame -- `None` where the frame goes on
+interpreted, for a suspended frame, and for a reified frame whose twin is
+not compiled yet, since asking compiles nothing. A frame that is to leave its
+copy, one an expression was evaluated in for example, goes on in the baseline
+code, and that is what is listed. The bytes are read from the zone. Of
+baseline code the positions and annotations, which an install keeps nowhere,
+come from the same body assembled again with annotating on, a debug build
+holding every byte to the zone's -- the precedent of the debugger's metadata,
+compiled again on demand --, and the mark is the return of the frame's one
+call at its program counter (`ProgramCounterMap`'s `returns`). A copy's
+listing has neither (`jit::standing_code_listing`): what its plan was made
+from has changed since, so that it could not be compiled again as it was. It
+names the body and the key the copy is of, whichever of its scopes the frame
+is, and is marked at the frame's own return address; `--print-code` prints
+the copy with both at its install. The data words are zeroed as an install's
+listing has them. The top frame of a stop runs in the interpreter, so its
+machine code is `None`; a caller that called from machine code has one.
 
 Open: [issue 337](../issues/0337-no-stress-mode-asks-stopped-frame-for-its.md),
 no stress mode asks a stopped frame for its code.
@@ -1332,16 +1338,15 @@ does so for every tree of the inlining corpus;
 its install; and `bytecode.rs`'s tests pin the mark.
 `crates/ns-runtime/tests/debugger.rs` pins `FrameCode`: the marked
 bytecode under both lowerings, the refusals, and a caller in baseline
-code and in its twin. `crates/ns-cli/src/listing.rs`'s unit tests pin
-each kind's text, the mark and, on x64, the decoder's names;
-`listing/aarch64.rs`'s its own on AArch64; `tests/cli.rs` the options,
-their refusals, one write per listing beside the program's standard
-error, and the whole listing of a body without a send on Windows x64
-(`a_leafless_body_pins_its_listing`, its base masked);
-`tests/debug_adapter.rs` `nsNext/frameCode`; `tests/mcp.rs`
-`debug_code` and `debug_trace_listing`; and `mcp/trace_listings.rs`'s
-unit tests every kind of record rendered as `--print-*` prints it, and
-every listing of a whole run so
+code, in its twin and in an optimized copy. `crates/ns-cli/src/listing.rs`'s
+unit tests pin each kind's text, the mark and, on x64, the decoder's names;
+`listing/aarch64.rs`'s its own on AArch64; `tests/cli.rs` the options, their
+refusals, one write per listing beside the program's standard error, and the
+whole listing of a body without a send on Windows x64
+(`a_leafless_body_pins_its_listing`, its base masked); `tests/debug_adapter.rs`
+`nsNext/frameCode`; `tests/mcp.rs` `debug_code` and `debug_trace_listing`; and
+`mcp/trace_listings.rs`'s unit tests every kind of record rendered as
+`--print-*` prints it, and every listing of a whole run so
 (`every_listing_of_a_run_is_rendered_as_it_is_printed`).
 A test of machine code asserts the lines that must occur,
 never a whole listing but that one, and the CLI's and the MCP server's
@@ -1611,7 +1616,11 @@ The records:
   whose line has none --, a block's `in` and `at`, the body that makes
   it and the index of its `MakeClosure` there, under which the text
   nests it, `null` for the root, and each instruction's text as the
-  text listing writes it after its index and statement columns.
+  text listing writes it after its index and statement columns. A block
+  a second `MakeClosure` makes is listed under it again with no
+  `instructions`, which every body has, and its line in the text ends in
+  ` listed above`: a listing grows with the `MakeClosure`s and not with
+  the ways to a body.
 - `{"kind":"code","body":N,"tier":"baseline"|"twin"|"optimized","key":…|null,"entered":…|null,"architecture":…,"base":address,"bytes":n,"instructions":[…],"data":[…],"scopes":[…],"mark":offset|null}`,
   an install's machine code, decoded by `ns-cli` as the text listing
   decodes it (`listing::annotated`, the one walk that places the
@@ -1784,10 +1793,7 @@ read and changed on the event dispatch thread only, keeps the records
 by body number, the header's categories and the filters the run was
 started with, and decides each body's state from its events in order
 -- interpreted, baseline, twin, optimized with its copies counted,
-deoptimized once its last copy is gone, abandoned until revived, an
-optimized twin's free changing none of them, since a twin runs only
-reified frames, is compiled again at need, and its copy's end is the
-copy's own event --, a
+deoptimized once its last copy is gone, abandoned until revived --, a
 `code` record no event announced counted as its install. **A tier is
 shown only where its end can be heard**, never one that may be over:
 optimized, with its copies, only where `deoptimize` (a retirement, an
@@ -1857,7 +1863,7 @@ run names -- described, or named by its number alone, `#<number>` as
 the events name it -- a block counted as its method's, with its state,
 blank for one the run has none of, copies, deoptimizations,
 abandonments, the code bytes of its largest install of each tier, a
-column each for baseline, twin, optimized and optimized twin, from the installs'
+column each for baseline, twin and optimized, from the installs'
 events and listings alike, and the callees declined in it by the
 compiles whose copy was heard installed, sortable, a double click
 opening it; a block whose root's code was gone by the flush counts as
@@ -1952,7 +1958,7 @@ gone or the toggle off. Turning the toggle off ends every opening at
 once. The plugin's
 listings are the text listing's: the bytecode with its body's line and
 each block nested eight columns deeper under the `MakeClosure` the
-record names by `in` and `at`; the
+record names by `in` and `at`, one listed before by its line alone; the
 machine code's head with `base=` from the record's `base`; a first
 stretch out of line named, by the record's `out-of-line`; each position
 an instruction's `passed` names on a line of its own, linked as the
@@ -2207,34 +2213,36 @@ there is no profiler measuring time per method and per send site.
   `group:detail` in kebab case, the group never holding a colon):
   every leaf by its name -- `step`, `act`, `allocate`, `remember`,
   `own-slots`, `initializer`, `divorce`, `closure-site`,
-  `outer-local-site`, `forcing`, `cut`, `cut-frame`, `grow-stack`,
+  `outer-local-site`, `outer-local`, `forcing`, `cut`, `cut-frame`, `grow-stack`,
   `twin`, `budget`, `materialize-frame`, `materialize-innermost`,
-  `walk-exit`;
+  `walk-exit`, `stands`;
   `miss:<outcome>`, the miss leaf's answer -- `entered`,
   `entered-stub`, `refused-uncached-site`, `refused-factory-arguments`,
   `refused-no-machine-entry`, `refused-unhandled`,
   `refused-no-stub-entry` (`MissOutcome`); `mirror:<row>` and
   `mirror-method:<row>`, a mirror row's leaf by its selector;
   `exit:<kind>`, `reexecute`, `safepoint`, `dead-register`, `trap`,
-  `budget-spent` or `eden-full`; `push-refused:<stub>`, the stub or
-  prologue that refused a push -- `accessor`, `leaf`, `closure`, `row`,
+  `budget-spent`, `eden-full` or `left-at-return`; `push-refused:<stub>`, the
+  stub or prologue that refused a push -- `accessor`, `leaf`, `closure`, `row`,
   `float`, `refusing`, `dispatching`, `miss`, `prologue` or `unknown`
-  (`DeclinedStub`); `interpreted-send:<outcome>`, what decided a send
-  the interpreter made -- `hit`, `polymorphic-hit`, `global-hit`,
-  `miss`, `uncached`, `primitive`, `mirror-leaf` or `machine-code`
-  (`SendOutcome`, the last part of the path that applies winning); and
-  `interpreted-entry:<state>`, a push a send delivered by its body's
-  state in the JIT -- `never-compiled`, `compiled`, `abandoned`,
-  `refused` or `jit-off` (`BodyState`); and
-  `optimized-switch-refused:<reason>`, a frame refused the switch into
-  an optimized copy at a loop's head, by the fact it did not hold --
-  `no-poll`, `eliminated-block`, `frame-reified`, `scope-chain`,
-  `receiver-class`, `value-kind`, `constant`, `shared-value`, `no-room`
-  or `feedback-base` (`OptimizedSwitchRefusal`; execution.md, "On-stack
-  replacement into optimized code"). A count is keyed by its kind,
-  its site -- the body and the instruction index; inside optimized
-  code the innermost inlined scope's body -- and the receiver's
-  application, where the kind has them (decision 41).
+  (`DeclinedStub`); `call-interpreted:<stub>`, a call machine code made of a
+  callee without machine code, which the interpreter runs above the caller's
+  standing frame, by what found the callee so -- `closure`, `miss` or
+  `refusing` --, the callee's push counted as an `interpreted-entry` too;
+  `interpreted-send:<outcome>`, what decided a send the interpreter made --
+  `hit`, `polymorphic-hit`, `global-hit`, `miss`, `uncached`, `primitive`,
+  `mirror-leaf` or `machine-code` (`SendOutcome`, the last part of the path that
+  applies winning); and `interpreted-entry:<state>`, a push a send delivered by
+  its body's state in the JIT -- `never-compiled`, `compiled`, `abandoned`,
+  `refused` or `jit-off` (`BodyState`); and `optimized-switch-refused:<reason>`,
+  a frame refused the switch into an optimized copy at a loop's head, by the
+  fact it did not hold -- `no-poll`, `eliminated-block`, `frame-reified`,
+  `registers-retained`, `scope-chain`, `receiver-class`, `value-kind`,
+  `constant`, `shared-value`, `no-room` or `feedback-base`
+  (`OptimizedSwitchRefusal`; execution.md, "On-stack replacement into optimized
+  code"). A count is keyed by its kind, its site -- the body and the instruction
+  index; inside optimized code the innermost inlined scope's body -- and the
+  receiver's application, where the kind has them (decision 41).
 - **Which stub refused a push** (`jit::declined_stub`), asked in the
   order that keeps a stale answer out: the prologue word of the exit; a
   leaf's own note of its decline at the site; what the site's cells
@@ -2301,7 +2309,7 @@ there is no profiler measuring time per method and per send site.
   key, about its site's body, and one `profile-total` per kind, about
   no body, each kind's sorted by count, the most counted first. The
   table is delivered at no other flush, so a run's queue never grows
-  with it; a stop under the pause stress mode is a stop too and
+  with it; a stop under the stress mode `PAUSE_DEBUGGER` is a stop too and
   delivers.
 
 The lines (`crates/ns-cli/src/trace.rs`, after decision 8):

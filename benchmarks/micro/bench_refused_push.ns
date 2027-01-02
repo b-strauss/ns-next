@@ -1,0 +1,23 @@
+/// An endless recursion, run twenty times into the depth limit, whose error a
+/// handler at its foot takes: the refused push, the search for the handler
+/// over the whole stack and the unwind through all of it. A slowdown means
+/// that one of the three pays more for a frame.
+class BenchRefusedPush = Object new () (
+  descend: depth = (
+    ^(self descend: depth + 1) + 1.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+    |
+    [round < 20] whileTrue: [
+      sum:: sum + ([self descend: 0] on: Error do: [:error | error return: 1]).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

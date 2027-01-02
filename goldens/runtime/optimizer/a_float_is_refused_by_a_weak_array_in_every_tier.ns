@@ -1,0 +1,82 @@
+/// A `Float` a loop carries under two names has no identity a program
+/// could see, and a `WeakArray`, which could tell one box of it from
+/// another by which a collection clears, refuses it: every turn's store
+/// signals, in the interpreter and in machine code, whether the number
+/// lies outside the range an immediate holds or inside it, and the slot
+/// keeps the plain object it held.
+class AFloatIsRefusedByAWeakArrayInEveryTier = Object new () (
+  run: start step: step weak: weak kernel: kernel = (
+    |
+      carried ::= start.
+      other ::= nil.
+      cleared ::= 0.
+      refused ::= 0.
+      turn ::= 1.
+      inner ::= 1.
+    |
+    [turn <= 3000] whileTrue: [
+      inner:: 1.
+      [inner <= 5] whileTrue: [
+        other:: carried.
+        inner:: inner + 1.
+      ].
+      [weak at: 1 put: carried] on: kernel ArgumentError do: [:error |
+        error argument = carried ifTrue: [refused:: refused + 1].
+      ].
+      carried:: (carried + step) - (step / 2.0).
+      turn \\ 500 = 0 ifTrue: [
+        kernel garbageCollect.
+        (weak at: 1) isNil ifTrue: [cleared:: cleared + 1].
+      ].
+      turn:: turn + 1.
+    ].
+    ^other printString , ' refused ' , refused printString , ' cleared ' , cleared printString.
+  )
+
+  /// The store as `run:step:weak:kernel:` makes it, with no block around
+  /// it, so that optimized code sends `at:put:` with the raw double.
+  storing: start turns: turns weak: weak = (
+    |
+      carried ::= start.
+      other ::= nil.
+      turn ::= 1.
+    |
+    [turn <= turns] whileTrue: [
+      other:: carried.
+      carried:: carried + 1.0e294.
+      turn = turns ifTrue: [weak at: 1 put: other].
+      turn:: turn + 1.
+    ].
+    ^other.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      weak = kernel WeakArray new: 1.
+      held = Object new.
+      refused ::= 0.
+    |
+    weak at: 1 put: held.
+    1 to: 3 do: [:each |
+      transcript
+          show: (self run: 2.0e300 step: 1.0e294 weak: weak kernel: kernel);
+          newLine;
+          show: (self run: 2.0 step: 2.0 weak: weak kernel: kernel);
+          newLine.
+    ].
+    1 to: 60 do: [:each |
+      [self storing: 2.0e300 turns: 200 weak: weak] on: kernel ArgumentError do: [:error |
+        refused:: refused + 1.
+      ].
+    ].
+    transcript
+        print: refused;
+        show: ' ';
+        print: (weak at: 1) == held;
+        newLine.
+    /// The read that keeps `held` until every line is written.
+    held isNil.
+  )
+)

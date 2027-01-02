@@ -1,13 +1,11 @@
-//! The optimizing compiler's input when it inlines: the snapshot of the
-//! body it compiles and, below it, what the caches recorded at each of its
-//! sends -- the receivers seen, in the cache's order, and the callee each
-//! reached, snapshotted in turn -- and a snapshot of every block literal
-//! of a snapshotted body (`docs/design/execution.md`, "Inlining",
-//! "The snapshot tree and the plan"). Taken at the run loop's safepoint, as
-//! the snapshot is -- or, for an optimized twin, at the backward jump of
-//! the reified frame that switches into it -- right before the compile,
-//! so that the inlining plan and the graph read nothing the interpreter
-//! can change.
+//! The optimizing compiler's input when it inlines: the snapshot of the body it
+//! compiles and, below it, what the caches recorded at each of its sends -- the
+//! receivers seen, in the cache's order, and the callee each reached,
+//! snapshotted in turn -- and a snapshot of every block literal of a
+//! snapshotted body (`docs/design/execution.md`, "Inlining", "The snapshot tree
+//! and the plan"). Taken at the run loop's safepoint, as the snapshot is, right
+//! before the compile, so that the inlining plan and the graph read nothing the
+//! interpreter can change.
 //!
 //! The tree is taken down to whatever the inlining plan under `limits`
 //! could take, and no further: a method callee heavier than the most its
@@ -17,12 +15,22 @@
 //! and not walked into. The bodies are walked lightest chain first, so
 //! that a body reached by several chains is walked once, from its
 //! lightest, and recursion ends.
+//!
+//! The snapshots together hold no more ranges of dead registers than one
+//! body may (`RangesLeft`), so that an image crafted for it cannot make one
+//! compile hold them for a hundred bodies. A body is asked for its own only
+//! where a plan could inline it, a method by its weight and a block because
+//! it stands in a body walked, and one that finds too few left is called, or
+//! its closure made, as a patched one is. What a body finds left is decided
+//! by the walk's order alone.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::builtins::primitive::Primitive;
+use crate::bytecode::leftovers::SortedRanges;
 use crate::bytecode::{CallSite, CompiledCode, HEADER_REGISTERS, Instruction};
 use crate::heap::{ApplicationIndex, CodeId, Heap};
 use crate::interpreter::inline_cache::{
@@ -32,7 +40,9 @@ use crate::interpreter::resolve::Chain;
 use crate::mixin::{AccessorKind, DispatchId, MethodFastPath, MixinMethod};
 
 use super::plan::{Limits, weight_with};
-use super::snapshot::{Customization, Snapshot};
+#[cfg(any(test, ns_jit))]
+use super::snapshot::SnapshotInstruction;
+use super::snapshot::{Customization, RangesLeft, Snapshot};
 
 /// What a cache entry's guard says of the receivers it was filled for:
 /// the guard and the application it names, with that application's
@@ -68,7 +78,7 @@ pub(crate) struct ReceiverFacts {
 pub(crate) enum CalleeFacts {
     /// A method with an activation, found `level` superclass steps up
     /// from the chain's start, snapshotted against its family's range.
-    Method { snapshot: Box<Snapshot>, level: u16 },
+    Method { snapshot: Arc<Snapshot>, level: u16 },
     /// A slot accessor of the application `level`, `field` the absolute
     /// index of its slot.
     Slot {
@@ -120,10 +130,34 @@ pub(crate) struct SnapshotTree {
     pub(crate) root: Snapshot,
     pub(crate) sites: HashMap<(CodeId, u32), SiteCandidates>,
     pub(crate) blocks: HashMap<CodeId, Snapshot>,
-    pub(crate) callees: HashMap<CodeId, Snapshot>,
+    pub(crate) callees: HashMap<CodeId, Arc<Snapshot>>,
     pub(crate) budgets: HashMap<CodeId, f64>,
     pub(crate) root_receiver: Option<ReceiverFacts>,
     pub(crate) root_entered: Option<ReceiverFacts>,
+    /// The registers of the root's frame a block the root makes anywhere
+    /// names by reference (`leftovers::named_by_any_block`), and every
+    /// variable while a debugger keeps them (`Heap::keeps_every_variable`),
+    /// since a block of an evaluation names those of a root that makes none
+    /// too: memory such a block shares with the copy (`Graph::shared`).
+    pub(crate) root_named: SortedRanges,
+    /// Whether the snapshots were taken while a debugger keeps every variable
+    /// (`Heap::keeps_every_variable`): the root needs each to its end.
+    pub(crate) keeps_every_variable: bool,
+    /// What the snapshots left of the ranges the compile may hold.
+    pub(crate) left: RangesLeft,
+}
+
+/// The registers the blocks a snapshot makes name, as its instructions say.
+#[cfg(test)]
+pub(crate) fn named_of_snapshot(root: &Snapshot) -> SortedRanges {
+    let named = root.instructions.iter().flat_map(|instruction| {
+        let named = match instruction {
+            SnapshotInstruction::MakeClosure { named, .. } => &named[..],
+            _ => &[],
+        };
+        named.iter().cloned()
+    });
+    SortedRanges::from_ranges(named.collect())
 }
 
 impl SnapshotTree {
@@ -132,6 +166,7 @@ impl SnapshotTree {
     #[cfg(test)]
     pub(crate) fn alone(root: Snapshot) -> SnapshotTree {
         SnapshotTree {
+            root_named: named_of_snapshot(&root),
             root,
             sites: HashMap::new(),
             blocks: HashMap::new(),
@@ -139,6 +174,8 @@ impl SnapshotTree {
             budgets: HashMap::new(),
             root_receiver: None,
             root_entered: None,
+            keeps_every_variable: false,
+            left: RangesLeft::of_a_compile(),
         }
     }
 
@@ -163,6 +200,7 @@ impl SnapshotTree {
         }
         self.callees
             .get(&code_id)
+            .map(Arc::as_ref)
             .or_else(|| self.blocks.get(&code_id))
     }
 }
@@ -180,8 +218,8 @@ struct Pending {
 }
 
 /// The walk's state: the tree so far, the bodies still to walk, lightest
-/// chain first, the code ids of the bodies walked or queued, and each
-/// method callee's snapshot, taken once.
+/// chain first, the code ids of the bodies walked or queued, the method
+/// callees met so far (`Met`).
 struct Walk<'caches> {
     caches: &'caches InlineCaches,
     limits: Limits,
@@ -190,6 +228,18 @@ struct Walk<'caches> {
     pending: HashMap<u64, Pending>,
     queued: u64,
     walked: HashSet<CodeId>,
+    met: HashMap<CodeId, Met>,
+}
+
+/// A method callee the walk has met.
+struct Met {
+    /// Its weight (`cached_weight`) and how many registers it names.
+    weight: u32,
+    registers: u32,
+    /// Its snapshot, until a site is light enough to inline it: its dead
+    /// registers are taken then and it goes into the tree, or it is refused
+    /// for having too many.
+    waiting: Option<Box<Snapshot>>,
 }
 
 impl SnapshotTree {
@@ -199,7 +249,9 @@ impl SnapshotTree {
     /// its entry names and every block against its home's, and the walk
     /// is bounded by what a plan under `limits` could inline (the
     /// module's comment). Every body and block is registered with `heap`
-    /// if it was not yet.
+    /// if it was not yet. `None` where the root has no snapshot
+    /// (`Snapshot::take`); a callee without one is `CalleeFacts::Other` and
+    /// a block without one left out, called and made as a patched one is.
     pub(crate) fn take(
         code: &Rc<CompiledCode>,
         heap: &mut Heap,
@@ -207,9 +259,53 @@ impl SnapshotTree {
         feedback_base: FeedbackBase,
         customization: Option<Customization>,
         limits: &Limits,
-    ) -> SnapshotTree {
-        let root = Snapshot::take(code, heap, caches, feedback_base, customization);
+    ) -> Option<SnapshotTree> {
+        let left = RangesLeft::of_a_compile();
+        SnapshotTree::take_within(
+            left,
+            code,
+            heap,
+            caches,
+            feedback_base,
+            customization,
+            limits,
+        )
+    }
+
+    /// `take` with `left` for its ranges of dead registers.
+    fn take_within(
+        mut left: RangesLeft,
+        code: &Rc<CompiledCode>,
+        heap: &mut Heap,
+        caches: &InlineCaches,
+        feedback_base: FeedbackBase,
+        customization: Option<Customization>,
+        limits: &Limits,
+    ) -> Option<SnapshotTree> {
+        let root = Snapshot::take(code, heap, caches, feedback_base, customization, &mut left)?;
         let root_weight = cached_weight(caches, &root);
+        #[cfg(ns_jit)]
+        let root_named = {
+            let named = if root.instructions.iter().any(SnapshotInstruction::retains) {
+                crate::bytecode::leftovers::named_by_any_block(code)
+            } else {
+                SortedRanges::default()
+            };
+            if heap.keeps_every_variable() {
+                // A block of an evaluation names any of them, whatever blocks
+                // the body makes, and has the frame keep its registers
+                // (`evaluation::opened_for`); the frame's return keeps them all
+                // (`Heap::keep_registers`).
+                let first = code.argument_count.saturating_add(HEADER_REGISTERS);
+                let variables = first..code.local_count.max(first);
+                let named = named.iter().cloned();
+                SortedRanges::from_ranges(named.chain([variables]).collect())
+            } else {
+                named
+            }
+        };
+        #[cfg(not(ns_jit))]
+        let root_named = SortedRanges::default();
         let root_receiver = customization
             .and_then(|customization| receiver_facts(heap, customization.key.receiver));
         let root_entered =
@@ -218,6 +314,7 @@ impl SnapshotTree {
             caches,
             limits: *limits,
             walked: HashSet::from([root.code_id]),
+            met: HashMap::new(),
             tree: SnapshotTree {
                 root,
                 sites: HashMap::new(),
@@ -226,6 +323,9 @@ impl SnapshotTree {
                 budgets: HashMap::new(),
                 root_receiver,
                 root_entered,
+                root_named,
+                keeps_every_variable: heap.keeps_every_variable(),
+                left,
             },
             work: BinaryHeap::new(),
             pending: HashMap::new(),
@@ -239,7 +339,7 @@ impl SnapshotTree {
                 .expect("internal: every queued body is pending");
             walk.body(&pending, heap);
         }
-        walk.tree
+        Some(walk.tree)
     }
 }
 
@@ -286,7 +386,11 @@ impl Walk<'_> {
                 let block_id = heap.code_id(block);
                 if self.walked.insert(block_id) {
                     // A block's sends are sites of its home's family.
-                    let snapshot = Snapshot::take(block, heap, self.caches, base, None);
+                    let Some(snapshot) =
+                        Snapshot::take(block, heap, self.caches, base, None, &mut self.tree.left)
+                    else {
+                        continue;
+                    };
                     let block_weight = pending
                         .chain_weight
                         .saturating_add(cached_weight(self.caches, &snapshot));
@@ -387,7 +491,8 @@ impl Walk<'_> {
 
     /// The method callee `method`, whose family's range is at `base`, sent
     /// at `send_site`: its snapshot, taken once whatever number of sites reach
-    /// it, and the body queued for the walk -- or `Other` when no plan
+    /// it and only where its weight lets a plan inline it, and the body
+    /// queued for the walk -- or `Other` when no plan
     /// could inline it there (the module's comment). Its body is
     /// registered with the method, so that an exit inside its inlined
     /// scope names the frame it materializes there by its method
@@ -407,38 +512,47 @@ impl Walk<'_> {
             return CalleeFacts::Other;
         }
         let code_id = heap.code_id_of_method(method);
-        let snapshot = match self.tree.callees.get(&code_id) {
-            Some(snapshot) => snapshot.clone(),
-            None => {
-                let snapshot = Snapshot::take(code, heap, self.caches, base, None);
-                self.record_budget(code, code_id, heap);
-                self.tree.callees.insert(code_id, snapshot.clone());
-                snapshot
-            }
+        if !self.met.contains_key(&code_id) {
+            let snapshot = Snapshot::without_dead_sets(code, heap, self.caches, base, None);
+            self.record_budget(code, code_id, heap);
+            self.met.insert(
+                code_id,
+                Met {
+                    weight: cached_weight(self.caches, &snapshot),
+                    registers: u32::try_from(snapshot.register_count()).unwrap_or(u32::MAX),
+                    waiting: Some(Box::new(snapshot)),
+                },
+            );
+        }
+        let Some(met) = self.met.get_mut(&code_id) else {
+            unreachable!("internal: the callee was just met")
         };
-        let callee_weight = cached_weight(self.caches, &snapshot);
+        let callee_weight = met.weight;
         let limit = self.limits.method.saturating_add(
             self.limits
                 .block_argument_bonus
                 .saturating_mul(send_site.block_arguments),
         );
         let chain_weight = send_site.chain_weight.saturating_add(callee_weight);
-        let extent = send_site
-            .offset
-            .saturating_add(u32::try_from(snapshot.register_count()).unwrap_or(u32::MAX));
+        let extent = send_site.offset.saturating_add(met.registers);
         if callee_weight > limit
             || chain_weight > self.limits.compile
             || extent > u32::from(u16::MAX)
         {
             return CalleeFacts::Other;
         }
+        if let Some(mut snapshot) = met.waiting.take()
+            && snapshot.take_dead_sets(code, heap, &mut self.tree.left)
+        {
+            self.tree.callees.insert(code_id, Arc::from(snapshot));
+        }
+        let Some(snapshot) = self.tree.callees.get(&code_id).cloned() else {
+            return CalleeFacts::Other;
+        };
         if self.walked.insert(code_id) {
             self.queue(Rc::clone(code), base, chain_weight, send_site.offset);
         }
-        CalleeFacts::Method {
-            snapshot: Box::new(snapshot),
-            level,
-        }
+        CalleeFacts::Method { snapshot, level }
     }
 
     /// Records what is left of `code`'s optimization budget, if its row
@@ -568,6 +682,8 @@ fn receiver_facts(heap: &Heap, guard: DispatchId) -> Option<ReceiverFacts> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(debug_assertions)]
+    use crate::StressMode;
     use indoc::indoc;
 
     use super::{CalleeFacts, SiteCandidates, SnapshotTree};
@@ -592,14 +708,15 @@ mod tests {
         let resolved = crate::resolve(module, source.into(), SourceOrigin::File("tree.ns".into()))
             .unwrap_or_else(|_| panic!("the module resolves"));
         let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-        // The run's feedback is what the tree reads: the cache stress mode
-        // would vacate it at the run's safepoints.
+        // The run's feedback is what the tree reads: the stress mode
+        // `CLEAR_CACHES` would vacate it at the run's safepoints.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_caches(false);
-        // A body the breakpoint stress mode patched is neither optimized
-        // nor inlined, and its baseline code exits at every statement.
+        interpreter.set_stress(StressMode::ClearCaches, false);
+        // A body the stress mode `PATCH_STATEMENTS` patched is neither
+        // optimized nor inlined, and its baseline code exits at every
+        // statement.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         expect_ok(
@@ -618,6 +735,19 @@ mod tests {
         selector: &str,
         weight_limit: u32,
     ) -> SnapshotTree {
+        let left = super::RangesLeft::of_a_compile();
+        tree_within(left, interpreter, class, selector, weight_limit)
+            .expect("a compiled body is snapshotted")
+    }
+
+    /// `tree_of` with `left` for its ranges of dead registers.
+    fn tree_within(
+        left: super::RangesLeft,
+        interpreter: &mut Interpreter,
+        class: &Root,
+        selector: &str,
+        weight_limit: u32,
+    ) -> Option<SnapshotTree> {
         interpreter.enter(|mutator| {
             let code = crate::interpreter::method_code(
                 mutator,
@@ -627,7 +757,8 @@ mod tests {
             )
             .expect("the method");
             let base = mutator.caches.known_base(&code).expect("it ran");
-            SnapshotTree::take(
+            SnapshotTree::take_within(
+                left,
                 &code,
                 &mut mutator.heap,
                 &mutator.caches,
@@ -666,6 +797,101 @@ mod tests {
                 .mixin
                 .name
         })
+    }
+
+    /// How many ranges of dead registers the snapshots of `tree` hold.
+    fn ranges_held(tree: &SnapshotTree) -> u64 {
+        std::iter::once(&tree.root)
+            .chain(tree.blocks.values())
+            .chain(tree.callees.values().map(std::sync::Arc::as_ref))
+            .map(|snapshot| snapshot.dead.range_count())
+            .sum()
+    }
+
+    /// One compile holds no more ranges of dead registers than one body may,
+    /// however many blocks a crafted root makes: neither where each block's
+    /// answers are few and joined from thousands, nor where they are many,
+    /// so that the blocks past the limit are left out.
+    // spec: image.untrusted
+    #[test]
+    fn a_compile_s_dead_registers_are_bounded_over_all_its_bodies() {
+        use std::rc::Rc;
+
+        use crate::bytecode::leftovers::ANSWER_LIMIT;
+        use crate::bytecode::leftovers::tests::{
+            a_block_tainted_in_stripes, a_method_making, dead_in_stripes,
+        };
+        use crate::bytecode::{CodeKind, CompiledCode};
+        use crate::interpreter::inline_cache::FeedbackBase;
+
+        let taken = |blocks: Vec<CompiledCode>| {
+            let root = Rc::new(a_method_making(blocks.into_iter().map(Rc::new).collect()));
+            Interpreter::bootstrap_with(Lowering::Optimized).enter(|mutator| {
+                let tree = SnapshotTree::take(
+                    &root,
+                    &mut mutator.heap,
+                    &mutator.caches,
+                    FeedbackBase::NOT_ASSIGNED,
+                    None,
+                    &Limits::STANDARD,
+                )
+                .expect("the root's own registers are few");
+                (tree.blocks.len(), ranges_held(&tree))
+            })
+        };
+        let (blocks, held) = taken((0..8).map(|_| a_block_tainted_in_stripes(59)).collect());
+        assert_eq!(blocks, 8, "their answers are few");
+        assert!(held < 100_000, "eight blocks hold {held} ranges");
+
+        let wide = || dead_in_stripes(CodeKind::Block, 1_400);
+        let (blocks, one) = taken(vec![wide()]);
+        assert_eq!(blocks, 1);
+        assert!(one > 1_000_000, "one block holds {one} ranges");
+        let (blocks, held) = taken((0..6).map(|_| wide()).collect());
+        assert!(held <= ANSWER_LIMIT, "{blocks} blocks hold {held}");
+        assert_eq!(blocks as u64, ANSWER_LIMIT / one, "as many as fit");
+    }
+
+    /// A cached callee whose dead registers are more than the bodies before
+    /// it left the compile is no callee of the tree: its site sends to it.
+    // spec: image.untrusted
+    #[test]
+    fn a_callee_past_what_is_left_of_the_compile_is_called() {
+        let (mut interpreter, class) = run(MONOMORPHIC);
+        let whole = tree_of(&mut interpreter, &class, "run", 1_000);
+        let ranges = |snapshot: &super::Snapshot| -> u64 { snapshot.dead.range_count() };
+        let root = ranges(&whole.root);
+        let callee: u64 = whole.callees.values().map(|callee| ranges(callee)).sum();
+        assert!(callee > 0, "the callee has dead registers");
+        for (left, fits) in [(root + callee, true), (root + callee - 1, false)] {
+            let left = super::RangesLeft::with(left);
+            let tree =
+                tree_within(left, &mut interpreter, &class, "run", 1_000).expect("the root fits");
+            assert_eq!(tree.callees.len(), usize::from(fits));
+            let sites = root_sites_with_arms(&tree);
+            let [candidates] = sites.as_slice() else {
+                panic!("one site of the root cached its callee");
+            };
+            let (_, facts) = &candidates.arms[0];
+            assert_eq!(
+                matches!(facts, CalleeFacts::Method { .. }),
+                fits,
+                "{facts:?}"
+            );
+            assert_eq!(matches!(facts, CalleeFacts::Other), !fits, "{facts:?}");
+        }
+    }
+
+    /// A method no plan could inline for its weight is asked for no dead
+    /// registers, and is no callee of the tree.
+    // spec: image.untrusted
+    #[test]
+    fn a_callee_too_heavy_to_inline_is_not_snapshotted() {
+        let (mut interpreter, class) = run(MONOMORPHIC);
+        for (limit, callees) in [(0, 0), (1_000, 1)] {
+            let tree = tree_of(&mut interpreter, &class, "run", limit);
+            assert_eq!(tree.callees.len(), callees, "within {limit}");
+        }
     }
 
     const MONOMORPHIC: &str = indoc! {"

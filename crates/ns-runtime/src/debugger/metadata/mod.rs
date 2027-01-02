@@ -5,7 +5,7 @@
 //! tables on the side as it finishes it (decision 5).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -13,6 +13,8 @@ use ns_syntax::Span;
 
 use crate::Symbol;
 use crate::bytecode::{CallSite, CompiledCode};
+use crate::compiler::lower::VisibleVariables;
+use crate::compiler::reference::ByReferenceVariables;
 
 pub(crate) mod again;
 pub(crate) mod breakable;
@@ -40,13 +42,15 @@ pub(crate) struct BodyMetadata {
     /// argument, inlined or not, in emission order: what a step out of
     /// such a block leaves (`docs/design/debugger.md`, decision 17).
     pub(crate) block_sends: Box<[BlockSendEntry]>,
-    /// The temporaries of the inlined blocks the body lowers, each block's
+    /// The variables the body declares: the
+    /// temporaries of the inlined blocks the body lowers, each block's
     /// in scope over its own instructions only, the innermost block's
     /// first; then the body's own variables (parameters, then temporaries,
-    /// in resolver order); then each enclosing scope's, outward, an
-    /// enclosing frame's inlined blocks around the body before its own.
+    /// in resolver order).
     /// What a frame shows is `variables_at` its program counter.
     pub(crate) variables: Box<[VariableEntry]>,
+    /// The variables of the scopes around the body.
+    pub(crate) enclosing: EnclosingVariables,
     /// Where a factory's frame stands: its class header's factory message
     /// pattern, or the class's name for a header that writes none, in the
     /// module's current text (decision 12). A factory's body has no source
@@ -177,12 +181,61 @@ pub(crate) fn declared_variables(
 impl BodyMetadata {
     /// The variables a frame of the body shows while it stands at
     /// `program_counter`: every one in scope there, in the table's order,
-    /// so that the first of a name is the innermost.
-    pub(crate) fn variables_at(&self, program_counter: u32) -> Vec<&VariableEntry> {
+    /// so that the first of a name is the innermost: the body's own, then
+    /// those of the scopes around it.
+    pub(crate) fn variables_at(&self, program_counter: u32) -> Vec<VariableEntry> {
         self.variables
             .iter()
             .filter(|entry| entry.in_scope_at(program_counter))
+            .cloned()
+            .chain(self.enclosing.list())
             .collect()
+    }
+}
+
+/// The variables of the scopes around a body: each enclosing scope's,
+/// outward, an enclosing frame's inlined blocks around the body before its
+/// own.
+#[derive(Clone)]
+pub(crate) enum EnclosingVariables {
+    /// Listed when the body was compiled.
+    Listed(Box<[VariableEntry]>),
+    /// Listed when asked for, off what the optimized lowering kept of the
+    /// frames around the body.
+    Visible(Rc<VisibleVariables>),
+    /// Listed when asked for, off the names of the bodies around it, which
+    /// every block in one shares, as the reference lowering reaches them.
+    ByReference(ByReferenceVariables),
+}
+
+impl EnclosingVariables {
+    pub(crate) fn list(&self) -> Vec<VariableEntry> {
+        match self {
+            EnclosingVariables::Listed(entries) => entries.to_vec(),
+            EnclosingVariables::Visible(visible) => visible.list(),
+            EnclosingVariables::ByReference(variables) => variables.list(),
+        }
+    }
+}
+
+impl Default for EnclosingVariables {
+    fn default() -> EnclosingVariables {
+        EnclosingVariables::Listed(Box::default())
+    }
+}
+
+/// By the entries, however they are kept.
+impl PartialEq for EnclosingVariables {
+    fn eq(&self, other: &EnclosingVariables) -> bool {
+        self.list() == other.list()
+    }
+}
+
+impl Eq for EnclosingVariables {}
+
+impl std::fmt::Debug for EnclosingVariables {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.list().fmt(formatter)
     }
 }
 
@@ -200,11 +253,14 @@ pub(crate) struct VariableEntry {
     pub(crate) assignable: bool,
     /// The lexical distance in frame scopes from the body to the scope
     /// that declares the variable: 0 for the body's own, inlined scopes
-    /// not counted.
+    /// and the bodies of fallback closures not counted. At a stop
+    /// (`stack::shown_variables`), the distance in closures' captured
+    /// frames, which counts the latter.
     pub(crate) depth: u16,
     pub(crate) place: VariablePlace,
     /// The indices of this body's `MakeClosure`s that hand the variable to
-    /// their block by value, ascending: once one of them has run
+    /// their block by value, ascending, those of a fallback closure whose
+    /// body hands it to a block it makes among them: once one of them has run
     /// (`bytecode::may_have_run`), an assignment would leave that copy
     /// stale (`docs/design/debugger.md`, "Assigning a captured variable").
     /// Empty for a variable no block copies, one in an indirection vector,
@@ -228,19 +284,18 @@ pub(crate) struct VariableEntry {
     /// send that ends the block stands at. `None` for every other variable,
     /// in scope over the whole body.
     pub(crate) scope: Option<Range<u32>>,
-    /// Whether the variable is shown only while the frame `depth` hops
-    /// out runs and stands where its own entry for the same place is in
-    /// scope (`stack::shown_variables`): a temporary of an inlined block
-    /// that frame lowers and this body was not handed, read in that
-    /// frame's own register or vector, which hold whichever evaluation of
-    /// the block runs now. The frame evaluates the block at most once per
-    /// activation -- in none of its inlined loops, and as no loop's
-    /// condition or body -- so while it stands in the block that
-    /// evaluation is the one this body was made in. An entry of the same
-    /// name whose place is `VariablePlace::Nowhere` follows such entries,
-    /// and claims the name where they are not shown. False for every
-    /// other variable.
-    pub(crate) while_its_block_runs: bool,
+    /// The inlined block that declares the variable, by its source; `None`
+    /// for a frame's own variable. Names the block in every body that lowers
+    /// it, so that a frame can ask the one that made it for its entry
+    /// (`VariablePlace::Maker`).
+    pub(crate) block: Option<Span>,
+    /// Whether the body evaluates the inlined block at most once per
+    /// activation -- it stands in none of its inlined loops, and is no
+    /// loop's condition or body -- so that while a frame of it stands in the
+    /// block, the evaluation that runs is the one everything made in the
+    /// block was made in. False for every other variable, and for one the
+    /// body does not declare.
+    pub(crate) once: bool,
 }
 
 impl VariableEntry {
@@ -257,16 +312,26 @@ impl VariableEntry {
 pub(crate) enum VariablePlace {
     /// In this frame: a parameter, a temporary or a value it was handed.
     Register(u16),
-    /// In the frame `hops` closures' captured frames out.
+    /// In the frame `hops` steps outward, no frame that runs a fallback
+    /// closure's body counted (`CompiledCode::stands_in`); at a stop, `hops`
+    /// closures' captured frames out, which counts them
+    /// (`stack::shown_variables`).
     Outer { hops: u16, register: u16 },
     /// In a slot of an indirection vector.
     Vector { vector: VectorHolder, slot: u16 },
-    /// Nowhere the frame may read it: a temporary of an inlined block an
-    /// enclosing frame lowers, which this body was not handed and which
-    /// the frame's register holds for another evaluation than the one this
-    /// body was made in -- or may, past the entries for it this body shows
-    /// only while that frame stands in the block
-    /// (`VariableEntry::while_its_block_runs`). It claims the name, shown
+    /// Wherever the frame that made this one's closure keeps it: a temporary
+    /// of an inlined block around the body, which the body was not handed.
+    /// Several bodies may make a block literal and lower the block around it
+    /// inline -- the frame, and the fallback closure of each conditional's
+    /// arm between -- and each has an evaluation of its own, so only a stop
+    /// says which one it is, where `stack::shown_variables` puts the place
+    /// it found, or `Nowhere`.
+    Maker,
+    /// Nowhere the frame may read it: a temporary of an inlined block which
+    /// no frame the closure was made in was handed, and which the frame that
+    /// lowers the block may hold for another evaluation than the one this
+    /// closure was made in, or holds no more. Found at a stop only. It claims
+    /// the name, shown
     /// as not available and refused to an evaluation, so that no variable
     /// further out of the same name stands in for it.
     Nowhere,
@@ -357,6 +422,20 @@ impl MetadataCollector {
             .insert(code.body().identity(), metadata);
     }
 
+    /// How many bodies' tables are held.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.bodies.borrow().len()
+    }
+
+    /// Drops the tables of `body` alone.
+    pub(crate) fn forget(&self, body: &CompiledCode) {
+        self.bodies.borrow_mut().remove(&body.body().identity());
+        if let Some(item_ranges) = &self.item_ranges {
+            item_ranges.borrow_mut().remove(&body.body().identity());
+        }
+    }
+
     /// Drops the tables of `block` and of every block it creates,
     /// transitively: the blocks of a body past a compiler limit, which
     /// were recorded as they were finished and are dropped with their
@@ -366,13 +445,13 @@ impl MetadataCollector {
     /// but those the compilation still holds. A worklist, not a recursion,
     /// as every walk of a family is.
     pub(crate) fn forget_family(&self, block: &Rc<CompiledCode>) {
-        let mut bodies = self.bodies.borrow_mut();
+        let mut visited = HashSet::new();
         let mut pending = vec![Rc::clone(block)];
         while let Some(body) = pending.pop() {
-            bodies.remove(&body.body().identity());
-            if let Some(item_ranges) = &self.item_ranges {
-                item_ranges.borrow_mut().remove(&body.body().identity());
+            if !visited.insert(address(&body)) {
+                continue;
             }
+            self.forget(&body);
             pending.extend(
                 body.body()
                     .created_blocks()
@@ -400,6 +479,12 @@ impl MetadataCollector {
     /// this collection did not compile.
     pub(crate) fn take(&self, code: &CompiledCode) -> Option<BodyMetadata> {
         self.bodies.borrow_mut().remove(&code.body().identity())
+    }
+
+    /// The tables of `code`, left in the collector.
+    #[cfg(test)]
+    pub(crate) fn tables_of(&self, code: &CompiledCode) -> Option<BodyMetadata> {
+        self.bodies.borrow().get(&code.body().identity()).cloned()
     }
 
     /// Whether the collector holds no body's tables.

@@ -155,25 +155,24 @@ The inline caches ([dispatch.md](dispatch.md), "3b — The caches") are built
 for this: an entry holds no handle, so invalidating all of them
 (`Interpreter::invalidate_caches`) is resetting the heap's cache table and
 emptying its global cache, with every code family's range kept for the
-activations still running; a debug-build stress mode, `NS_NEXT_STRESS_CACHES`,
-does exactly that at every safepoint. The bulk forward's leaf invalidates
-every cache the same way after its walk (`InlineCaches::invalidate`, from
-`heap::world::forward_identity`). The atomic install ("A MirrorBuilder and
-an atomic install", "The complete install" below, decision 6) scopes its
-invalidation to what it changed: before it replaces anything it gathers
-the guards and indices of the applications it re-applies -- every class
-object whose chain holds a replaced declaration, or that a changed clause
-re-parents -- and the declaration versions it replaces (`StaleIds`), and
-vacates exactly the entries naming one -- a site's or a polymorphic
-slot's guard, a lexical rule's enclosing application, a global entry, a
-slot target's level and recorded guard, the verified pair, each with its
-baseline cell -- and the nested-class accessor entries naming a replaced
-version, whether or not it forwarded, and keeps every other one warm
-(`InlineCaches::forget_stale`; [dispatch.md](dispatch.md),
-"Invalidation"); it frees the optimized copies keyed on a re-applied
-application, found through the list each application keeps of the
-copies depending on it ([execution.md](execution.md), "Invalidation"). The
-install stress mode checks after every commit that every entry it kept
+activations still running; a debug-build stress mode,
+`NS_NEXT_STRESS_CLEAR_CACHES`, does exactly that at every safepoint. The bulk
+forward's leaf invalidates every cache the same way after its walk
+(`InlineCaches::invalidate`, from `heap::world::forward_identity`). The atomic
+install ("A MirrorBuilder and an atomic install", "The complete install" below,
+decision 6) scopes its invalidation to what it changed: before it replaces
+anything it gathers the guards and indices of the applications it re-applies --
+every class object whose chain holds a replaced declaration, or that a changed
+clause re-parents -- and the declaration versions it replaces (`StaleIds`), and
+vacates exactly the entries naming one -- a site's or a polymorphic slot's
+guard, a lexical rule's enclosing application, a global entry, a slot target's
+level and recorded guard, the verified pair, each with its baseline cell -- and
+the nested-class accessor entries naming a replaced version, whether or not it
+forwarded, and keeps every other one warm (`InlineCaches::forget_stale`;
+[dispatch.md](dispatch.md), "Invalidation"); it frees the optimized copies keyed
+on a re-applied application, found through the list each application keeps of
+the copies depending on it ([execution.md](execution.md), "Invalidation"). The
+stress mode `VERIFY_CACHES` checks after every commit that every entry it kept
 is what a fresh lookup decides. Nothing else mutates a method table at
 run time. A full collection that reclaims a guard
 id or an application index vacates exactly the entries that name it by the
@@ -910,7 +909,10 @@ decides the verdict of every class object of the space again,
 superclasses first, since the walk of `check_value_class` trusts the
 record of a value class above it (`redecide_every_value_class`), so that
 a recorded refusal goes where the enclosing object became a value and
-one is recorded where it stopped being one. A class *with*
+one is recorded where it stopped being one. Where something became a
+value, the commit then lets go of every value held weakly
+(`Heap::let_go_of_values`; [core-library.md](core-library.md), "Weak
+references"). A class *with*
 instances is held by the install's value check
 (`r[runtime.install.values]`; `interpreter/install/values.rs`), because
 §3.1.1 defines when an *object* is a value and an instance that passes
@@ -1378,8 +1380,8 @@ the user on 2026-11-22 (1 to 8) and 2026-11-27 (8's interface, 9, 10 and
    `DependentCode` (`objects/dependent-code.h:37-70`) are, not by a scan
    of every copy (`JitState::dependents`, `copies_depending_on`;
    [execution.md](execution.md), "Invalidation"). The install traces one
-   `caches` event, `vacated cause=edit`. The install stress mode,
-   `NS_NEXT_STRESS_INSTALL`, the sixteenth, checks every remaining entry
+   `caches` event, `vacated cause=edit`. The stress mode `VERIFY_CACHES`,
+   `NS_NEXT_STRESS_VERIFY_CACHES`, the sixteenth, checks every remaining entry
    against a fresh lookup after each commit ([dispatch.md](dispatch.md),
    "Invalidation"; "Caches and their dependency keys" above).
 7. **A top-level declaration from source is a module.**
@@ -1596,7 +1598,7 @@ tests pin the scoped invalidation
 (`an_install_vacates_only_entries_naming_a_reapplied_application`,
 `interpreter/inline_cache.rs`) and its trace
 (`an_install_is_traced_vacating_the_caches_once`, `tests/trace.rs`), the
-INSTALL check against corrupted entries of every kind
+VERIFY_CACHES check against corrupted entries of every kind
 (`interpreter/inline_cache/verify.rs`), the obsolete class's reclaim
 (`an_unreachable_obsolete_class_is_reclaimed`, `interpreter/reclaim.rs`)
 and load (`an_obsolete_class_loads_obsolete`, `interpreter/install.rs`),
@@ -1606,7 +1608,7 @@ the texts of two declarations and the splice around multi-byte text
 (`image/decode.rs`) and the leaves under both lowerings
 (`builtins/reflection.rs`).
 
-**Its limits.** The INSTALL check compares a lexical site's non-private
+**Its limits.** The VERIFY_CACHES check compares a lexical site's non-private
 entry, whose key does not name N, with a lookup made without N's private
 member, which the global entry of the same send is checked with, and
 skips megamorphic sites, sites of loose ranges and entries whose key no
@@ -1622,8 +1624,12 @@ Open: [issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md
 a whole application cannot be developed in the debugger from an empty
 world;
 [issue 185](../issues/0185-module-declared-from-source-is-no-module-of.md),
-a module declared from source is no module of the tools, and no Newspeak
-code makes its class object;
+a module declared from source is no module of the tools, no Newspeak
+code makes its class object, and how long it lives is not decided;
+[issue 448](../issues/0448-a-builder-from-source-takes-no-edit-before-its-install.md),
+a builder of a new class takes no edit before its first install;
+[issue 449](../issues/0449-a-builder-adds-no-member-to-a-newspeaknext-class.md),
+a builder adds no member to a NewspeakNext class;
 [issue 186](../issues/0186-no-test-pins-debugger-evaluation-at-install-collection.md),
 no test pins a debugger evaluation at the install's collection
 safepoint;

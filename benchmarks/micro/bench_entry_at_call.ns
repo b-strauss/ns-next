@@ -1,0 +1,57 @@
+/// Two hundred thousand calls of a compiled method from a loop that is never
+/// compiled, since the method it stands in holds more instructions than the JIT
+/// compiles: what entering machine code at a call and coming back to the
+/// interpreter at the return cost, beside the loop's few interpreted
+/// instructions. A slowdown means that this entry, or the interpreter itself,
+/// became dearer. `bench_interpreted_call` is the other direction.
+///
+/// The statements that make the method long stand behind its return and never
+/// run. Eight thousand of them are no text for a file, so the program writes
+/// them and installs the method, once in a process: `ns-next bench` discards
+/// the run that does it.
+class BenchEntryAtCall = Object new (
+  |
+    adder = Adder new.
+  |
+) (
+  class Adder = Object new () (
+    public add: value = (
+      ^value + 1.
+    )
+  )
+
+  looping: limit = (
+    ^nil.
+  )
+
+  /// Each of the 8,192 statements is a conditional, which takes many
+  /// instructions and few registers: together they are more than the 65,535
+  /// instructions the JIT compiles, and the method stays far below the
+  /// 65,535 registers it may have where the reference lowering gives every
+  /// value a register of its own.
+  installLongBody: platform = (
+    |
+      statements ::= 'limit ifTrue: [total:: limit]. '.
+      builder
+    |
+    13 timesRepeat: [statements:: statements , statements].
+    builder:: (platform mirrors ClassMirror reflecting: self class) mixin declaration asBuilder.
+    builder
+        instanceSide
+        methods addFromSource: 'looping: limit = (| index ::= 0. total ::= 0. | [index < limit] whileTrue: [total:: total + (adder add: index). index:: index + 1]. limit >= 0 ifTrue: [^total]. '
+        , statements
+        , '^total)'.
+    builder install.
+  )
+
+  public main: platform args: arguments = (
+    |
+      sum ::= 0.
+    |
+    (looping: 0) isNil ifTrue: [installLongBody: platform].
+    sum:: looping: 200000.
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

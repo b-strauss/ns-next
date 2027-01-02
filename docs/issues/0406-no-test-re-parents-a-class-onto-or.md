@@ -15,7 +15,7 @@ related: [186, 405, 430]
 an install that changes a class's superclass clause so that it comes to
 inherit from, or stops inheriting from, a builtin class whose instances
 have a native format (`String`, `Array`, `ByteArray`, …). The complete
-install's tests and its INSTALL stress check leave it out, so nothing
+install's tests and the check of `VERIFY_CACHES` leave it out, so nothing
 holds the instances' format and the commit's re-parenting in place to
 each other in that case.
 

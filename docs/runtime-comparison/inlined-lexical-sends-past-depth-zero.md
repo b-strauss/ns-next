@@ -118,7 +118,7 @@ guard are what it has.
    computed value, which the metadata must name like any other.
 4. The dependencies: the copy depends on the callee's mixin and on the
    guarded application; `r[vm.machine.stale-copies-freed]` and the
-   INSTALL stress mode hold it.
+   stress mode `VERIFY_CACHES` hold it.
 
 The rules it must keep: the walk is the lexical chain's, never the
 receiver's dynamic class (`r[semantics.outer.lexical]`,
@@ -127,7 +127,7 @@ code starts the walk at its own enclosing object; and the cache decides
 nothing the lookup did not (`r[vm.dispatch.cache-records-lookup]`). No
 image changes. Tests: optimizer goldens for depth 1 and deeper, for an
 enclosing object replaced by an install, and for a mixin's code applied
-at two levels; the deopt and invalidate stress modes.
+at two levels; the stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED`.
 
 ## Open questions
 

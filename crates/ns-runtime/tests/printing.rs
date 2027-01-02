@@ -14,6 +14,7 @@ use ns_runtime::{
     Command, Event, HostResult, HostSignal, Interpreter, Root, SourceOrigin, StopReason, Symbol,
     TraceCategories, TraceCategory, TraceEvent, TraceFilter, TraceSink,
 };
+use unattended::leave_unattended;
 
 /// A sink that keeps every listing it receives where the test reads it.
 struct Collector(Rc<RefCell<Vec<Listing>>>);
@@ -321,6 +322,7 @@ fn the_debuggers_metadata_compile_prints_nothing() {
             Some(Event::Continued) => {}
             other => panic!("the confirmation of the continue was expected, not {other:?}"),
         }
+        leave_unattended(|command| remote.send(command));
         remote
     });
     expect_ok(
@@ -352,8 +354,8 @@ mod code {
         TraceSettings,
     };
     use ns_runtime::{
-        Interpreter, Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent,
-        TraceEventKind, TraceFilter, TraceSink,
+        Interpreter, Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory,
+        TraceEvent, TraceEventKind, TraceFilter, TraceSink,
     };
 
     use super::{Collector, expect_ok};
@@ -406,16 +408,16 @@ mod code {
         // On whatever the environment says, every body compiled at its
         // second entry: the listings are the JIT's installs.
         interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(false);
-        // Off whatever the environment says: a body the breakpoint or
-        // step stress mode patched loses its machine code at every
-        // statement, and one the zone stress mode freed is compiled and
-        // listed again.
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        // Off whatever the environment says: a body the stress mode
+        // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code
+        // at every statement, and one the stress mode `COMPACT_CODE` freed is
+        // compiled and listed again.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_breakpoints(false);
-            interpreter.set_stress_step(false);
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress(StressMode::PatchStatements, false);
+            interpreter.set_stress(StressMode::StepDebugger, false);
+            interpreter.set_stress(StressMode::CompactCode, false);
         }
         let class = interpreter.load_module(&resolved);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -531,9 +533,13 @@ mod code {
         );
     }
 
+    /// `OPTIMIZE_EARLY` is off: `runTotal`'s copy would inline `total:`, whose
+    /// block is then made by the copy's exit or by the interpreter, and the
+    /// twin compiled only where `total:`'s own code makes it.
     #[test]
     fn a_twin_prints_as_a_twin() {
         let (mut interpreter, instance, listings) = hot("Demo>>total:");
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         enter(&mut interpreter, &instance, "runTotal", 3);
         let listings = listings.borrow();
         let tier_at = |tier: CodeTier| {
@@ -717,23 +723,23 @@ mod code {
         // second entry and optimized when its budget runs out: the
         // listings are the JIT's installs, the plan made of what ran.
         interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(false);
-        interpreter.set_optimize_stress(false);
-        // Off whatever the environment says: a body the breakpoint or
-        // step stress mode patched loses its machine code at every
-        // statement, the suspend stress mode serves a safepoint at the
-        // loop's backward jumps, so that the loop is never compiled, and
-        // the cache stress mode vacates the caches at every poll, so that
-        // the plan finds no receiver the caches saw, and the zone stress
-        // mode frees the loop's code at every safepoint, so that its
-        // budget never runs out.
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        // Off whatever the environment says: a body the stress mode
+        // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code
+        // at every statement, the stress mode `SUSPEND_FRAMES` serves a
+        // safepoint at the loop's backward jumps, so that the loop is never
+        // compiled, and the stress mode `CLEAR_CACHES` vacates the caches at
+        // every poll, so that the plan finds no receiver the caches saw, and
+        // the stress mode `COMPACT_CODE` frees the loop's code at every
+        // safepoint, so that its budget never runs out.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_breakpoints(false);
-            interpreter.set_stress_step(false);
-            interpreter.set_stress_suspend(false);
-            interpreter.set_stress_caches(false);
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress(StressMode::PatchStatements, false);
+            interpreter.set_stress(StressMode::StepDebugger, false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
+            interpreter.set_stress(StressMode::ClearCaches, false);
+            interpreter.set_stress(StressMode::CompactCode, false);
         }
         prepare(&mut interpreter);
         let class = interpreter.load_module(&resolved);
@@ -1034,76 +1040,6 @@ mod code {
         assert_eq!(plan.outcome, InliningOutcome::Installed { bytes: *bytes });
     }
 
-    /// `total` makes a block every turn of its loop, which reifies its
-    /// frame, so that the frame switches into its copy's optimized twin.
-    const MAKING_BLOCKS: &str = indoc! {"
-        class Demo = Object new () (
-          public total = (
-            |
-              sum ::= 0.
-              index ::= 0.
-              block
-            |
-            [index < 1000000] whileTrue: [
-              block:: [sum:: sum + index].
-              block value.
-              index:: index + 1.
-            ].
-            ^sum.
-          )
-        )
-    "};
-
-    /// A copy's optimized twin, which runs the reified frame, is traced
-    /// `optimized-twin` once it is installed and listed as the copy is,
-    /// after it, its tier its own and its scopes the copy's, so that the
-    /// code a reified frame runs can be read.
-    #[test]
-    fn an_optimized_twin_is_traced_and_listed_beside_its_copy() {
-        let printing = Printing {
-            code: true,
-            ..Printing::default()
-        };
-        let (interpreter, received) = run_total(MAKING_BLOCKS, printing, |_| {});
-        let twins = interpreter.jit_statistics().optimized_twins;
-        // A stress mode may free, retire or compile the copy at its own
-        // moments, or keep the frame out of it.
-        let stressed = std::env::vars().any(|(name, value)| {
-            name.starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
-        });
-        if twins == 0 && stressed {
-            return;
-        }
-        assert!(twins >= 1, "the reified frame switched into a twin");
-        let position = |wanted: &dyn Fn(&Received) -> bool| received.iter().position(wanted);
-        let event = position(&|item| {
-            matches!(
-                item,
-                Received::Event(TraceEvent {
-                    kind: TraceEventKind::OptimizedTwin { bytes, .. },
-                    ..
-                }) if *bytes > 0
-            )
-        });
-        let copy = position(&|item| {
-            matches!(item, Received::Listing(Listing::Code(code))
-                if code.body.name == "Demo>>total" && code.tier == CodeTier::Optimized)
-        });
-        let twin = position(&|item| {
-            matches!(item, Received::Listing(Listing::Code(code))
-                if code.body.name == "Demo>>total" && code.tier == CodeTier::OptimizedTwin)
-        });
-        let (Some(event), Some(copy), Some(twin)) = (event, copy, twin) else {
-            panic!("the twin traced and listed beside its copy: {event:?} {copy:?} {twin:?}");
-        };
-        assert!(copy < event && event < twin, "the event, then the listing");
-        let Received::Listing(Listing::Code(listing)) = &received[twin] else {
-            unreachable!("found above");
-        };
-        assert_eq!(listing.scopes[0].body.name, "Demo>>total");
-        assert!(listing.code_end as usize <= listing.bytes.len());
-    }
-
     #[test]
     fn a_refused_optimization_prints_its_plan() {
         let printing = Printing {
@@ -1113,15 +1049,14 @@ mod code {
         };
         let roomy = |interpreter: &mut Interpreter| {
             interpreter.set_jit_zone_bytes(1 << 20);
-            // The zone stress mode's compactions and frees change what
-            // the zone holds when the copy is compiled; and the pause
-            // stress mode's stop reifies the looping frame, whose switch
-            // then compiles its copy's optimized twin, bytes no event
-            // counts.
+            // `COMPACT_CODE`'s compactions and frees change what the zone holds
+            // when the copy is compiled; and `PAUSE_DEBUGGER`'s stop reifies
+            // the looping frame, which goes on in its body's baseline twin,
+            // whose bytes are counted with no copy's.
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_zone(false);
-                interpreter.set_stress_pause(false);
+                interpreter.set_stress(StressMode::CompactCode, false);
+                interpreter.set_stress(StressMode::PauseDebugger, false);
             }
         };
         // The zone the run fills with room for every copy, and the copies'
@@ -1222,3 +1157,5 @@ mod code {
 }
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;

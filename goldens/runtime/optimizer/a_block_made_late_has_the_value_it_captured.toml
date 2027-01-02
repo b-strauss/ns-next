@@ -1,0 +1,10 @@
+rules = ["semantics.block.closure", "vm.machine.eliminated-block-made-once"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''
+1500500
+2336 502.5
+1500500
+2336 502.5
+1500500
+2336 502.5
+'''

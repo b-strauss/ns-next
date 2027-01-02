@@ -11,23 +11,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ns_runtime::JitStatistics;
 use ns_runtime::debugger::FrameKind;
 use ns_runtime::debugger::{
-    BreakpointId, BreakpointState, ClassName, HitCondition, LineBreakpoint, MethodBreakpoint,
-    MethodBreakpointState, ModuleName, ModuleTextAnswer,
+    BreakpointId, BreakpointState, ClassName, HitCondition, LineBreakpoint, LogPart,
+    MethodBreakpoint, MethodBreakpointState, ModuleName, ModuleTextAnswer,
 };
 use ns_runtime::trace_events::CodeListing;
 #[cfg(ns_jit)]
 use ns_runtime::trace_events::{CodeTier, Position};
 use ns_runtime::{
     Command, DebugRemote, Event, FrameDescription, HostResult, HostSignal, Interpreter, Lowering,
-    MethodSide, ReturnedValue, Root, StopReason, Symbol, ValueDescription, ValueKind, Variable,
-    VariableValue,
+    MethodSide, ReturnedValue, Root, StopReason, StressMode, Symbol, ValueDescription, ValueKind,
+    Variable, VariableValue,
 };
+use unattended::{attach_unattended, leave_unattended};
 
 /// How long the remote's thread waits for an event before it fails the
 /// test: long enough for a debug build under a loaded machine.
@@ -181,15 +182,15 @@ fn continue_stopped(remote: &DebugRemote) {
     }
 }
 
-/// The remote's thread pauses the running program after a while, waits
-/// for the stop and terminates it.
-fn pause_and_terminate(remote: DebugRemote) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
-        remote.pause();
-        expect_paused(&remote);
-        remote.send(Command::Terminate);
-    })
+/// Returns while the program runs in `source`'s loop that never ends, so
+/// that what the agent sends from here on finds it there, however late the
+/// host began its send and however slow the machine is. A stop leaves the
+/// loop interpreted for a while: the wait after it is for the loop to be
+/// back in machine code, which a slow machine need not reach by then.
+fn run_into_endless_loop(remote: &DebugRemote, source: &str) {
+    pause_in_endless_loop(remote, source);
+    continue_stopped(remote);
+    thread::sleep(PAUSE_DELAY);
 }
 
 #[test]
@@ -298,6 +299,7 @@ fn a_remote_split_in_two_serves_from_two_threads() {
             Ok(Event::Continued) => {}
             other => panic!("the confirmation of the continue was expected, not {other:?}"),
         }
+        leave_unattended(|command| continuing.send(command));
         // Held until the run ended, so that its end is not taken for the
         // control's departure.
         continuing
@@ -312,9 +314,15 @@ fn a_remote_split_in_two_serves_from_two_threads() {
 #[test]
 fn a_pause_from_another_thread_stops_a_running_loop() {
     let (mut interpreter, instance) = instance_of(FOREVER, Lowering::Optimized);
-    let agent = pause_and_terminate(interpreter.attach_debugger());
-    let result = run(&mut interpreter, &instance);
-    agent.join().expect("the remote's thread");
+    let ((), result) = debugged_in(
+        &mut interpreter,
+        &instance,
+        |_| {},
+        |remote| {
+            pause_in_endless_loop(remote, FOREVER);
+            remote.send(Command::Terminate);
+        },
+    );
     assert_terminated(result);
 }
 
@@ -322,9 +330,15 @@ fn a_pause_from_another_thread_stops_a_running_loop() {
 #[test]
 fn terminate_runs_the_pending_ensure_blocks() {
     let (mut interpreter, instance) = instance_of(ENSURING, Lowering::Optimized);
-    let agent = pause_and_terminate(interpreter.attach_debugger());
-    let result = run(&mut interpreter, &instance);
-    agent.join().expect("the remote's thread");
+    let ((), result) = debugged_in(
+        &mut interpreter,
+        &instance,
+        |_| {},
+        |remote| {
+            pause_in_endless_loop(remote, ENSURING);
+            remote.send(Command::Terminate);
+        },
+    );
     assert_terminated(result);
     let ensured = expect_ok(
         interpreter.send(&instance, Symbol::intern("ensured"), &[]),
@@ -340,7 +354,7 @@ fn a_terminate_queued_while_running_ends_the_run() {
     let (mut interpreter, instance) = instance_of(FOREVER, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
+        run_into_endless_loop(&remote, FOREVER);
         remote.send(Command::Terminate);
         // Held until the run ended, so that the termination is not taken
         // for the remote's departure.
@@ -383,11 +397,11 @@ fn a_pause_while_a_collection_is_requested_is_served() {
     let (mut interpreter, instance) = instance_of(ALLOCATING, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(PAUSE_DELAY);
         remote.pause();
         expect_paused(&remote);
         continue_stopped(&remote);
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(PAUSE_DELAY);
         remote.pause();
         expect_paused(&remote);
         remote.send(Command::Terminate);
@@ -402,8 +416,8 @@ fn a_stop_only_command_while_running_is_refused() {
     let (mut interpreter, instance) = instance_of(FOREVER, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
-        remote.send(Command::StackTrace);
+        run_into_endless_loop(&remote, FOREVER);
+        remote.send(Command::WHOLE_STACK);
         remote.send(Command::FrameCode { frame: 0 });
         for expected in ["StackTrace", "FrameCode"] {
             match remote.next_event(EVENT_TIMEOUT) {
@@ -524,7 +538,7 @@ fn a_terminate_queued_after_the_one_that_ended_the_run_ends_no_other() {
     let (mut interpreter, instance) = instance_of(RUNS, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
+        run_into_endless_loop(&remote, RUNS);
         remote.send(Command::Terminate);
         remote.send(Command::Terminate);
         remote
@@ -541,6 +555,7 @@ fn a_terminate_queued_after_the_one_that_ended_the_run_ends_no_other() {
         }
         expect_paused(&remote);
         continue_stopped(&remote);
+        leave_unattended(|command| remote.send(command));
         remote
     });
     let count = expect_ok(run(&mut interpreter, &instance), "the next run");
@@ -555,9 +570,10 @@ fn a_terminate_queued_after_the_one_that_ended_the_run_ends_no_other() {
 fn a_command_queued_between_runs_is_refused() {
     let (mut interpreter, instance) = instance_of(RUNS, Lowering::Optimized);
     let remote = interpreter.attach_debugger();
-    remote.send(Command::StackTrace);
+    remote.send(Command::WHOLE_STACK);
     remote.send(Command::FrameCode { frame: 0 });
     remote.send(Command::Terminate);
+    leave_unattended(|command| remote.send(command));
     let count = expect_ok(run(&mut interpreter, &instance), "the run");
     assert_eq!(small_integer(&mut interpreter, &count), 100_000);
     for expected in ["StackTrace", "FrameCode", "Terminate"] {
@@ -599,14 +615,105 @@ fn request(remote: &DebugRemote, command: Command) -> Event {
         .expect("the stopped program answers")
 }
 
-/// How long a test waits before it pauses the run, when the stop need not
-/// find compiled code.
+/// How long an agent lets the program run before it stops or aborts it,
+/// where any stop will do: whatever the program has reached by then, on
+/// however slow a machine, the test holds. A stop that must find the
+/// program in a certain state is `pause_until`'s, for which this is only
+/// the first wait.
 const PAUSE_DELAY: Duration = Duration::from_millis(50);
 
-/// Runs `source`'s `run`, pauses it from another thread, answers what
-/// `query` answers while it is stopped, and terminates it. The run is
-/// terminated whatever `query` does, so that a failing assertion fails the
-/// test rather than leaving the loop running.
+/// The next wait of an agent that found the program short of the state it
+/// waits for after `wait`: twice as long, so that a slow program is
+/// stopped a few times rather than at each of its safepoints, and never
+/// past `deadline`.
+fn longer_wait(wait: Duration, deadline: Instant) -> Duration {
+    (wait * 2)
+        .max(Duration::from_millis(1))
+        .min(deadline.saturating_duration_since(Instant::now()))
+}
+
+/// Pauses the running program until it stops where `reached` says of its
+/// stack that it is in the state the test is about, continuing it from
+/// every other stop, and leaves it stopped there. The first pause comes
+/// after `first_wait`, long enough on a fast machine for the loop to be
+/// compiled; how long the program takes to get there decides nothing but
+/// the number of pauses.
+fn pause_until(
+    remote: &DebugRemote,
+    first_wait: Duration,
+    reached: impl Fn(&DebugRemote, &[FrameDescription]) -> bool,
+) {
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    let mut wait = first_wait;
+    loop {
+        thread::sleep(wait);
+        remote.pause();
+        expect_paused(remote);
+        let frames = stack_trace(remote);
+        if reached(remote, &frames) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the program did not reach the state the test stops it in within {EVENT_TIMEOUT:?}, \
+             but stands in {:?}",
+            frame_names(&frames)
+        );
+        continue_stopped(remote);
+        wait = longer_wait(wait, deadline);
+    }
+}
+
+/// Whether a stack stands in the one loop of `source` that never ends: a
+/// frame's statement is the loop's or one inside it, so that everything
+/// the program does before the loop is done.
+fn in_endless_loop(source: &str) -> impl Fn(&[FrameDescription]) -> bool + Send + 'static {
+    let starts: Vec<usize> = ["[true] whileTrue: [", "{true} whileTrue: {"]
+        .iter()
+        .flat_map(|head| source.match_indices(head))
+        .map(|(start, _)| start)
+        .collect();
+    let [start] = starts[..] else {
+        panic!(
+            "one loop that never ends was expected, not {}",
+            starts.len()
+        );
+    };
+    let body = start + "[true] whileTrue: ".len();
+    let mut depth = 0;
+    let length = source[body..]
+        .find(|character| {
+            match character {
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .expect("the loop's body is closed");
+    let statements = start..body + length;
+    move |frames| {
+        frames.iter().any(|frame| {
+            frame.location.as_ref().is_some_and(|location| {
+                // A shipped module's statements count in its own text.
+                !location.module.id.starts_with("newspeak.")
+                    && usize::try_from(location.statement.start)
+                        .is_ok_and(|statement| statements.contains(&statement))
+            })
+        })
+    }
+}
+
+/// Stops the running `source` in its loop that never ends.
+fn pause_in_endless_loop(remote: &DebugRemote, source: &str) {
+    let reached = in_endless_loop(source);
+    pause_until(remote, PAUSE_DELAY, |_, frames| reached(frames));
+}
+
+/// Runs `source`'s `run`, stops it in its loop that never ends from
+/// another thread, answers what `query` answers while it is stopped, and
+/// terminates it. The run is terminated whatever `query` does, so that a
+/// failing assertion fails the test rather than leaving the loop running.
 fn while_stopped<T: Send + 'static>(
     source: &str,
     query: impl FnOnce(&DebugRemote) -> T + Send + 'static,
@@ -621,42 +728,43 @@ fn while_stopped_under<T: Send + 'static>(
     query: impl FnOnce(&DebugRemote) -> T + Send + 'static,
 ) -> T {
     let (interpreter, instance) = instance_of(source, lowering);
-    while_stopped_in(interpreter, &instance, PAUSE_DELAY, query).0
+    while_stopped_in(interpreter, &instance, in_endless_loop(source), query).0
 }
 
-/// `while_stopped` with the pause delayed by `delay`, long enough for a
-/// body to be compiled when the test is about machine code, and the
-/// interpreter set up by `set_up` once the instance exists. Answers what
-/// `query` answered with the JIT's statistics from before the run and after
-/// it.
-fn while_stopped_after<T: Send + 'static>(
-    delay: Duration,
-    source: &str,
-    set_up: impl FnOnce(&mut Interpreter, &Root),
+/// Sends `run` to `instance` of `interpreter`, stops it from another
+/// thread where `reached` holds of its stack (`pause_until`), answers what
+/// `query` answers while it is stopped and terminates it, with the JIT's
+/// statistics from before the run and after it.
+fn while_stopped_in<T: Send + 'static>(
+    interpreter: Interpreter,
+    instance: &Root,
+    reached: impl Fn(&[FrameDescription]) -> bool + Send + 'static,
     query: impl FnOnce(&DebugRemote) -> T + Send + 'static,
 ) -> (T, JitStatistics, JitStatistics) {
-    let (mut interpreter, instance) = instance_of(source, Lowering::Optimized);
-    set_up(&mut interpreter, &instance);
-    while_stopped_in(interpreter, &instance, delay, query)
+    while_stopped_after(
+        interpreter,
+        instance,
+        PAUSE_DELAY,
+        move |_, frames| reached(frames),
+        query,
+    )
 }
 
-/// Sends `run` to `instance` of `interpreter`, pauses it after `delay`
-/// from another thread, answers what `query` answers while it is stopped
-/// and terminates it, with the JIT's statistics from before the run and
-/// after it.
-fn while_stopped_in<T: Send + 'static>(
+/// `while_stopped_in` with the first pause after `first_wait`, for a test
+/// about machine code, whose `reached` may ask the stopped program for
+/// more than its stack.
+fn while_stopped_after<T: Send + 'static>(
     mut interpreter: Interpreter,
     instance: &Root,
-    delay: Duration,
+    first_wait: Duration,
+    reached: impl Fn(&DebugRemote, &[FrameDescription]) -> bool + Send + 'static,
     query: impl FnOnce(&DebugRemote) -> T + Send + 'static,
 ) -> (T, JitStatistics, JitStatistics) {
     let before = interpreter.jit_statistics();
     let remote = interpreter.attach_debugger();
     let agent = thread::spawn(move || {
-        thread::sleep(delay);
-        remote.pause();
         let answer = panic::catch_unwind(AssertUnwindSafe(|| {
-            expect_paused(&remote);
+            pause_until(&remote, first_wait, reached);
             query(&remote)
         }));
         remote.send(Command::Terminate);
@@ -674,8 +782,8 @@ fn while_stopped_in<T: Send + 'static>(
 }
 
 fn stack_trace(remote: &DebugRemote) -> Vec<FrameDescription> {
-    match request(remote, Command::StackTrace) {
-        Event::StackTrace(frames) => frames,
+    match request(remote, Command::WHOLE_STACK) {
+        Event::StackTrace { frames, .. } => frames,
         other => panic!("a stack trace was expected, not {other:?}"),
     }
 }
@@ -757,7 +865,7 @@ fn the_stack_names_the_stopped_methods() {
     );
 }
 
-/// Under the suspend stress mode every safepoint suspends the run's
+/// Under the stress mode `SUSPEND_FRAMES` every safepoint suspends the run's
 /// activations into their frame objects and resumes only the top one, so
 /// that at the stop `loop:with:` runs on the activation stack and its
 /// senders are suspended: the trace reaches them, and a suspended frame's
@@ -766,11 +874,10 @@ fn the_stack_names_the_stopped_methods() {
 // spec: vm.handle.debugger-holds-no-bare-handle
 #[test]
 fn the_stack_reaches_suspended_senders() {
-    let ((kinds, outer), _, _) = while_stopped_after(
-        Duration::from_millis(50),
-        STACKED,
-        |interpreter, _| interpreter.set_stress_suspend(true),
-        |remote| {
+    let (mut interpreter, instance) = instance_of(STACKED, Lowering::Optimized);
+    interpreter.set_stress(StressMode::SuspendFrames, true);
+    let ((kinds, outer), _, _) =
+        while_stopped_in(interpreter, &instance, in_endless_loop(STACKED), |remote| {
             let kinds: Vec<FrameKind> = stack_trace(remote)
                 .into_iter()
                 .map(|frame| frame.kind)
@@ -780,8 +887,7 @@ fn the_stack_reaches_suspended_senders() {
                 .position(|kind| *kind == method("outer:"))
                 .expect("the suspended sender is on the stack");
             (kinds, variables(remote, Command::Variables { frame }))
-        },
-    );
+        });
     assert_eq!(
         kinds,
         [method("loop:with:"), method("outer:"), method("run")],
@@ -1443,19 +1549,8 @@ const RECURSING: &str = indoc! {"
 fn counters_are_exact() -> bool {
     cfg!(ns_jit)
         && std::env::var_os("NS_NEXT_NO_JIT").is_none()
-        && !std::env::vars_os().any(|(name, value)| {
-            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                && !value.is_empty()
-                && value != "0"
-        })
+        && !StressMode::any_is_on_in_environment()
 }
-
-/// How many times `a_pause_stops_compiled_recursion` pauses again after a
-/// stop between two turns of `run`'s loop. Under the collect stress mode on
-/// a loaded machine a stop lands there about once in twenty, so that fifty
-/// in a row never happen by chance, while a pause that never reaches the
-/// recursion still fails.
-const PAUSES_UNTIL_IN_RECURSION: usize = 50;
 
 /// Whether a stop that stands at `trace` came between two turns of
 /// `RECURSING`'s `run` loop rather than in its recursion: in `run` itself,
@@ -1470,6 +1565,25 @@ fn stopped_between_turns(trace: &[FrameDescription]) -> bool {
     }
 }
 
+/// Whether an activation of `selector` in the stopped program's `trace`
+/// goes on in machine code once the callee it waits on returns.
+fn goes_on_in_machine_code(
+    remote: &DebugRemote,
+    trace: &[FrameDescription],
+    selector: &str,
+) -> bool {
+    trace
+        .iter()
+        .enumerate()
+        .filter(|(_, description)| description.kind == method(selector))
+        .any(
+            |(frame, _)| match request(remote, Command::FrameCode { frame }) {
+                Event::FrameCode { machine, .. } => machine.is_some(),
+                other => panic!("a frame's code was expected, not {other:?}"),
+            },
+        )
+}
+
 /// A pause stops a program that spends its time in compiled recursion, and
 /// the stack it reads has the recursion's frames. No optimization request
 /// asks for a safepoint, so the stop is the pause's own, taken at a poll of
@@ -1477,28 +1591,25 @@ fn stopped_between_turns(trace: &[FrameDescription]) -> bool {
 ///
 /// Under a stress mode, every turn of `run`'s loop takes the safepoint at
 /// its backward jump, and the stress mode's work there -- a full collection
-/// under the collect stress mode -- widens the stretch between the
+/// under the stress mode `COLLECT_HEAP` -- widens the stretch between the
 /// recursions, in which a pause stops `run` or its `fib: 24` at its first
 /// instruction. Such a stop is a pause's correct stop, but not the one this
-/// test is about, so the test continues it and pauses again.
+/// test is about, and neither is one that comes before the recursion is
+/// compiled, so the test continues both and pauses again.
 #[test]
 fn a_pause_stops_compiled_recursion() {
+    let (mut interpreter, instance) = instance_of(RECURSING, Lowering::Optimized);
+    interpreter.set_optimization_budget(i64::MAX);
     let (kinds, before, after) = while_stopped_after(
+        interpreter,
+        &instance,
         Duration::from_millis(200),
-        RECURSING,
-        |interpreter, _| interpreter.set_optimization_budget(i64::MAX),
+        |remote, trace| {
+            !stopped_between_turns(trace)
+                && (!counters_are_exact() || goes_on_in_machine_code(remote, trace, "fib:"))
+        },
         |remote| {
-            let mut trace = stack_trace(remote);
-            for _ in 0..PAUSES_UNTIL_IN_RECURSION {
-                if !stopped_between_turns(&trace) {
-                    break;
-                }
-                continue_stopped(remote);
-                remote.pause();
-                expect_paused(remote);
-                trace = stack_trace(remote);
-            }
-            trace
+            stack_trace(remote)
                 .into_iter()
                 .map(|frame| frame.kind)
                 .collect::<Vec<FrameKind>>()
@@ -1544,25 +1655,31 @@ const OPTIMIZED: &str = indoc! {"
     ) : ()
 "};
 
-/// A stop at a poll of optimized code is deoptimized before the stack is
-/// read, and the program, continued, goes on and stops again.
+/// A frame a stop finds at a poll of its optimized code leaves the code
+/// before the stack is read, and the program, continued, goes on and stops
+/// again.
 // spec: vm.machine.observers-after-exit
 // spec: vm.machine.written-frame-goes-on-interpreted
 #[test]
-fn a_stop_at_an_optimized_poll_is_deoptimized() {
+fn a_stop_at_an_optimized_poll_finds_the_interpreter_s_frame() {
+    let (mut interpreter, instance) = instance_of(OPTIMIZED, Lowering::Optimized);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
+    for _ in 0..6 {
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("warm"), &[]),
+            "warm",
+        );
+    }
     let ((), before, after) = while_stopped_after(
+        interpreter,
+        &instance,
         Duration::from_millis(100),
-        OPTIMIZED,
-        |interpreter, instance| {
-            interpreter.set_jit_stress(true);
-            interpreter.set_optimize_stress(true);
-            for _ in 0..6 {
-                expect_ok(
-                    interpreter.send(instance, Symbol::intern("warm"), &[]),
-                    "warm",
-                );
-            }
-        },
+        // Past its push, at the poll of its loop. No frame says at a stop
+        // that it left optimized code: that the polls are optimized code's is
+        // the counter's alone to say, below, over every stop of the run, those
+        // passed over included.
+        |_, frames| frames[0].kind == method("spin:") && frames[0].program_counter > 0,
         |remote| {
             let frames = stack_trace(remote);
             let frame = frames
@@ -1578,8 +1695,8 @@ fn a_stop_at_an_optimized_poll_is_deoptimized() {
     );
     if counters_are_exact() {
         assert!(
-            after.poll_deoptimizations > before.poll_deoptimizations,
-            "no stop was deoptimized: {before:?} {after:?}"
+            after.optimized_exits > before.optimized_exits,
+            "no stop had a frame leave optimized code: {before:?} {after:?}"
         );
     }
 }
@@ -2152,6 +2269,340 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A method that collects after the last read of its argument, its
+/// temporary and its indirection vector, and then runs until it is
+/// stopped.
+const DROPPING: &str = indoc! {"
+    class Dropping on: platform = Object new (
+      | kernel = platform kernel. |
+    ) (
+      public run = (
+        ^self work: (Array new: 3)
+      )
+      work: argument = (
+        | held total turns |
+        held:: Array new: argument size.
+        total:: held size.
+        [:step | total:: total + step] value: 1.
+        kernel garbageCollect.
+        turns:: 0.
+        [true] whileTrue: [turns:: turns + 1].
+      )
+    ) : ()
+"};
+
+/// `DROPPING` with a `work` that takes no argument, so that its indirection
+/// vector is all a restart needs that a collection may have dropped.
+#[cfg(debug_assertions)]
+const DROPPING_ITS_VECTOR: &str = indoc! {"
+    class Dropping on: platform = Object new (
+      | kernel = platform kernel. |
+    ) (
+      public run = (
+        ^self work
+      )
+      work = (
+        | total turns |
+        total:: 3.
+        [:step | total:: total + step] value: 1.
+        kernel garbageCollect.
+        turns:: 0.
+        [true] whileTrue: [turns:: turns + 1].
+      )
+    ) : ()
+"};
+
+/// A `Dropping` of `source` in an interpreter that compiles with
+/// `lowering`.
+fn dropping(source: &str, lowering: Lowering) -> (Interpreter, Root) {
+    let (mut interpreter, class) = load(source, lowering);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.send(&class, Symbol::intern("on:"), &[platform]),
+        "on:",
+    );
+    (interpreter, instance)
+}
+
+/// What the stopped `work:` or `work` of a `Dropping` shows of its
+/// variables, and why its restart is refused, which it goes on with
+/// otherwise.
+fn dropping_shows(remote: &DebugRemote) -> (Vec<Variable>, Option<String>) {
+    let frames = stack_trace(remote);
+    let frame = frames
+        .iter()
+        .position(|frame| frame.name.starts_with("Dropping>>work"))
+        .expect("it is on the stack");
+    let variables = variables(remote, Command::Variables { frame });
+    let refused = match request(remote, Command::RestartFrame { frame }) {
+        Event::Refused { reason, .. } => Some(reason),
+        _ => None,
+    };
+    (variables, refused)
+}
+
+ns_runtime::for_each_lowering! {
+    /// Under a debugger a variable past its last read is kept to its
+    /// method's end, and shown, though a collection ran since.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.debugger-reads-no-dead-register
+    fn a_variable_past_its_last_read_is_shown_under_a_debugger(lowering) {
+        let (interpreter, instance) = dropping(DROPPING, lowering);
+        let ((variables, refused), _, _) =
+            while_stopped_in(interpreter, &instance, in_endless_loop(DROPPING), |remote| {
+                dropping_shows(remote)
+            });
+        assert_eq!(names(&variables), ["self", "argument", "held", "total", "turns"]);
+        assert_eq!(value_of(&variables, "argument").label, "an Array of 3");
+        assert_eq!(value_of(&variables, "held").label, "an Array of 3");
+        assert_eq!(value_of(&variables, "total").label, "4");
+        assert_eq!(refused, None);
+    }
+}
+
+/// A run of a few sends.
+const BRIEF: &str = indoc! {"
+    class Brief = Object new () (
+      public run = (
+        | sum |
+        sum:: 0.
+        1 to: 20 do: [:each | sum:: sum + each].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A debugger has every variable kept from its attachment to the end of
+    /// the run it leaves in, not to its leaving, since a block an evaluation
+    /// made may read a frame of that run; the stress modes `STEP_DEBUGGER` and
+    /// `PAUSE_DEBUGGER`, which stop as a debugger does, have none kept.
+    // spec: runtime.memory.variable-lifetime
+    fn every_variable_is_kept_until_the_run_a_debugger_left_ends(lowering) {
+        let (mut interpreter, instance) = instance_of(BRIEF, lowering);
+        #[cfg(debug_assertions)]
+        {
+            interpreter.set_stress(StressMode::StepDebugger, true);
+            interpreter.set_stress(StressMode::PauseDebugger, true);
+            expect_ok(run(&mut interpreter, &instance), "run");
+            assert!(!interpreter.keeps_every_variable());
+            interpreter.set_stress(StressMode::StepDebugger, false);
+            interpreter.set_stress(StressMode::PauseDebugger, false);
+        }
+        let remote = interpreter.attach_debugger();
+        assert!(interpreter.keeps_every_variable());
+        expect_ok(run(&mut interpreter, &instance), "run");
+        assert!(interpreter.keeps_every_variable(), "the debugger is still there");
+        drop(remote);
+        assert!(interpreter.keeps_every_variable(), "no run has ended since");
+        expect_ok(run(&mut interpreter, &instance), "run");
+        assert!(!interpreter.keeps_every_variable());
+    }
+}
+
+/// The `Dropping` of `source` stopped in its loop by a debugger that was
+/// attached right after the collection it asks for.
+#[cfg(debug_assertions)]
+fn attached_after_the_collection(
+    source: &str,
+    lowering: Lowering,
+) -> (Vec<Variable>, Option<String>) {
+    let (interpreter, instance) = dropping(source, lowering);
+    let (variables, refused, _) = attached_after_the_collection_of(interpreter, &instance);
+    (variables, refused)
+}
+
+/// `attached_after_the_collection` for the `Dropping` `instance` of
+/// `interpreter`, with what its run counted.
+#[cfg(debug_assertions)]
+fn attached_after_the_collection_of(
+    mut interpreter: Interpreter,
+    instance: &Root,
+) -> (Vec<Variable>, Option<String>, JitStatistics) {
+    // Under it a collection comes before the one the program asks for.
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    let (remotes, attached) = std::sync::mpsc::channel();
+    interpreter.attach_debugger_after_a_collection(remotes);
+    let agent = thread::spawn(move || {
+        let remote = attached.recv().expect("the collection attaches");
+        let answer = panic::catch_unwind(AssertUnwindSafe(|| {
+            expect_paused(&remote);
+            dropping_shows(&remote)
+        }));
+        remote.send(Command::Terminate);
+        (answer, remote)
+    });
+    let result = run(&mut interpreter, instance);
+    let (answer, remote) = agent.join().expect("the remote's thread");
+    drop(remote);
+    assert_terminated(result);
+    let (variables, refused) = answer.unwrap_or_else(|failure| panic::resume_unwind(failure));
+    (variables, refused, interpreter.jit_statistics())
+}
+
+/// `work:turns:warm:` drops `first`, which only the block of a conditional it
+/// goes past reads, at a scavenge in `note`. The first loop enters optimized
+/// code, the block after it, which names `second` alone, marks the frame as one
+/// whose block reads its registers, and the second loop leaves the code for the
+/// collection the debugger comes after.
+#[cfg(debug_assertions)]
+const DROPPING_BEFORE_THE_CODE: &str = indoc! {"
+    class Dropping on: platform = Object new (
+      |
+        kernel = platform kernel.
+        runner = Runner new.
+        mixed ::= true.
+      |
+    ) (
+      class Runner = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+      note = (
+        1 to: 2000 do: [:each | Array new: 50].
+      )
+      work: rare turns: turns warm: warm = (
+        |
+          first ::= START.
+          second ::= 2.
+          index ::= 0.
+          last ::= 0.
+        |
+        warm ifTrue: [runner ifTrue: [last:: first]].
+        rare ifTrue: [
+          first:: OTHER.
+          self note
+        ].
+        [index < (turns // 2)] whileTrue: [index:: index + 1].
+        mixed ifTrue: [second:: second + 3].
+        [index < turns] whileTrue: [
+          index:: index + 1.
+          rare ifTrue: [index = 6000 ifTrue: [
+            kernel garbageCollect.
+            [true] whileTrue: [last:: last + 1]
+          ]].
+        ].
+        ^second + index
+      )
+      public run = (
+        1 to: 600 do: [:round |
+          mixed:: round \\\\ 2 = 0 ifTrue: [runner] ifFalse: [true].
+          self work: false turns: 20 warm: round \\\\ 2 = 0.
+        ].
+        mixed:: runner.
+        ^self work: true turns: 10000 warm: false
+      )
+    ) : ()
+"};
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// A variable a collection dropped before its frame went into optimized
+    /// code is not available after the frame left it, whatever the code took it
+    /// for -- a constant, another register's value, a raw double -- and though
+    /// the frame made a block of other variables meanwhile.
+    // spec: vm.activation.debugger-reads-no-dead-register
+    // spec: vm.machine.switch-into-optimized-code
+    fn optimized_code_brings_no_dropped_variable_back(lowering) {
+        for (start, other) in [
+            ("0", "7"),
+            ("turns", "7"),
+            ("0.5", "7.5"),
+            ("turns / 2.0", "7.5"),
+            ("self", "7"),
+        ] {
+            let source = DROPPING_BEFORE_THE_CODE
+                .replace("START", start)
+                .replace("OTHER", other);
+            for jit in [false, true] {
+                let (mut interpreter, instance) = dropping(&source, lowering);
+                interpreter.set_jit_enabled(jit);
+                interpreter.set_scavenge_threshold(64 * 1024);
+                interpreter.set_optimization_budget(500);
+                let (variables, _, statistics) =
+                    attached_after_the_collection_of(interpreter, &instance);
+                match lowering {
+                    Lowering::Optimized => assert_eq!(
+                        named(&variables, "first").value,
+                        VariableValue::Unavailable,
+                        "{start}, jit: {jit}"
+                    ),
+                    // Its first loop's block marks the frame before the
+                    // scavenge, which therefore drops nothing.
+                    Lowering::Reference => {
+                        assert_eq!(value_of(&variables, "first").label, other, "{start}");
+                    }
+                }
+                let stressed = std::env::vars().any(|(name, _)| name.starts_with("NS_NEXT_STRESS_"));
+                if statistics.optimized_bodies > 0 && !stressed && lowering == Lowering::Optimized {
+                    assert!(statistics.optimized_switches >= 1, "{statistics:?}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// What a collection dropped before the debugger came is shown as not
+    /// available, never as the `nil` that stands in its place; `self` and
+    /// what the frame still reads are shown.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.debugger-reads-no-dead-register
+    fn a_debugger_attached_in_a_run_shows_a_dropped_variable_as_not_available(lowering) {
+        let (variables, _) = attached_after_the_collection(DROPPING, lowering);
+        assert_eq!(names(&variables), ["self", "argument", "held", "total", "turns"]);
+        for name in ["argument", "held"] {
+            assert_eq!(named(&variables, name).value, VariableValue::Unavailable);
+        }
+        assert_eq!(value_of(&variables, "self").label, "an instance of Dropping");
+        shown(named(&variables, "turns"));
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// A frame that dropped its argument is not restarted: it would start
+    /// with `nil` in its place.
+    // spec: runtime.memory.variable-lifetime
+    fn a_frame_without_an_argument_refuses_a_restart(lowering) {
+        let (_, refused) = attached_after_the_collection(DROPPING, lowering);
+        assert_eq!(
+            refused.as_deref(),
+            Some("the frame no longer holds the arguments it would start again with")
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// Nor is a frame that dropped its indirection vector alone: the second
+    /// run would go on past the instruction that makes it. The reference
+    /// lowering makes no vector: its block reads the variable in the frame,
+    /// which therefore holds it, and starts again.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.debugger-reads-no-dead-register
+    fn a_frame_without_its_vector_refuses_a_restart(lowering) {
+        let (variables, refused) = attached_after_the_collection(DROPPING_ITS_VECTOR, lowering);
+        assert_eq!(names(&variables), ["self", "total", "turns"]);
+        let total = named(&variables, "total");
+        match lowering {
+            Lowering::Optimized => {
+                assert_eq!(total.value, VariableValue::Unavailable);
+                assert_eq!(
+                    refused.as_deref(),
+                    Some("the frame no longer holds the arguments it would start again with")
+                );
+            }
+            Lowering::Reference => {
+                assert_eq!(shown(total).label, "4");
+                assert_eq!(refused, None);
+            }
+        }
+    }
+}
+
 /// A block two deep, stopped in a loop inside it while the method that
 /// declares `unused` -- which no block reads -- still runs.
 const DEEP_RUNNING: &str = indoc! {"
@@ -2329,18 +2780,10 @@ const CHANGING: &str = indoc! {"
 /// The index of the frame named `[] in Subject>>spin:` nearest the
 /// method's: the block `spin:` creates, below the loop's blocks the
 /// reference lowering sends `value` to.
-fn spinning_block(frames: &[FrameDescription]) -> usize {
-    frames
-        .iter()
-        .rposition(|frame| {
-            frame.name.starts_with("[] in ") && frame.name.ends_with("/Subject>>spin:")
-        })
-        .unwrap_or_else(|| {
-            panic!(
-                "a frame of spin:'s block was expected in {:?}",
-                frame_names(frames)
-            )
-        })
+fn spinning_block(frames: &[FrameDescription]) -> Option<usize> {
+    frames.iter().rposition(|frame| {
+        frame.name.starts_with("[] in ") && frame.name.ends_with("/Subject>>spin:")
+    })
 }
 
 /// The stack and the variables of the frame named `<module>/Subject>>spin:`
@@ -2359,15 +2802,13 @@ fn spinning_subject(
         "usingPlatform:",
     );
     let spinning = format!("{module}/Subject>>spin:");
+    // By the block's name: a superseded body need not have a location.
+    let reached = |frames: &[FrameDescription]| spinning_block(frames).is_some();
     let ((frames, method, block), _, _) =
-        while_stopped_in(interpreter, &instance, PAUSE_DELAY, move |remote| {
+        while_stopped_in(interpreter, &instance, reached, move |remote| {
             let (frames, method) = frame_and_variables(remote, &spinning);
-            let block = variables(
-                remote,
-                Command::Variables {
-                    frame: spinning_block(&frames),
-                },
-            );
+            let frame = spinning_block(&frames).expect("the run was stopped in the block");
+            let block = variables(remote, Command::Variables { frame });
             (frames, method, block)
         });
     (frames, method, block)
@@ -2392,7 +2833,7 @@ ns_runtime::for_each_lowering! {
             .find(|variable| shown(variable).class_name == "Array")
             .expect("a register holds the Array");
         assert!(items.name.starts_with("register "), "{}", items.name);
-        let looping = spinning_block(&frames);
+        let looping = spinning_block(&frames).expect("the run was stopped in the block");
         assert_eq!(frames[looping].location, None);
         assert_eq!(names(&block), ["self", "argument 1"]);
         assert_eq!(value_of(&block, "argument 1").label, "5");
@@ -2444,7 +2885,7 @@ ns_runtime::for_each_lowering! {
         assert_eq!(names(&method), ["self", "count", "items", "block"]);
         assert_eq!(value_of(&method, "count").label, "5");
         assert_eq!(value_of(&method, "items").class_name, "Array");
-        let looping = spinning_block(&frames);
+        let looping = spinning_block(&frames).expect("the run was stopped in the block");
         let location = frames[looping]
             .location
             .clone()
@@ -2459,28 +2900,47 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// Whether a stack stands in `STACKED`'s loop, loaded from an image
+/// without its source, whose frames have a name and no location.
+fn in_unplaced_loop(frames: &[FrameDescription]) -> bool {
+    frames
+        .iter()
+        .any(|frame| frame.name == "Stacked>>loop:with:")
+}
+
+/// The image that carries `instance` of the module `class`, named `name`,
+/// without the module's source, loaded.
+fn without_source(
+    interpreter: &mut Interpreter,
+    class: &Root,
+    name: &str,
+    instance: &Root,
+) -> ns_runtime::image::LoadedImage {
+    let identity = ns_runtime::modules::ModuleIdentity::undeclared("test.ns", name);
+    let bytes = interpreter
+        .enter(|mutator| {
+            let class = mutator.fetch(class).as_object().expect("the module class");
+            let modules = [ns_runtime::image::ModuleSource {
+                class,
+                identity: &identity,
+                with_source: false,
+            }];
+            ns_runtime::image::snapshot(mutator, &modules, &[mutator.fetch(instance)])
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+    ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"))
+}
+
 /// A frame of a module an image carries without its source has no
 /// metadata: no location, and its arguments by number.
 #[test]
 fn an_image_without_source_shows_unnamed_frames() {
     let (mut interpreter, class) = load(STACKED, Lowering::Optimized);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-    let identity = ns_runtime::modules::ModuleIdentity::undeclared("test.ns", "Stacked");
-    let bytes = interpreter
-        .enter(|mutator| {
-            let class = mutator.fetch(&class).as_object().expect("the module class");
-            let modules = [ns_runtime::image::ModuleSource {
-                class,
-                identity: &identity,
-                with_source: false,
-            }];
-            ns_runtime::image::snapshot(mutator, &modules, &[mutator.fetch(&instance)])
-        })
-        .unwrap_or_else(|error| panic!("{error}"));
-    let mut image = ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
+    let mut image = without_source(&mut interpreter, &class, "Stacked", &instance);
     let instance = image.roots.remove(0);
     let ((frames, variables), _, _) =
-        while_stopped_in(image.interpreter, &instance, PAUSE_DELAY, |remote| {
+        while_stopped_in(image.interpreter, &instance, in_unplaced_loop, |remote| {
             frame_and_variables(remote, "Stacked>>loop:with:")
         });
     let looping = frame_named(&frames, "Stacked>>loop:with:");
@@ -2518,8 +2978,10 @@ ns_runtime::for_each_lowering! {
     /// A returned creator's frame an image decoded is read through the
     /// closure that reads it by reference -- the reference lowering's
     /// block -- since its record does not say whether it kept its
-    /// registers; the optimized lowering's block reads none of it, and
-    /// the variable it did not copy is not available (decision 10).
+    /// registers. The variable no block names was dropped as the creator
+    /// returned, no debugger being attached then, and is not available
+    /// under either lowering (decision 10).
+    // spec: runtime.memory.variable-lifetime
     fn a_decoded_creator_s_variable_is_read_through_a_closure_reading_it(lowering) {
         let (mut interpreter, class) = load(KEPT, lowering);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -2542,15 +3004,14 @@ ns_runtime::for_each_lowering! {
         let mut image = ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
         let instance = image.roots.remove(0);
         let ((_, variables), _, _) =
-            while_stopped_in(image.interpreter, &instance, PAUSE_DELAY, |remote| {
+            while_stopped_in(image.interpreter, &instance, in_endless_loop(KEPT), |remote| {
                 frame_and_variables(remote, "[] in Kept>>make:")
             });
         assert_eq!(value_of(&variables, "limit").label, "3");
-        let unused = named(&variables, "unused");
-        match lowering {
-            Lowering::Optimized => assert_eq!(unused.value, VariableValue::Unavailable),
-            Lowering::Reference => assert_eq!(shown(unused).label, "42"),
-        }
+        assert_eq!(
+            named(&variables, "unused").value,
+            VariableValue::Unavailable
+        );
     }
 }
 
@@ -2796,7 +3257,12 @@ fn pending(breakpoints: &[BreakpointState]) -> BreakpointId {
 
 /// Waits for a stop at a breakpoint and answers the ids it names.
 fn expect_breakpoint_stop(remote: &DebugRemote) -> Vec<BreakpointId> {
-    match remote.next_event(EVENT_TIMEOUT) {
+    expect_breakpoint_stop_within(remote, EVENT_TIMEOUT)
+}
+
+/// `expect_breakpoint_stop`, waiting for as long as `timeout`.
+fn expect_breakpoint_stop_within(remote: &DebugRemote, timeout: Duration) -> Vec<BreakpointId> {
+    match remote.next_event(timeout) {
         Some(Event::Stopped {
             reason: StopReason::Breakpoint { ids },
             returned: None,
@@ -2996,19 +3462,18 @@ ns_runtime::for_each_lowering! {
 
 #[cfg(debug_assertions)]
 ns_runtime::for_each_lowering! {
-    /// The breakpoint stress mode's patch and a line breakpoint stand at
-    /// the same slot, whichever came first: the line breakpoint stops at
-    /// every pass, the stress patch never does, and once the line
-    /// breakpoint is removed the slot, still the stress mode's, stops no
-    /// more.
+    /// `PATCH_STATEMENTS`'s patch and a line breakpoint stand at the same slot,
+    /// whichever came first: the line breakpoint stops at every pass, the
+    /// stress patch never does, and once the line breakpoint is removed the
+    /// slot, still the stress mode's, stops no more.
     fn a_stress_patch_beside_a_line_breakpoint_never_stops(lowering) {
         let (mut interpreter, class) = interpreted(LOOPING, lowering);
-        interpreter.set_stress_breakpoints(true);
+        interpreter.set_stress(StressMode::PatchStatements, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // The stress mode patches the loop's statements first.
         let result = run(&mut interpreter, &instance);
         assert_eq!(answered(&mut interpreter, result), 63);
-        let before = interpreter.stress_breakpoint_hits();
+        let before = interpreter.stress_count(StressMode::PatchStatements);
         assert!(before > 0, "the stress mode patched the loop");
         let offset = line_start(LOOPING, "passes:: passes + 1.");
         let (stops, result) = debugged_in(
@@ -3032,7 +3497,7 @@ ns_runtime::for_each_lowering! {
         assert_no_stop(&events);
         assert!(reports_no_breakpoint(&events, "Looping"));
         assert_eq!(answered(&mut interpreter, result), 189);
-        assert!(interpreter.stress_breakpoint_hits() > before);
+        assert!(interpreter.stress_count(StressMode::PatchStatements) > before);
     }
 }
 
@@ -3112,7 +3577,7 @@ ns_runtime::for_each_lowering! {
             &instance,
             |_| {},
             move |remote| {
-                thread::sleep(PAUSE_DELAY);
+                run_into_endless_loop(remote, SPINNING);
                 set_breakpoints(remote, "Spinning", vec![offset]);
                 let (id, statement) = resolved(&expect_breakpoints(remote, "Spinning"));
                 assert_eq!(expect_breakpoint_stop(remote), [id]);
@@ -3273,6 +3738,274 @@ ns_runtime::for_each_lowering! {
         assert_eq!(stopped_at, Some(moved));
         assert_eq!(name, "Editing/Subject>>answer");
         assert_eq!(answered(&mut interpreter, result), 48);
+    }
+}
+
+/// `work` sends `change`, which installs a longer `aside` into the class
+/// before it: a breakpoint set by its offset in the method `later`, which
+/// never runs, then lies in `work`, at the statement after the send.
+#[cfg(debug_assertions)]
+const MOVES_A_BREAKPOINT_INTO_ITS_CALLER: &str = indoc! {"
+    class Editing usingPlatform: platform = Object new (
+      |
+        mirrors = platform mirrors.
+        edits ::= 0.
+      |
+    ) (
+      class Aside = Object new () (
+        public aside = (^1)
+      )
+      class Subject = Object new (| public total ::= 0. |) (
+        public work: owner = (
+          total:: 1.
+          owner change.
+          total:: total + 100.
+          total:: total + 200.
+          ^total
+        )
+        public later = (
+          total:: 7.
+          ^total
+        )
+      )
+      public change = (
+        | builder |
+        edits:: edits + 1.
+        edits < 4 ifTrue: [^self].
+        builder:: (mirrors ClassMirror reflecting: Aside) mixin declaration asBuilder.
+        builder instanceSide methods addFromSource: 'public aside = (LONGER ^2)'.
+        builder install.
+      )
+      public run = (
+        | subject = Subject new. |
+        subject work: self.
+        subject work: self.
+        subject work: self.
+        ^subject work: self
+      )
+    )
+"};
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// A breakpoint an install moves into a method that waits for the
+    /// install's return stops there, though the method's frame stands in
+    /// machine code compiled before the breakpoint: the code is given up and
+    /// the frame goes on in the interpreter once its callee returns.
+    // spec: vm.compiler.patched-slot-runs-original-once
+    // spec: vm.machine.stale-copies-freed
+    fn a_breakpoint_an_install_sets_in_a_waiting_caller_stops_there(lowering) {
+        for optimizes in [false, true] {
+            let source = MOVES_A_BREAKPOINT_INTO_ITS_CALLER;
+            let target = source.find("total:: total + 100").expect("the statement after");
+            let later = source.find("total:: 7").expect("the statement never run");
+            // As much longer as the statement lies before the breakpoint, whose
+            // offset the install leaves as it is.
+            let longer = "x".repeat(later - target - "(**) ".len());
+            let source = source.replace("LONGER", &format!("(*{longer}*)"));
+            let offset = u32::try_from(later).expect("a test's source is small");
+            let (mut interpreter, class) = load(&source, lowering);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+                "usingPlatform:",
+            );
+            let ((), result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "Editing", vec![offset]),
+                move |remote| {
+                    let (id, first) = resolved(&expect_breakpoints(remote, "Editing"));
+                    assert_eq!(first.start, offset);
+                    let (_, moved) = resolved(&expect_breakpoints(remote, "Editing"));
+                    assert_ne!(moved, first);
+                    assert_eq!(expect_breakpoint_stop(remote), [id], "{optimizes}");
+                    let frames = stack_trace(remote);
+                    assert_eq!(frames[0].name, "Editing/Subject>>work:");
+                    continue_stopped(remote);
+                },
+            );
+            assert_eq!(answered(&mut interpreter, result), 301);
+        }
+    }
+}
+
+/// `work:` waits for `change` with what `total:: 1` answered in the scratch
+/// register right where `change`'s frame lies.
+const WAITS_OVER_A_LEFTOVER: &str = indoc! {"
+    class Waiting = Object new (
+      |
+        edits ::= 0.
+      |
+    ) (
+      class Subject = Object new (
+        |
+          total ::= 0.
+        |
+      ) (
+        public work: owner = (
+          total:: 1.
+          owner change.
+          total:: total + 100.
+          ^total
+        )
+      )
+      public change = (
+        edits:: edits + 1.
+        edits = 40 ifTrue: [edits:: edits + 1000].
+      )
+      public run = (
+        |
+          subject = Subject new.
+          sum ::= 0.
+        |
+        1 to: 40 do: [:turn | sum:: sum + (subject work: self)].
+        ^sum + edits
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop in the callee of a frame of optimized code writes the frame's
+    /// registers and leaves the callee's own words as they are, whatever the
+    /// frame held in a register the callee lies on now.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    fn a_stop_in_a_callee_leaves_what_it_runs_on_beside_its_sender_s_leftovers(lowering) {
+        let (mut interpreter, class) = load(WAITS_OVER_A_LEFTOVER, lowering);
+        interpreter.set_jit_enabled(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let offset = line_start(WAITS_OVER_A_LEFTOVER, "edits:: edits + 1000");
+        let (receivers, result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Waiting", vec![offset]),
+            |remote| {
+                let (id, _) = resolved(&expect_breakpoints(remote, "Waiting"));
+                assert_eq!(expect_breakpoint_stop(remote), [id]);
+                let receivers: Vec<String> = stack_trace(remote)
+                    .into_iter()
+                    .filter(|frame| !frame.shipped)
+                    .map(|frame| frame.receiver.class_name)
+                    .collect();
+                continue_stopped(remote);
+                receivers
+            },
+        );
+        assert_eq!(receivers[..2], ["Waiting", "Subject"]);
+        assert_eq!(answered(&mut interpreter, result), 40 * 101 + 1040);
+        if runs_in_machine_code(lowering) {
+            assert!(interpreter.jit_statistics().optimized_bodies > 0);
+        }
+    }
+}
+
+/// `scaled:` multiplies by a `Float`, so that its fast path leaves for the
+/// fallback, into the register the block of the loop before it was passed in.
+const FALLS_BACK_OVER_A_BLOCK: &str = indoc! {"
+    class Falling = Object new () (
+      last: first and: second and: third = (
+        ^third
+      )
+      scaled: value = (
+        | turned ::= 0. |
+        1 to: 1 do: [:index | turned:: turned + index].
+        ^last: value and: turned and: value asFloat * 2.0
+      )
+      public run = (
+        | sum ::= 0. |
+        1 to: 40 do: [:turn | sum:: sum + (scaled: turn) asInteger].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// While a debugger keeps every variable, a frame of optimized code that
+    /// stands at a fallback is described with the block that lies where the
+    /// fast path would have put its value.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    // spec: vm.machine.eliminated-block-made-once
+    fn a_fallback_under_a_debugger_finds_the_block_its_destination_held(lowering) {
+        let (mut interpreter, class) = load(FALLS_BACK_OVER_A_BLOCK, lowering);
+        interpreter.set_jit_enabled(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let ((), result) = debugged_in(&mut interpreter, &instance, |_| (), |_| ());
+        assert_eq!(answered(&mut interpreter, result), 1640);
+        if runs_in_machine_code(lowering) {
+            assert!(interpreter.jit_statistics().optimized_bodies > 0);
+        }
+    }
+}
+
+/// `kept` and `counted` answer the value of a setter assignment, which each
+/// reads from the argument's register once the setter `noted:` has returned:
+/// an object made before the send, and a number the code holds as a
+/// constant.
+const READS_ITS_ARGUMENT_AGAIN: &str = indoc! {"
+    class Reading = Object new (
+    ) (
+      class Setter = Object new (
+        |
+          public edits ::= 0.
+        |
+      ) (
+        noted: value = (
+          edits:: edits + 1.
+          edits = 40 ifTrue: [edits:: edits + 1000].
+          edits = 1079 ifTrue: [edits:: edits + 2000].
+        )
+        public kept = (
+          ^noted:: {1. 2. 3}
+        )
+        public counted = (
+          ^noted:: 5
+        )
+      )
+      public run = (
+        |
+          setter = Setter new.
+          sum ::= 0.
+        |
+        1 to: 40 do: [:turn | sum:: sum + setter kept size + setter counted].
+        ^sum + setter edits
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop in the callee of a frame of optimized code leaves the frame
+    /// the argument it reads again once the callee has returned.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    fn a_stop_in_a_callee_leaves_its_sender_the_argument_it_reads_again(lowering) {
+        let (mut interpreter, class) = load(READS_ITS_ARGUMENT_AGAIN, lowering);
+        interpreter.set_jit_enabled(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let offsets = ["edits:: edits + 1000", "edits:: edits + 2000"]
+            .map(|statement| line_start(READS_ITS_ARGUMENT_AGAIN, statement));
+        let ((), result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Reading", offsets.to_vec()),
+            move |remote| {
+                expect_breakpoints(remote, "Reading");
+                for _ in offsets {
+                    expect_breakpoint_stop(remote);
+                    continue_stopped(remote);
+                }
+            },
+        );
+        assert_eq!(answered(&mut interpreter, result), 40 * 8 + 3080);
+        if runs_in_machine_code(lowering) {
+            assert!(interpreter.jit_statistics().optimized_bodies > 0);
+        }
     }
 }
 
@@ -3517,6 +4250,104 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `nested:` stands four frames deep and `top` at the end answers an object, a
+/// `SmallInteger` or a `Float` too small for a word of its own, as `kind`
+/// says. What `first` to `third` answer is a hundred where it came back
+/// through every frame, and one more for each frame that found what it held.
+const NESTED: &str = indoc! {"
+    class Nested = Object new (
+      | kind ::= 2. found ::= 0. |
+    ) (
+      weigh: value = (
+        | last |
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+        ^last
+      )
+
+      top = (
+        self weigh: 1.
+        kind = 1 ifTrue: [^{57}].
+        kind = 2 ifTrue: [^57].
+        ^57.0 * 1.0e-130
+      )
+
+      nested: depth = (
+        | held = {depth}. answer |
+        self weigh: depth.
+        answer:: depth = 0 ifTrue: [self top] ifFalse: [self nested: depth - 1].
+        (held at: 1) = depth ifTrue: [found:: found + 1].
+        ^answer
+      )
+
+      came: answer = (
+        kind = 1 ifTrue: [^(answer at: 1) = 57].
+        kind = 2 ifTrue: [^answer = 57].
+        ^(answer * 1.0e130) > 56.9 and: [(answer * 1.0e130) < 57.1]
+      )
+
+      answers: what = (
+        found:: 0.
+        kind:: what.
+        ^((self came: (self nested: 3)) ifTrue: [100] ifFalse: [0]) + found
+      )
+
+      public first = (^self answers: 1)
+      public second = (^self answers: 2)
+      public third = (^self answers: 3)
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A breakpoint set in a body while its frames wait for their callees
+    /// stops each of them once its callee has returned, with the callee's
+    /// value, whichever kind it is of, and with what the frame held.
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.stale-copies-freed
+    fn a_breakpoint_set_under_waiting_frames_stops_each_at_its_return(lowering) {
+        for selector in ["first", "second", "third"] {
+            let (mut interpreter, instance, _) = compiled(NESTED, lowering);
+            for round in 0..24 {
+                if round == 8 {
+                    interpreter.set_stress(StressMode::OptimizeEarly, true);
+                }
+                for warmed in ["first", "second", "third"] {
+                    assert_eq!(send_answered(&mut interpreter, &instance, warmed), 104);
+                }
+            }
+            let top = line_start(NESTED, "kind = 1 ifTrue: [^{57}]");
+            let waiting = line_start(NESTED, "(held at: 1) = depth");
+            let remote = interpreter.attach_debugger();
+            set_breakpoints(&remote, "Nested", vec![top]);
+            let (stops, result, _) = debugged_by(
+                remote,
+                move |remote| {
+                    let (first, _) = resolved(&expect_breakpoints(remote, "Nested"));
+                    assert_eq!(expect_breakpoint_stop(remote), [first]);
+                    set_breakpoints(remote, "Nested", vec![waiting]);
+                    let (second, _) = resolved(&expect_breakpoints(remote, "Nested"));
+                    continue_stopped(remote);
+                    let mut stops = Vec::new();
+                    for _ in 0..4 {
+                        assert_eq!(expect_breakpoint_stop(remote), [second]);
+                        let trace = stack_trace(remote);
+                        assert_eq!(trace[0].kind, method("nested:"));
+                        stops.push(
+                            trace.iter().filter(|frame| frame.kind == method("nested:")).count(),
+                        );
+                        continue_stopped(remote);
+                    }
+                    stops
+                },
+                || interpreter.send(&instance, Symbol::intern(selector), &[]),
+            );
+            assert_eq!(stops, [4, 3, 2, 1], "{selector}");
+            assert_eq!(answered(&mut interpreter, result), 104, "{selector}");
+        }
+    }
+}
+
 /// `run` sends `caller:` three times, each sending `sum:`, whose last
 /// statement stands after a send of its own, and `runClosing` sends
 /// `closing:` so, which makes a block with a non-local return before it
@@ -3683,6 +4514,96 @@ fn a_caller_in_its_twin_lists_the_twin() {
     assert_eq!(listing.tier, CodeTier::Twin);
 }
 
+/// A caller that stands in optimized code goes on there, and so does the one it
+/// inlined into it: both answer the copy, marked at the return of the one call
+/// they wait on, until something is evaluated in one of them, which then leaves
+/// the copy.
+#[cfg(ns_jit)]
+// spec: vm.machine.standing-frames
+#[test]
+fn a_caller_that_stands_in_optimized_code_lists_it() {
+    const NESTED: &str = indoc! {"
+        class Nested = Object new (| stops ::= 0. |) (
+          pause = (
+            stops:: stops + 1
+          )
+          inner: value = (
+            self pause.
+            ^value + 1
+          )
+          outer: value = (
+            ^(self inner: value) + 1
+          )
+          public run = (
+            | sum ::= 0. |
+            1 to: 30 do: [:each | sum:: self outer: each].
+            ^sum
+          )
+        ) : ()
+    "};
+    let (mut interpreter, instance, _) = compiled(NESTED, Lowering::Optimized);
+    interpreter.set_jit_enabled(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
+    // Whatever the environment says: each has the callers leave their copy,
+    // or vacates the caches that say what is inlined. A build without debug
+    // assertions has most of them not.
+    #[cfg(debug_assertions)]
+    for mode in [
+        StressMode::PatchStatements,
+        StressMode::StepDebugger,
+        StressMode::CompactCode,
+        StressMode::CollectHeap,
+        StressMode::SuspendFrames,
+        StressMode::ForceDeopts,
+        StressMode::DiscardOptimized,
+        StressMode::LeaveCallers,
+        StressMode::PauseDebugger,
+        StressMode::InterpretCallees,
+        StressMode::ClearCaches,
+    ] {
+        interpreter.set_stress(mode, false);
+    }
+    let remote = interpreter.attach_debugger();
+    assert_eq!(send_answered(&mut interpreter, &instance, "run"), 32);
+    let breakpoint = LineBreakpoint {
+        hit_condition: Some(HitCondition::Equal(20)),
+        ..LineBreakpoint::at_offset(line_start(NESTED, "stops:: stops + 1"))
+    };
+    set_line_breakpoints(&remote, "Nested", vec![breakpoint]);
+    let (((inner, outer), left), result, _) = debugged_by(
+        remote,
+        |remote| {
+            resolved(&expect_breakpoints(remote, "Nested"));
+            expect_breakpoint_stop(remote);
+            let listed = |frame| {
+                *frame_code(remote, frame)
+                    .2
+                    .expect("it goes on in machine code")
+            };
+            let standing = (listed(1), listed(2));
+            assert_eq!(evaluation::value_label(remote, 1, "value"), "20");
+            let left = frame_code(remote, 1).2.map(|machine| machine.tier);
+            continue_stopped(remote);
+            (standing, left)
+        },
+        || interpreter.send(&instance, Symbol::intern("run"), &[]),
+    );
+    assert_eq!(answered(&mut interpreter, result), 32);
+    assert_eq!(inner.tier, CodeTier::Optimized);
+    // The copy is the block's that sends `outer:`, which it inlined as well.
+    assert!(
+        inner.body.name.starts_with("[] in ") && inner.body.name.ends_with("Nested>>run"),
+        "{:?}",
+        inner.body
+    );
+    assert_eq!(inner, outer, "one copy runs both");
+    let mark = inner.mark.expect("the listing marks the return");
+    assert!(mark > 0 && mark <= inner.code_end, "{mark}");
+    assert_eq!(inner.key, None, "a block has one copy");
+    assert_ne!(left, Some(CodeTier::Optimized));
+}
+
 /// The listing `FrameCode` answers for frame 1, which runs `caller`, when
 /// `FRAME_CODE`'s `selector` stops at the breakpoint in `sum:`, every body
 /// warmed into machine code first; checked for what every frame's listing
@@ -3693,17 +4614,27 @@ fn a_caller_in_its_twin_lists_the_twin() {
 fn caller_listing(selector: &str, caller: &str) -> Box<CodeListing> {
     let (mut interpreter, instance, _) = compiled(FRAME_CODE, Lowering::Optimized);
     interpreter.set_jit_enabled(true);
-    // Off whatever the environment says: a body the breakpoint or step
-    // stress mode patched loses its machine code at every statement, and
-    // the zone and collect stress modes free the caller's code or its
-    // twin, so that the caller goes on interpreted. A build without
-    // debug assertions has none of the modes.
+    // Off whatever the environment says: a body the stress mode
+    // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code at
+    // every statement, the stress modes `COMPACT_CODE` and `COLLECT_HEAP`
+    // free the caller's code or its twin, and the stress modes
+    // `SUSPEND_FRAMES` and `FORCE_DEOPTS` have the caller's own frame leave its
+    // code where a turn of theirs falls between its call and the stop, which
+    // the seed decides, so that the caller goes on interpreted. A build
+    // without debug assertions has none of the modes.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_stress_zone(false);
-        interpreter.set_stress_collect(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
+        interpreter.set_stress(StressMode::SuspendFrames, false);
+        interpreter.set_stress(StressMode::ForceDeopts, false);
+        // These have a copy of the caller's, or its leaving, take the place of
+        // the baseline code asked for; `DISCARD_OPTIMIZED` optimizes early too.
+        interpreter.set_stress(StressMode::DiscardOptimized, false);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        interpreter.set_stress(StressMode::LeaveCallers, false);
     }
     assert_eq!(send_answered(&mut interpreter, &instance, "warm"), 0);
     let offset = line_start(FRAME_CODE, "^total + 0");
@@ -3837,8 +4768,8 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.stale-copies-freed
     fn a_breakpoint_in_an_inlined_callee_frees_the_copy(lowering) {
         let (mut interpreter, class) = load(INLINING, lowering);
-        interpreter.set_jit_stress(true);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..3 {
             assert_eq!(loop_answered(&mut interpreter, &instance, 100), 10000);
@@ -3962,8 +4893,8 @@ ns_runtime::for_each_lowering! {
     /// pass runs.
     fn a_breakpoint_in_an_inlined_block_stops_in_every_copy(lowering) {
         let (mut interpreter, class) = load(BLOCKING, lowering);
-        interpreter.set_jit_stress(true);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..3 {
             assert_eq!(loop_answered(&mut interpreter, &instance, 100), 9900);
@@ -6801,6 +7732,385 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// Blocks with temporaries sent to an object that is no Boolean: one whose
+/// temporary only the block names, one whose first a block inside it
+/// writes, and one that begins with a loop whose body makes a vector.
+const FALLING_INTO: &str = indoc! {"
+    class FallingInto = Object new () (
+      public own = (
+        | yes |
+        yes:: Yes new.
+        ^yes ifTrue: [
+          | value ::= 1. |
+          value:: value + 10.
+          value]
+      )
+      public shared = (
+        | yes |
+        yes:: Yes new.
+        ^yes ifTrue: [
+          | value ::= 1. other ::= 2. |
+          yes ifTrue: [value:: value + 8].
+          value + other]
+      )
+      public looping = (
+        | yes |
+        yes:: Yes new.
+        ^yes ifTrue: [
+          [
+            | value ::= 11. |
+            yes ifTrue: [value:: value + 0].
+            yes pass: [value].
+            value = 11] whileFalse.
+          11]
+      )
+      class Yes = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+        public pass: block = (
+          ^block value
+        )
+      )
+    ) : ()
+"};
+
+/// The names of the stopped top frame's variables with their labels, but
+/// for `self`.
+fn labels(remote: &DebugRemote) -> Vec<(String, String)> {
+    variables(remote, Command::Variables { frame: 0 })
+        .iter()
+        .filter(|variable| variable.name != "self")
+        .map(|variable| {
+            let label = match &variable.value {
+                VariableValue::Shown(value) => value.label.clone(),
+                _ => String::from("not available"),
+            };
+            (variable.name.clone(), label)
+        })
+        .collect()
+}
+
+ns_runtime::for_each_lowering! {
+    /// A step into a fallback block stops at its first statement, its
+    /// first temporary's initializer, with its temporaries in scope and
+    /// `nil`, and the next step stands at the next statement.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_step_into_a_fallback_block_stops_at_its_first_statement(lowering) {
+        for (selector, first, second, temporaries) in [
+            ("own", "value ::= 1.", "value:: value + 10", &["value"][..]),
+            ("shared", "value ::= 1.", "other ::= 2.", &["value", "other"][..]),
+        ] {
+            let offset = line_start(FALLING_INTO, "^block value");
+            let ((stood, shown, after), answer) = stepped(
+                FALLING_INTO,
+                lowering,
+                selector,
+                |remote| set_breakpoints(remote, "FallingInto", vec![offset]),
+                |remote| {
+                    expect_first_stop(remote, "FallingInto");
+                    step(remote, Command::StepInto);
+                    let stood = standing(remote, FALLING_INTO);
+                    let shown = labels(remote);
+                    set_breakpoints(remote, "FallingInto", Vec::new());
+                    expect_breakpoints(remote, "FallingInto");
+                    step(remote, Command::StepOver);
+                    let after = standing(remote, FALLING_INTO).1;
+                    continue_stopped(remote);
+                    (stood, shown, after)
+                },
+            );
+            assert_eq!(
+                stood,
+                (format!("[] in FallingInto>>{selector}"), String::from(first)),
+                "{selector}"
+            );
+            let mut names: Vec<&str> = shown.iter().map(|(name, _)| name.as_str()).collect();
+            names.sort_unstable();
+            let mut expected = temporaries.to_vec();
+            expected.push("yes");
+            expected.sort_unstable();
+            assert_eq!(names, expected, "{selector}");
+            for (name, label) in &shown {
+                assert_eq!(label == "nil", name != "yes", "{selector}: {name} is {label}");
+            }
+            assert_eq!(after, second, "{selector}");
+            assert_eq!(answer, 11, "{selector}");
+        }
+    }
+}
+
+/// A fallback block that makes another, kept and run once the first
+/// returned. The kept one uses `around` and not `unused`.
+const FALLING_KEPT: &str = indoc! {"
+    class FallingKept = Object new (
+      | kept ::= nil. |
+    ) (
+      public run = (
+        | yes |
+        yes:: Yes new.
+        yes ifTrue: [
+          | around ::= 7. unused ::= 42. |
+          kept:: yes ifFalse: [around + 1].
+          unused:: unused + 1].
+        ^kept value
+      )
+      class Yes = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+        public ifFalse: block = (
+          ^block
+        )
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Stopped in a kept fallback block whose maker, another fallback
+    /// block, returned, the debugger shows the maker's temporary the block
+    /// was handed. The one it was not handed is gone with the maker's
+    /// frame, but under the reference lowering, whose blocks reach every
+    /// variable through the frame and so keep it.
+    // spec: vm.compiler.inlined-temporaries-fresh
+    fn a_kept_fallback_block_shows_what_its_returned_maker_handed_it(lowering) {
+        let offset = line_start(FALLING_KEPT, "kept:: yes ifFalse: [around + 1].")
+            + u32::try_from("kept:: yes ifFalse: [".len()).expect("short");
+        let (shown, answer) = stepped(
+            FALLING_KEPT,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "FallingKept", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingKept");
+                let shown = labels(remote);
+                continue_stopped(remote);
+                shown
+            },
+        );
+        let label = |name: &str| {
+            shown
+                .iter()
+                .find(|(shown, _)| shown == name)
+                .map(|(_, label)| label.as_str())
+        };
+        assert_eq!(label("around"), Some("7"), "{shown:?}");
+        let gone = if matches!(lowering, Lowering::Reference) {
+            "43"
+        } else {
+            "not available"
+        };
+        assert_eq!(label("unused"), Some(gone), "{shown:?}");
+        assert_eq!(answer, 8);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A fallback block that begins with a loop whose own block makes a
+    /// vector has none itself: a step into it stops at the loop.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_step_into_a_fallback_block_that_begins_with_a_loop_stops_at_it(lowering) {
+        let offset = line_start(FALLING_INTO, "^block value");
+        let (stood, answer) = stepped(
+            FALLING_INTO,
+            lowering,
+            "looping",
+            |remote| set_breakpoints(remote, "FallingInto", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingInto");
+                step(remote, Command::StepInto);
+                let stood = standing(remote, FALLING_INTO);
+                set_breakpoints(remote, "FallingInto", Vec::new());
+                expect_breakpoints(remote, "FallingInto");
+                continue_stopped(remote);
+                stood
+            },
+        );
+        assert_eq!(stood.0, "[] in FallingInto>>looping");
+        assert!(stood.1.ends_with("whileFalse"), "stood at {}", stood.1);
+        assert_eq!(answer, 11);
+    }
+}
+
+/// An `ifTrue:` in an `ifTrue:`'s block, both sent to an object that is no
+/// Boolean, so that the inner fallback closure is made by the outer one's
+/// body. The inner block uses the outer one's `around` and not its `unused`.
+const FALLING_NESTED: &str = indoc! {"
+    class FallingNested = Object new (
+      | count ::= 0. |
+    ) (
+      public run = (
+        ^self check: Yes new in: 100
+      )
+      check: condition in: base = (
+        | own |
+        own:: 5.
+        condition ifTrue: [
+          | around unused |
+          around:: own + 1.
+          unused:: 42.
+          condition ifTrue: [
+            | inner |
+            inner:: around + base.
+            count:: inner].
+          around:: around + 1.
+          count:: count + around].
+        ^count
+      )
+      public class Yes = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A step over the inner conditional stops in its block, though the
+    /// frame that makes that block is a fallback block's own; steps out of
+    /// the inner block and of the outer one leave one level at a time.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_step_over_in_a_fallback_block_stops_in_the_inner_one(lowering) {
+        let offset = line_start(FALLING_NESTED, "unused:: 42.");
+        let (stops, answer) = stepped(
+            FALLING_NESTED,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "FallingNested", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingNested");
+                let mut stops = Vec::new();
+                for command in [
+                    Command::StepOver,
+                    Command::StepOver,
+                    Command::StepOut,
+                    Command::StepOut,
+                ] {
+                    step(remote, command);
+                    stops.push(standing(remote, FALLING_NESTED));
+                }
+                continue_stopped(remote);
+                stops
+            },
+        );
+        let block = "[] in FallingNested>>check:in:";
+        let texts: Vec<(&str, &str)> = stops
+            .iter()
+            .map(|(name, statement)| {
+                (name.as_str(), statement.lines().next().expect("a statement"))
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                (block, "condition ifTrue: ["),
+                (block, "inner:: around + base"),
+                (block, "around:: around + 1"),
+                ("FallingNested>>check:in:", "^count"),
+            ]
+        );
+        assert_eq!(answer, 113);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// Stopped in the inner fallback block, the debugger shows the
+    /// temporaries of the outer one -- the one the inner uses, read where
+    /// it keeps it, and the one it does not, read out of the frame that
+    /// made the closure -- and the method's, and sets the one in use.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_fallback_block_shows_the_temporaries_of_the_one_around_it(lowering) {
+        let offset = line_start(FALLING_NESTED, "count:: inner].");
+        let (shown, answer) = stepped(
+            FALLING_NESTED,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "FallingNested", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingNested");
+                let shown: Vec<(String, String)> =
+                    variables(remote, Command::Variables { frame: 0 })
+                        .iter()
+                        .filter(|variable| variable.name != "self")
+                        .map(|variable| {
+                            let label = match &variable.value {
+                                VariableValue::Shown(value) if value.label.len() < 5 => {
+                                    value.label.clone()
+                                }
+                                VariableValue::Shown(_) => String::from("..."),
+                                _ => String::from("unavailable"),
+                            };
+                            (variable.name.clone(), label)
+                        })
+                        .collect();
+                continue_stopped(remote);
+                shown
+            },
+        );
+        let named = |name: &str| {
+            shown
+                .iter()
+                .find(|(shown, _)| shown == name)
+                .map(|(_, label)| label.as_str())
+        };
+        assert_eq!(named("inner"), Some("106"), "{shown:?}");
+        assert_eq!(named("around"), Some("6"), "{shown:?}");
+        assert_eq!(named("unused"), Some("42"), "{shown:?}");
+        assert_eq!(named("own"), Some("5"), "{shown:?}");
+        assert_eq!(named("base"), Some("100"), "{shown:?}");
+        assert_eq!(answer, 113);
+    }
+}
+
+/// Conditionals nested sixty deep, each sent to an object that runs its
+/// block, down to a send.
+fn falling_deep() -> String {
+    let mut body = String::from("deepest");
+    for _ in 0..60 {
+        body = format!("a and: [(b g: a) or: [{body}]]");
+    }
+    format!(
+        "class FallingDeep = Object new () (\n  public run = (\n    ^self run: self with: self\n  )\n  \
+         run: a with: b = (\n    ^{body}\n  )\n  public and: block = ( ^block value )\n  \
+         public or: block = ( ^block value )\n  public g: other = ( ^other )\n  \
+         deepest = (\n    ^7\n  )\n) : ()\n"
+    )
+}
+
+ns_runtime::for_each_lowering! {
+    /// The debugger patches, names and steps through a hundred and twenty
+    /// blocks each of which every fallback block around it makes: any walk
+    /// that took a body once a maker would take 2^120 steps. A step out of
+    /// the innermost stops in the one around it.
+    // spec: vm.compiler.fallback-closure-by-reference
+    fn a_program_of_sixty_nested_conditionals_is_debugged(lowering) {
+        let source = falling_deep();
+        let offset = line_start(&source, "^7");
+        let ((depth, inner), answer) = stepped(
+            &source,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "FallingDeep", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "FallingDeep");
+                let frames = stack_trace(remote);
+                let depth = frame_names(&frames)
+                    .iter()
+                    .filter(|name| **name == "[] in FallingDeep>>run:with:")
+                    .count();
+                let inner = variables(remote, Command::Variables { frame: 1 });
+                step(remote, Command::StepOver);
+                step(remote, Command::StepOver);
+                continue_stopped(remote);
+                (depth, inner)
+            },
+        );
+        assert_eq!(depth, 120);
+        assert_eq!(names(&inner), ["self", "a", "b"]);
+        assert_eq!(answer, 7);
+    }
+}
+
 /// A loop whose condition and body only primitives answer.
 const COUNTED: &str = indoc! {"
     class Counted = Object new () (
@@ -8005,7 +9315,10 @@ const PENDING: &str = indoc! {"
           | turns |
           block value.
           turns:: 0.
-          [[true] whileTrue: [turns:: turns + 1]] ensure: block.
+          [
+            turns:: 1.
+            [true] whileTrue: [turns:: turns + 1]
+          ] ensure: block.
           ^nil
         )
       )
@@ -8024,16 +9337,26 @@ ns_runtime::for_each_lowering! {
             remote,
             |remote| {
                 expect_first_stop(remote, "Pending");
-                // Only the step's one-shots stand in the block from here.
-                set_breakpoints(remote, "Pending", Vec::new());
-                expect_breakpoints(remote, "Pending");
+                // Only the step's one-shots stand in the fallback block,
+                // `[x:: 1]`, from here. The logpoint stands elsewhere, in
+                // the block `ensure:` is sent to, and tells that the
+                // program got there, which a pause could not tell without
+                // ending the step.
+                let inside = LineBreakpoint {
+                    log: Some(vec![LogPart::Text(String::from("inside"))]),
+                    ..LineBreakpoint::at_offset(line_start(PENDING, "turns:: 1."))
+                };
+                set_line_breakpoints(remote, "Pending", vec![inside]);
+                resolved(&expect_breakpoints(remote, "Pending"));
                 remote.send(Command::StepInto);
                 match remote.next_event(EVENT_TIMEOUT) {
                     Some(Event::Continued) => {}
                     other => panic!("the confirmation of the step was expected, not {other:?}"),
                 }
-                // Long enough for the block to return into the loop.
-                thread::sleep(PAUSE_DELAY);
+                match remote.next_event(EVENT_TIMEOUT) {
+                    Some(Event::Logged { text, .. }) => assert_eq!(text, "inside"),
+                    other => panic!("the program inside the ensure: was expected, not {other:?}"),
+                }
                 remote.send(Command::Terminate);
                 let mut events = Vec::new();
                 // A stop is continued, so that a wrong one fails the
@@ -8912,7 +10235,7 @@ ns_runtime::for_each_lowering! {
 }
 
 /// A `do:` over two thousand elements, whose block notes the 1,500th:
-/// long enough for the suspend stress mode to suspend `run` below the
+/// long enough for the stress mode `SUSPEND_FRAMES` to suspend `run` below the
 /// shipped `Array>>do:` before then.
 #[cfg(debug_assertions)]
 const SUSPENDING: &str = indoc! {"
@@ -8932,8 +10255,68 @@ const SUSPENDING: &str = indoc! {"
     ) : ()
 "};
 
+/// `SUSPENDING` whose `do:` a block sends that runs as `run`'s own code: one
+/// handed to an `ifTrue:` of the program's own.
+#[cfg(debug_assertions)]
+const SUSPENDING_IN_A_BLOCK: &str = indoc! {"
+    class Suspending = Object new (
+      | count ::= 0. chooser = Chooser new. |
+    ) (
+      class Chooser = Object new () (
+        public ifTrue: action = (
+          ^action value
+        )
+      )
+      public run = (
+        chooser ifTrue: [
+          (Array new: 2000) do: [:each |
+            count:: count + 1.
+            count = 1500 ifTrue: [
+              self mark]]].
+        ^count
+      )
+      mark = (
+        ^nil
+      )
+    ) : ()
+"};
+
+/// Where a step over from `self mark` in the block of `source`, a program that
+/// `SUSPEND_FRAMES` suspends below its `do:`, stops.
+#[cfg(debug_assertions)]
+fn stepped_through_suspended_frames(source: &'static str, lowering: Lowering) -> (String, String) {
+    let (mut interpreter, instance) = instance_of(source, lowering);
+    interpreter.set_stress(StressMode::SuspendFrames, true);
+    let offset = line_start(source, "self mark]]");
+    let remote = interpreter.attach_debugger();
+    set_breakpoints(&remote, "Suspending", vec![offset]);
+    let (stood, result, _) = debugged_by(
+        remote,
+        |remote| {
+            let (id, _) = resolved(&expect_breakpoints(remote, "Suspending"));
+            assert_eq!(expect_breakpoint_stop(remote), [id]);
+            step(remote, Command::StepOver);
+            let stood = standing(remote, source);
+            continue_stopped(remote);
+            stood
+        },
+        || run(&mut interpreter, &instance),
+    );
+    assert_eq!(answered(&mut interpreter, result), 2000);
+    assert!(
+        interpreter.stress_count(StressMode::SuspendFrames) > 0,
+        "the run's frames were suspended"
+    );
+    assert_eq!(
+        interpreter.steps_from_suspended_frames(),
+        1,
+        "the step went on from the sender of `do:`, suspended"
+    );
+    stood
+}
+
 ns_runtime::for_each_lowering! {
-    /// Under the suspend stress mode `run`, the sender of the shipped
+    /// Under the stress mode `SUSPEND_FRAMES` `run`, the sender of the shipped
     /// `do:`, is suspended into its frame while the block runs: a step
     /// over at the block's last statement stops at the return point in
     /// the filtered `do:`, goes on as a step into from the first
@@ -8942,35 +10325,23 @@ ns_runtime::for_each_lowering! {
     /// `do:` pushes for that frame, as it does with nothing suspended.
     #[cfg(debug_assertions)]
     fn a_step_through_suspended_frames_stops_in_the_next_activation(lowering) {
-        let (mut interpreter, instance) = instance_of(SUSPENDING, lowering);
-        interpreter.set_stress_suspend(true);
-        let offset = line_start(SUSPENDING, "self mark]].");
-        let remote = interpreter.attach_debugger();
-        set_breakpoints(&remote, "Suspending", vec![offset]);
-        let (stood, result, _) = debugged_by(
-            remote,
-            |remote| {
-                let (id, _) = resolved(&expect_breakpoints(remote, "Suspending"));
-                assert_eq!(expect_breakpoint_stop(remote), [id]);
-                step(remote, Command::StepOver);
-                let stood = standing(remote, SUSPENDING);
-                continue_stopped(remote);
-                stood
-            },
-            || run(&mut interpreter, &instance),
-        );
-        assert_eq!(answered(&mut interpreter, result), 2000);
-        assert!(
-            interpreter.stress_suspensions() > 0,
-            "the run's frames were suspended"
-        );
         assert_eq!(
-            interpreter.steps_from_suspended_frames(),
-            1,
-            "the step went on from `run`, suspended"
+            stepped_through_suspended_frames(SUSPENDING, lowering),
+            (
+                String::from("[] in Suspending>>run"),
+                String::from("count:: count + 1")
+            )
         );
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The same where `do:` was sent by a block that runs as `run`'s own code:
+    /// suspended or not, what that block sends is the step's.
+    #[cfg(debug_assertions)]
+    fn a_step_through_a_suspended_block_of_its_frame_stops_in_the_next_activation(lowering) {
         assert_eq!(
-            stood,
+            stepped_through_suspended_frames(SUSPENDING_IN_A_BLOCK, lowering),
             (
                 String::from("[] in Suspending>>run"),
                 String::from("count:: count + 1")
@@ -9420,6 +10791,226 @@ ns_runtime::for_each_lowering! {
             "the block runs under inject:into:: {names:?}"
         );
         assert_eq!(answer, 6);
+    }
+}
+
+/// `Passing`'s methods loop before they send on, so that a step into that
+/// passes through one goes back into its optimized copy at the loop's head if
+/// anything lets it; each copy inlined what the method sends on to.
+const PASSING_AFTER_A_LOOP: &str = indoc! {"
+    class PassingOn = Object new (
+      | passing = Passing new. weighed = Weighed new. |
+    ) (
+      class Weighed = Object new () (
+        public weigh: value = (
+          | heavier ::= 0. |
+          heavier:: heavier + value.
+          ^heavier + 1
+        )
+      )
+      class Passing = Weighed new () (
+        public asks: value = (
+          | turn ::= 0. |
+          [turn < 3] whileTrue: [turn:: turn + 1].
+          ^super weigh: value + turn
+        )
+        public loops: value to: weighed = (
+          | turn ::= 0. |
+          [turn < 3] whileTrue: [turn:: turn + 1].
+          ^weighed weigh: value + turn
+        )
+        public iterates: value to: weighed = (
+          | sum ::= 0. |
+          {1. 2} do: [:each | sum:: sum + each].
+          ^weighed weigh: value + sum
+        )
+        public sendsInALoop: value to: weighed = (
+          | turn ::= 0. |
+          [turn < 1] whileTrue: [turn:: turn + 1].
+          [turn < 4] whileTrue: [turn:: weighed weigh: turn].
+          ^value + turn
+        )
+        public evaluates: value with: block = (
+          | turn ::= 0. |
+          [turn < 3] whileTrue: [turn:: turn + 1].
+          ^block value: value + turn
+        )
+        public passesOn: value to: weighed = (
+          | turn ::= 0. |
+          [turn < 1] whileTrue: [turn:: turn + 1].
+          ^loops: value to: weighed
+        )
+        public makes: value from: weighedClass = (
+          | turn ::= 0. |
+          [turn < 3] whileTrue: [turn:: turn + 1].
+          ^weighedClass new weigh: value + turn
+        )
+      )
+      public loops = (
+        ^passing loops: 1 to: weighed
+      )
+      public iterates = (
+        ^passing iterates: 1 to: weighed
+      )
+      public sendsInALoop = (
+        ^passing sendsInALoop: 1 to: weighed
+      )
+      public evaluates = (
+        ^passing evaluates: 1 with: [:value |
+          value + 1]
+      )
+      public passesOn = (
+        ^passing passesOn: 1 to: weighed
+      )
+      public asks = (
+        ^passing asks: 1
+      )
+      public makes = (
+        ^passing makes: 1 from: Weighed
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A step into that passes through a filtered method stops at the first
+    /// statement of what the method sends to after a loop, in every tier: no
+    /// frame it passes goes into a copy that inlined the callee, whose push no
+    /// safepoint would see.
+    // spec: vm.machine.switch-is-safepoint
+    fn a_step_into_past_a_filtered_loop_stops_at_the_callee_s_first_statement(lowering) {
+        let weigh = ("PassingOn/Weighed>>weigh:", "heavier ::= 0.");
+        let cases = [
+            ("loops", weigh),
+            ("iterates", weigh),
+            ("sendsInALoop", weigh),
+            ("evaluates", ("[] in PassingOn>>evaluates", "value + 1")),
+            ("passesOn", weigh),
+            ("asks", weigh),
+            ("makes", ("PassingOn/Weighed class>>new", "Weighed")),
+        ];
+        for (compiles, optimizes) in [(false, false), (true, false), (true, true)] {
+            for (selector, expected) in cases {
+                let (mut interpreter, instance) = instance_of(PASSING_AFTER_A_LOOP, lowering);
+                interpreter.set_jit_enabled(compiles);
+                if compiles {
+                    interpreter.set_jit_compile_at_back_jump(1);
+                    interpreter.set_stress(StressMode::CompileEarly, true);
+                    interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+                }
+                let remote = interpreter.attach_debugger();
+                for _ in 0..30 {
+                    assert_eq!(send_answered(&mut interpreter, &instance, selector), 5);
+                }
+                remote.send(Command::SetStepFilters {
+                    shipped: true,
+                    classes: vec![ClassName {
+                        module: module_named("PassingOn"),
+                        path: vec![String::from("Passing")],
+                    }],
+                });
+                let sends = line_start(PASSING_AFTER_A_LOOP, &format!("^passing {selector}"));
+                set_breakpoints(&remote, "PassingOn", vec![sends]);
+                let (stood, result, _) = debugged_by(
+                    remote,
+                    |remote| {
+                        expect_step_filters_set(remote);
+                        expect_first_stop(remote, "PassingOn");
+                        step(remote, Command::StepInto);
+                        let stood = standing(remote, PASSING_AFTER_A_LOOP);
+                        continue_stopped(remote);
+                        stood
+                    },
+                    || interpreter.send(&instance, Symbol::intern(selector), &[]),
+                );
+                assert_eq!(
+                    (stood.0.as_str(), stood.1.as_str()),
+                    expected,
+                    "{selector}, {compiles}, {optimizes}"
+                );
+                assert_eq!(answered(&mut interpreter, result), 5);
+            }
+        }
+    }
+}
+
+/// `kept` holds the future of `second` in an array, which forces nothing, so
+/// that what is sent to the element goes through the future, resolved by then.
+const HOLDING_A_FUTURE: &str = indoc! {"
+    class HoldingAFuture = Object new () (
+      class Holder = Object new (
+        ||
+          public kept = {second}.
+          public second = Weighed new.
+        ||
+      ) ()
+      class Weighed = Object new () (
+        public weigh: value = (
+          | heavier ::= 0. |
+          heavier:: heavier + value.
+          ^heavier + 1
+        )
+      )
+      public run = (
+        | holder |
+        holder:: Holder new.
+        ^(holder kept at: 1) weigh: 1
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// With the shipped filter off, a step into what a future is sent stops in
+    /// the future's own frames, one after another, before it stops in its
+    /// value's method, in every tier.
+    fn a_step_into_a_future_stops_in_its_own_frames_in_every_tier(lowering) {
+        let future = "newspeak.core.Kernel/FutureImplementation>>";
+        let mut interpreted = None;
+        for (compiles, optimizes) in [(false, false), (true, false), (true, true)] {
+            let (mut interpreter, instance) = instance_of(HOLDING_A_FUTURE, lowering);
+            // A full collection puts the value in the future's place.
+            #[cfg(debug_assertions)]
+            interpreter.set_stress(StressMode::CollectHeap, false);
+            interpreter.set_jit_enabled(compiles);
+            if compiles {
+                interpreter.set_stress(StressMode::CompileEarly, true);
+                interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+            }
+            let remote = interpreter.attach_debugger();
+            for _ in 0..30 {
+                assert_eq!(send_answered(&mut interpreter, &instance, "run"), 2);
+            }
+            remote.send(Command::SetStepFilters {
+                shipped: false,
+                classes: Vec::new(),
+            });
+            let sends = line_start(HOLDING_A_FUTURE, "^(holder kept");
+            set_breakpoints(&remote, "HoldingAFuture", vec![sends]);
+            let (stops, result, _) = debugged_by(
+                remote,
+                |remote| {
+                    expect_step_filters_set(remote);
+                    expect_first_stop(remote, "HoldingAFuture");
+                    let mut stops: Vec<String> = Vec::new();
+                    let weighs = |stop: &String| stop.contains("weigh:");
+                    while stops.len() < 12 && !stops.last().is_some_and(weighs) {
+                        step(remote, Command::StepInto);
+                        let top = stack_trace(remote).swap_remove(0);
+                        stops.push(format!("{} {}", top.name, top.program_counter));
+                    }
+                    continue_stopped(remote);
+                    stops
+                },
+                || interpreter.send(&instance, Symbol::intern("run"), &[]),
+            );
+            assert_eq!(answered(&mut interpreter, result), 2);
+            let interpreted = interpreted.get_or_insert_with(|| stops.clone());
+            assert_eq!(stops, *interpreted, "{compiles}, {optimizes}");
+            let (last, own) = stops.split_last().expect("it stops");
+            assert_eq!(last, "HoldingAFuture/Weighed>>weigh: 0");
+            assert!(own.iter().all(|stop| stop.contains(future)), "{own:?}");
+            assert_eq!(own[0], format!("{future}doesNotUnderstand: 0"));
+            assert!(own[1].starts_with(&format!("{future}resolve ")), "{own:?}");
+        }
     }
 }
 
@@ -10398,8 +11989,8 @@ ns_runtime::for_each_lowering! {
     /// both at its first instruction, the one that answers a filled slot.
     fn a_method_breakpoint_on_an_inlined_lazy_getter_stops_at_every_read(lowering) {
         let (mut interpreter, class) = load(LAZY, lowering);
-        interpreter.set_jit_stress(true);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..3 {
             assert_eq!(loop_answered(&mut interpreter, &instance, 100), 2100);
@@ -10467,15 +12058,15 @@ const ESCAPING: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// Under the JIT stress mode a body that exits at once at its method
-    /// breakpoint's entry is installed all the same, and its loop's
+    /// Under the stress mode `COMPILE_EARLY` a body that exits at once at its
+    /// method breakpoint's entry is installed all the same, and its loop's
     /// on-stack replacement runs it in machine code: the cut of its own
     /// block's non-local return, which would return from it as the
     /// stretch's entry frame, leaves it to the unwinder, whose arrival
     /// reports its exit.
     fn a_method_breakpoint_reports_the_exit_of_a_compiled_home_a_block_returns_from(lowering) {
         let (mut interpreter, class) = load(ESCAPING, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_compile_at_back_jump(1);
         interpreter.set_optimization_budget(i64::MAX);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -10643,11 +12234,11 @@ ns_runtime::for_each_lowering! {
 
 ns_runtime::for_each_lowering! {
     /// Sending the method breakpoints already set again changes no slot:
-    /// the body the JIT stress mode installed though it exits at once
-    /// keeps its machine code, and the method still stops.
+    /// the body the stress mode `COMPILE_EARLY` installed though it exits at
+    /// once keeps its machine code, and the method still stops.
     fn resending_unchanged_method_breakpoints_frees_no_machine_code(lowering) {
         let (mut interpreter, instance, _) = compiled(BUMPED, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         assert_eq!(send_answered(&mut interpreter, &instance, "warm"), 2000);
         let bump = || vec![method_breakpoint("Bumped", &[], false, "bump")];
         let remote = interpreter.attach_debugger();
@@ -11225,6 +12816,123 @@ const HALTING_BETWEEN: &str = indoc! {"
     ) : ()
 "};
 
+/// Under the stress mode `INTERPRET_CALLEES`, where machine code hands the
+/// callees it would call to the interpreter, an uncaught exception's stop is
+/// made before the first instruction of the `defaultAction` the search runs,
+/// in every round: the handler search's loop switches into its machine code as
+/// a stretch of the run loop begins, and that code then calls it.
+#[cfg(debug_assertions)]
+// spec: vm.machine.switch-is-safepoint
+#[test]
+fn an_uncaught_stop_stands_in_a_callee_machine_code_hands_to_the_interpreter() {
+    const ROUNDS: usize = 40;
+    let source = formatdoc! {"
+        class Telling = Object new () (
+          class Told = Exception new () (
+            public defaultAction = (
+              {padding}
+              ^3
+            )
+          ) : ()
+          class Other = Exception new () () : ()
+          public run = (
+            | sum ::= 0. |
+            1 to: {ROUNDS} do: [:each | sum:: sum + (self within: 20 + each)].
+            ^sum
+          )
+          /// Within `depth` handlers of another exception, by which the
+          /// search's loop goes on.
+          within: depth = (
+            depth = 0 ifTrue: [^Told new signal].
+            ^[self within: depth - 1] on: Other do: [:raised | 0]
+          )
+        ) : ()
+        ", padding = "self yourself. ".repeat(40)};
+    // Not warmed: a search compiled before is entered at its push instead.
+    let (mut interpreter, instance) = instance_of(&source, Lowering::Optimized);
+    for mode in [
+        StressMode::CompileEarly,
+        StressMode::OptimizeEarly,
+        StressMode::InterpretCallees,
+    ] {
+        interpreter.set_stress(mode, true);
+    }
+    let remote = interpreter.attach_debugger();
+    set_exception_breakpoints(&remote, true, false, false, Vec::new());
+    let (stood, result, _) = debugged_by(
+        remote,
+        |remote| {
+            expect_exception_breakpoints_set(remote);
+            let mut stood = Vec::new();
+            for _ in 0..ROUNDS {
+                expect_stop(remote);
+                stood.push(stack_trace(remote).remove(0).name);
+                continue_stopped(remote);
+            }
+            stood
+        },
+        || run(&mut interpreter, &instance),
+    );
+    assert_eq!(answered(&mut interpreter, result), 120);
+    assert_eq!(
+        stood,
+        vec![String::from("Telling/Told>>defaultAction"); ROUNDS]
+    );
+}
+
+/// A frame that raised a resumed exception runs on where a frame that was
+/// there when the step began lay: what it sends next in the same statement,
+/// the method's last, is pushed at that frame's depth and is new all the same.
+/// The unwind's return ends at the safepoint the step's request asks for, also
+/// where the frame that raised it ran machine code, which the step's one-shots
+/// had freed.
+#[test]
+fn a_step_into_from_a_halt_stops_in_what_the_same_statement_sends_next() {
+    for in_machine_code in [false, true] {
+        let source = indoc! {"
+            class Halting = Object new () (
+              public run = (
+                | sum ::= 0. |
+                1 to: 6 do: [:each | sum:: sum + self middle].
+                ^sum
+              )
+              middle = (^self take: self halt and: self note)
+              note = (^4)
+              take: any and: value = (^value)
+            ) : ()
+        "};
+        let (mut interpreter, instance) = instance_of(source, Lowering::Optimized);
+        #[cfg(debug_assertions)]
+        for mode in [StressMode::CompileEarly, StressMode::OptimizeEarly] {
+            interpreter.set_stress(mode, in_machine_code);
+        }
+        // A build without the modes compiles a body at its second entry.
+        #[cfg(not(debug_assertions))]
+        interpreter.set_jit_enabled(in_machine_code);
+        let remote = interpreter.attach_debugger();
+        set_exception_breakpoints(&remote, false, false, true, Vec::new());
+        let (stood, result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_exception_breakpoints_set(remote);
+                let mut stood = Vec::new();
+                for _ in 0..6 {
+                    let StopReason::Halt { .. } = expect_stop(remote) else {
+                        panic!("the halt's stop was expected");
+                    };
+                    step(remote, Command::StepInto);
+                    stood.push(stack_trace(remote).remove(0).name);
+                    continue_stopped(remote);
+                }
+                stood
+            },
+            || run(&mut interpreter, &instance),
+        );
+        assert_eq!(answered(&mut interpreter, result), 24);
+        assert_eq!(stood, vec![String::from("Halting>>note"); 6]);
+    }
+}
+
 /// Takes the step `command` at the `Halt` stop of `HALTING_BETWEEN` and
 /// answers the frame and statement it stops at, and the run's outcome.
 fn stepped_from_halt(
@@ -11396,38 +13104,53 @@ ns_runtime::for_each_lowering! {
     /// message, below the kernel's `doesNotUnderstand:` that signalled
     /// it, the shipped filter off so that the machinery alone decides;
     /// going on ends the run as it does without a debugger.
+    // spec: vm.activation.only-senders-callee-on-slots
     fn an_uncaught_message_not_understood_stops_below_does_not_understand(lowering) {
-        let ((reason, shown), result) = raised(
-            MISSING,
-            lowering,
-            |_, remote| {
-                remote.send(Command::SetStepFilters {
-                    shipped: false,
-                    classes: Vec::new(),
-                });
-            },
-            |remote| {
-                expect_step_filters_set(remote);
-                let reason = expect_stop(remote);
-                let shown = first_shown(&stack_trace(remote));
-                continue_stopped(remote);
-                (reason, shown)
-            },
-        );
-        assert_eq!(
-            reason,
-            exception(
-                "MessageNotUnderstood",
-                "an object does not understand #frobnicate",
-                false
-            )
-        );
-        assert_eq!(shown, "Missing>>ask");
-        assert_eq!(
-            result,
-            Err(String::from("an object does not understand #frobnicate"))
-        );
+        the_missing_message_stops_its_sender(lowering, |_| {});
+        // The collections read the frames the stop wrote, the kernel's method
+        // among them, which a compiled send has laid past its slots.
+        #[cfg(debug_assertions)]
+        the_missing_message_stops_its_sender(lowering, |interpreter| {
+            interpreter.set_stress(StressMode::CollectNursery, true);
+        });
     }
+}
+
+fn the_missing_message_stops_its_sender(
+    lowering: Lowering,
+    configure: impl FnOnce(&mut Interpreter),
+) {
+    let ((reason, shown), result) = raised(
+        MISSING,
+        lowering,
+        |interpreter, remote| {
+            configure(interpreter);
+            remote.send(Command::SetStepFilters {
+                shipped: false,
+                classes: Vec::new(),
+            });
+        },
+        |remote| {
+            expect_step_filters_set(remote);
+            let reason = expect_stop(remote);
+            let shown = first_shown(&stack_trace(remote));
+            continue_stopped(remote);
+            (reason, shown)
+        },
+    );
+    assert_eq!(
+        reason,
+        exception(
+            "MessageNotUnderstood",
+            "an object does not understand #frobnicate",
+            false
+        )
+    );
+    assert_eq!(shown, "Missing>>ask");
+    assert_eq!(
+        result,
+        Err(String::from("an object does not understand #frobnicate"))
+    );
 }
 
 /// The golden whose `Halt`s are caught and resumed, then one is not.
@@ -11700,8 +13423,8 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// Under the JIT stress mode, which compiles every body at its first
-    /// entry, the handler search and the method that signals run in
+    /// Under the stress mode `COMPILE_EARLY`, which compiles every body at its
+    /// first entry, the handler search and the method that signals run in
     /// machine code, whose calls of the two leaves do not exit: an
     /// uncaught exception still stops before `defaultAction`'s first
     /// instruction, and a caught one before the handler block's, the
@@ -11710,7 +13433,7 @@ ns_runtime::for_each_lowering! {
         let ((name, program_counter), result) = raised(
             RAISING,
             lowering,
-            |interpreter, _| interpreter.set_jit_stress(true),
+            |interpreter, _| interpreter.set_stress(StressMode::CompileEarly, true),
             |remote| {
                 expect_stop(remote);
                 let frames = stack_trace(remote);
@@ -11725,7 +13448,7 @@ ns_runtime::for_each_lowering! {
             CATCHING,
             lowering,
             |interpreter, remote| {
-                interpreter.set_jit_stress(true);
+                interpreter.set_stress(StressMode::CompileEarly, true);
                 set_exception_breakpoints(remote, true, true, true, Vec::new());
             },
             |remote| {
@@ -11791,6 +13514,75 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `SLOT_HANDLED`'s error, raised and handled twenty times a run, so that the
+/// kernel's machinery runs in machine code.
+const SLOT_HANDLED_AGAIN: &str = indoc! {"
+    class SlotHandledAgain = Object new () (
+      public run = (
+        | handled ::= 0. |
+        1 to: 20 do: [:index |
+          [self raise] on: Error do: Handler new.
+          handled:: handled + 1].
+        ^handled
+      )
+      raise = (
+        ^Error signal: 'slot'
+      )
+      public class Handler = Object new (
+        | public cull ::= nil. |
+      ) ()
+    ) : ()
+"};
+
+/// The name and the program counter of every frame at each of the first six
+/// stops of `SLOT_HANDLED_AGAIN`, with the JIT or without one.
+fn slot_handled_stops(lowering: Lowering, jit: bool) -> Vec<Vec<(String, usize)>> {
+    const STOPS: usize = 6;
+    let (stops, result) = raised(
+        SLOT_HANDLED_AGAIN,
+        lowering,
+        move |interpreter, remote| {
+            interpreter.set_jit_enabled(jit);
+            set_exception_breakpoints(remote, true, true, true, Vec::new());
+        },
+        |remote| {
+            expect_exception_breakpoints_set(remote);
+            let stops: Vec<Vec<(String, usize)>> = (0..STOPS)
+                .map(|stop| {
+                    assert_eq!(expect_stop(remote), exception("Error", "slot", true));
+                    let frames = stack_trace(remote);
+                    if stop + 1 == STOPS {
+                        set_exception_breakpoints(remote, false, false, false, Vec::new());
+                        expect_exception_breakpoints_set(remote);
+                    }
+                    continue_stopped(remote);
+                    (frames.into_iter())
+                        .map(|frame| (frame.name, frame.program_counter))
+                        .collect()
+                })
+                .collect();
+            stops
+        },
+    );
+    assert_eq!(result, Ok(20));
+    stops
+}
+
+ns_runtime::for_each_lowering! {
+    /// A handler that pushed no frame returns to the kernel's `ensure:`, which
+    /// machine code runs and which stands in its code below the frame the
+    /// handler was sent from: the stop asked for meanwhile is made as that
+    /// frame returns, where the interpreter makes it, and not at the next
+    /// poll of the machine code, a statement later.
+    // spec: vm.machine.standing-frames
+    fn a_caught_stop_finds_the_machinery_where_the_interpreter_does(lowering) {
+        assert_eq!(
+            slot_handled_stops(lowering, true),
+            slot_handled_stops(lowering, false)
+        );
+    }
+}
+
 /// A caught error that is its own handler: its class declares a slot
 /// `cull`, whose setter answers the handler's `cull:` without pushing a
 /// frame, and the search then sends `return:` to it.
@@ -11812,8 +13604,8 @@ const SELF_HANDLED: &str = indoc! {"
 "};
 
 /// The first frame shown and where a step over stands at the caught stop
-/// of `SELF_HANDLED`, the JIT's stress modes as `stressed` says, and the
-/// run's outcome.
+/// of `SELF_HANDLED`, the stress mode `COMPILE_EARLY` as `stressed` says, and
+/// the run's outcome.
 fn self_handled_stop(
     lowering: Lowering,
     stressed: bool,
@@ -11823,8 +13615,8 @@ fn self_handled_stop(
         lowering,
         move |interpreter, remote| {
             if stressed {
-                interpreter.set_jit_stress(true);
-                interpreter.set_optimize_stress(true);
+                interpreter.set_stress(StressMode::CompileEarly, true);
+                interpreter.set_stress(StressMode::OptimizeEarly, true);
             }
             set_exception_breakpoints(remote, true, true, true, Vec::new());
         },
@@ -11859,7 +13651,7 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The same under the JIT's stress modes, whose optimized code may
+    /// The same under the stress mode `COMPILE_EARLY`, whose optimized code may
     /// inline the search's own sends, so that the first poll after the
     /// setter is the push of `return:`.
     fn an_exception_that_is_its_own_handler_steps_from_the_program_in_machine_code(lowering) {
@@ -12249,28 +14041,30 @@ const STORING: &str = indoc! {"
     ) : ()
 "};
 
-ns_runtime::for_each_lowering! {
-    /// A stop decided at a slot whose breakpoints a `SetBreakpoints`
-    /// served at the same safepoint removed is not made, and the frame
-    /// fetches the slot again: the method breakpoint's exit standing there
-    /// too, counted at the reach and not holding, is not counted again by
-    /// that fetch. Its `Equal(4)` stops at the second call's exit, not at
-    /// its entry, as a hit counted twice would. The `SetBreakpoints` is
-    /// sent right after the `Continue` of the first statement's stop, long
-    /// before the run reaches the return, and served at the safepoint the
-    /// return's stop leaves for, as in
-    /// `a_breakpoint_removed_before_its_stop_is_served_is_not_reported`;
-    /// should it arrive later, the return's stop is made and reported, and
-    /// is left out of what the test compares. Only the optimized lowering
-    /// makes `^value` one `Return`, a statement start that is the exit;
-    /// the reference lowering moves the value first, so there the exit
-    /// stands at a slot of its own and the outcome is the same.
-    fn a_stop_not_made_counts_no_hit_twice(lowering) {
-        let first = line_start(STORING, "last:: value.");
-        let returned = line_start(STORING, "^value");
-        let (events, result) = debugged(
-            STORING,
-            lowering,
+/// How many walks of the heap are queued ahead of a `Continue` whose
+/// following command must be there when the run goes on.
+const HEAP_WALKS_AHEAD: usize = 20;
+
+/// Runs `STORING` in `interpreter` with a line breakpoint on each
+/// statement of `store:` and a method breakpoint on it whose hit condition
+/// is `Equal(4)`, removes the return's breakpoint at the first statement's
+/// stop, so that the return's stop, decided by then, is not made, and
+/// asserts that the reach counted the method's exit once: the method
+/// breakpoint stops at the second call's exit, not at its entry.
+///
+/// The `SetBreakpoints` must be there when the run goes on, and served at
+/// the safepoint the return's stop leaves for: requests that walk the heap
+/// are queued ahead of the `Continue`, so that it is queued long before the
+/// VM reads the `Continue`. A run that made the return's stop all the same
+/// says nothing, and the next is made.
+fn assert_a_stop_not_made_counts_once(interpreter: &mut Interpreter, instance: &Root) {
+    let first = line_start(STORING, "last:: value.");
+    let returned = line_start(STORING, "^value");
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let ((removed, method, events), result) = debugged_in(
+            interpreter,
+            instance,
             move |remote| {
                 set_breakpoints(remote, "Storing", vec![first, returned]);
                 let mut breakpoint = method_breakpoint("Storing", &[], false, "store:");
@@ -12280,15 +14074,16 @@ ns_runtime::for_each_lowering! {
             move |remote| {
                 let lines = expect_breakpoints(remote, "Storing");
                 let method = only_method_breakpoint(&expect_method_breakpoints(remote), true);
-                let reason = expect_stop(remote);
+                assert_eq!(expect_breakpoint_stop(remote), [lines[0].id]);
+                for _ in 0..HEAP_WALKS_AHEAD {
+                    remote.send(Command::InstanceCounts);
+                }
                 remote.send(Command::Continue);
                 set_breakpoints(remote, "Storing", vec![first]);
-                (lines, method, reason, events_until_the_end(remote))
+                (lines[1].id, method, events_until_the_end(remote))
             },
         );
         expect_ok(result, "run");
-        let (lines, method, reason, events) = events;
-        assert_eq!(reason, StopReason::Breakpoint { ids: vec![lines[0].id] });
         let again = events
             .iter()
             .find_map(|event| match event {
@@ -12302,8 +14097,14 @@ ns_runtime::for_each_lowering! {
                 Event::Stopped { reason, .. } => Some(reason),
                 _ => None,
             })
-            .filter(|reason| *reason != StopReason::Breakpoint { ids: vec![lines[1].id] })
             .collect();
+        if reasons.contains(&StopReason::Breakpoint { ids: vec![removed] }) {
+            assert!(
+                Instant::now() < deadline,
+                "no run served the command before it made the return's stop"
+            );
+            continue;
+        }
         assert_eq!(
             reasons,
             [
@@ -12315,6 +14116,468 @@ ns_runtime::for_each_lowering! {
                 StopReason::Breakpoint { ids: vec![again] },
             ]
         );
+        return;
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A stop decided at a slot whose breakpoints a `SetBreakpoints`
+    /// served at the same safepoint removed is not made, and the frame
+    /// fetches the slot again: the method breakpoint's exit standing there
+    /// too, counted at the reach and not holding, is not counted again by
+    /// that fetch. Only the optimized lowering makes `^value` one `Return`,
+    /// a statement start that is the exit; the reference lowering moves the
+    /// value first, so there the exit stands at a slot of its own and the
+    /// outcome is the same.
+    fn a_stop_not_made_counts_no_hit_twice(lowering) {
+        let (mut interpreter, class) = interpreted(STORING, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        assert_a_stop_not_made_counts_once(&mut interpreter, &instance);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The reach whose stop was not made follows its frame, which the
+    /// stress mode `SUSPEND_FRAMES` suspends at that same safepoint and
+    /// resumes as another activation: the fetch of the slot again still
+    /// finds the reach. Only the optimized lowering fetches a patched slot
+    /// again there, as above.
+    #[cfg(debug_assertions)]
+    fn a_stop_not_made_follows_its_frame_through_a_suspension(lowering) {
+        let (mut interpreter, class) = interpreted(STORING, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        interpreter.set_stress(StressMode::SuspendFrames, true);
+        assert_a_stop_not_made_counts_once(&mut interpreter, &instance);
+        assert!(
+            interpreter.stress_count(StressMode::SuspendFrames) > 0,
+            "the run's frames were suspended"
+        );
+    }
+}
+
+/// Sends a `Continue` and after it `commands`, which are there when the run
+/// goes on: requests that walk the heap are queued ahead of it, as
+/// `assert_a_stop_not_made_counts_once` says. Answers the events up to the
+/// answer to the last of `commands`, a `SetBreakpoints`, of `answers` such.
+fn going_on_with(remote: &DebugRemote, commands: Vec<Command>) -> Vec<Event> {
+    let answers = commands.len();
+    for _ in 0..HEAP_WALKS_AHEAD {
+        remote.send(Command::InstanceCounts);
+    }
+    remote.send(Command::Continue);
+    for command in commands {
+        remote.send(command);
+    }
+    let mut events = Vec::new();
+    let mut answered = 0;
+    while answered < answers {
+        let event = remote
+            .next_event(EVENT_TIMEOUT)
+            .expect("every command is answered");
+        answered += usize::from(matches!(event, Event::Breakpoints { .. }));
+        events.push(event);
+    }
+    events
+}
+
+/// Whether `events` hold a stop: the commands came too late, and the stop they
+/// were to have served before it was made.
+fn holds_a_stop(events: &[Event]) -> bool {
+    (events.iter()).any(|event| matches!(event, Event::Stopped { .. }))
+}
+
+/// `SetBreakpoints` of `module`, at `offsets`.
+fn line_breakpoints(module: &str, offsets: &[u32]) -> Command {
+    Command::SetBreakpoints {
+        module: module_named(module),
+        breakpoints: (offsets.iter())
+            .map(|offset| LineBreakpoint::at_offset(*offset))
+            .collect(),
+    }
+}
+
+/// Runs `agent` against runs of `instance` until it answers something: `None`
+/// where a command was served later than it was meant to be, which says
+/// nothing. Each run ends by a `Terminate`.
+fn terminated_runs<T: Send + 'static>(
+    interpreter: &mut Interpreter,
+    instance: &Root,
+    agent: impl Fn(&DebugRemote) -> Option<T> + Clone + Send + 'static,
+) -> T {
+    let deadline = Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let agent = agent.clone();
+        let (answer, result) = debugged_in(
+            interpreter,
+            instance,
+            |remote| remote.pause(),
+            move |remote| {
+                expect_paused(remote);
+                let answer = agent(remote);
+                remote.send(Command::Terminate);
+                answer
+            },
+        );
+        assert_terminated(result);
+        if let Some(answer) = answer {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no run served the commands before it made the stop"
+        );
+    }
+}
+
+/// `STORING`'s method, sent until the debugger ends the run.
+const STORING_FOREVER: &str = indoc! {"
+    class StoringForever = Object new (
+      | last ::= 0. |
+    ) (
+      public run = (
+        [true] whileTrue: [store: 1].
+        ^last
+      )
+      store: value = (
+        last:: value.
+        ^value
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A breakpoint removed at the safepoint its own hit left for leaves
+    /// nothing behind: its slot has its original back, so no fetch of the
+    /// frame would drop a reach remembered there. Set there again, at a
+    /// safepoint of its own, the breakpoint stops the next activation that
+    /// reaches the slot, which stands where the first one stood.
+    // spec: vm.handle.activation-never-stored
+    fn a_breakpoint_removed_at_its_own_hit_stops_again_once_set_again(lowering) {
+        let (mut interpreter, class) = interpreted(STORING_FOREVER, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let (set, stopped) = terminated_runs(&mut interpreter, &instance, |remote| {
+            let first = line_start(STORING_FOREVER, "last:: value.");
+            let returned = line_start(STORING_FOREVER, "^value");
+            set_breakpoints(remote, "StoringForever", vec![first, returned]);
+            let lines = expect_breakpoints(remote, "StoringForever");
+            continue_stopped(remote);
+            assert_eq!(expect_breakpoint_stop(remote), [lines[0].id]);
+            let events = going_on_with(remote, vec![line_breakpoints("StoringForever", &[])]);
+            if holds_a_stop(&events) {
+                return None;
+            }
+            set_breakpoints(remote, "StoringForever", vec![returned]);
+            let again = expect_breakpoints(remote, "StoringForever");
+            Some((again[0].id, expect_breakpoint_stop(remote)))
+        });
+        assert_eq!(stopped, [set]);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A breakpoint removed at the safepoint its own hit left for and set again
+    /// there by the next command stands at the slot when the frame fetches it
+    /// again: that fetch counts the reach for it once, and for the method
+    /// breakpoint whose exit stands there, counted before, no second time. So
+    /// the one stops at its second reach and the other at the third call's
+    /// entry, its fifth.
+    // spec: vm.handle.activation-never-stored
+    fn a_breakpoint_removed_and_set_again_at_its_own_hit_counts_the_reach_once(lowering) {
+        let (mut interpreter, class) = interpreted(STORING_FOREVER, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        for with_method in [false, true] {
+            let (expected, reasons) =
+                terminated_runs(&mut interpreter, &instance, move |remote| {
+                    let first = line_start(STORING_FOREVER, "last:: value.");
+                    let returned = line_start(STORING_FOREVER, "^value");
+                    let mut method = None;
+                    if with_method {
+                        let mut breakpoint =
+                            method_breakpoint("StoringForever", &[], false, "store:");
+                        breakpoint.hit_condition = Some(HitCondition::Equal(5));
+                        set_method_breakpoints(remote, vec![breakpoint]);
+                        let states = expect_method_breakpoints(remote);
+                        method = Some(only_method_breakpoint(&states, true));
+                    }
+                    set_breakpoints(remote, "StoringForever", vec![first, returned]);
+                    let lines = expect_breakpoints(remote, "StoringForever");
+                    continue_stopped(remote);
+                    assert_eq!(expect_breakpoint_stop(remote), [lines[0].id]);
+                    let mut again = LineBreakpoint::at_offset(returned);
+                    again.hit_condition = Some(HitCondition::Equal(2));
+                    let events = going_on_with(
+                        remote,
+                        vec![
+                            line_breakpoints("StoringForever", &[]),
+                            Command::SetBreakpoints {
+                                module: module_named("StoringForever"),
+                                breakpoints: vec![again],
+                            },
+                        ],
+                    );
+                    if holds_a_stop(&events) {
+                        return None;
+                    }
+                    let Some(Event::Breakpoints { breakpoints, .. }) = events.last() else {
+                        unreachable!("the answer waited for");
+                    };
+                    let mut expected = vec![StopReason::Breakpoint {
+                        ids: vec![breakpoints[0].id],
+                    }];
+                    let mut reasons = vec![expect_stop(remote)];
+                    if let Some(id) = method {
+                        expected.push(StopReason::MethodEntry {
+                            id,
+                            others: Vec::new(),
+                        });
+                        continue_stopped(remote);
+                        reasons.push(expect_stop(remote));
+                    }
+                    let stores = top_statement(remote, STORING_FOREVER);
+                    assert_eq!(stores, if with_method { "last:: value" } else { "^value" });
+                    Some((expected, reasons))
+                });
+            assert_eq!(reasons, expected);
+        }
+    }
+}
+
+/// A method of one statement, sent until the debugger ends the run, and once
+/// more by a block the end runs; the block that sends it has `temporaries`
+/// temporaries, which move the method's frame as many registers up.
+fn answering_forever(temporaries: usize) -> String {
+    let declared: String = (0..temporaries)
+        .map(|temporary| format!("unused{temporary} "))
+        .collect();
+    formatdoc! {"
+        class AnsweringForever = Object new () (
+          public run = (
+            [true] whileTrue: [
+              [
+                | {declared}|
+                answer: 1.
+              ] ensure: [answer: 2]].
+            ^0
+          )
+          answer: value = (
+            ^value
+          )
+        ) : ()
+    "}
+}
+
+/// Has the frame of `answer:` in `source`, an `answering_forever`, stand at its
+/// one statement, at a pause's stop, the reach of a line breakpoint there
+/// remembered: removed at the safepoint its hit left for, which made the
+/// pause's stop instead, while a method breakpoint that stops at its hit
+/// numbered `stops_at` keeps the slot patched, counted there for the entry and,
+/// in the optimized lowering, whose one statement is one `Return`, for the
+/// exit. Its id, or `None` where the removal came too late.
+fn paused_at_a_reach(remote: &DebugRemote, source: &str, stops_at: u32) -> Option<BreakpointId> {
+    let sent = line_start(source, "answer: 1.");
+    let answered = line_start(source, "^value");
+    let mut breakpoint = method_breakpoint("AnsweringForever", &[], false, "answer:");
+    breakpoint.hit_condition = Some(HitCondition::Equal(stops_at));
+    set_method_breakpoints(remote, vec![breakpoint]);
+    let method = only_method_breakpoint(&expect_method_breakpoints(remote), true);
+    set_breakpoints(remote, "AnsweringForever", vec![sent]);
+    expect_breakpoints(remote, "AnsweringForever");
+    continue_stopped(remote);
+    expect_breakpoint_stop(remote);
+    // The next poll is the push of `answer:`, whose slot is not reached yet.
+    remote.pause();
+    continue_stopped(remote);
+    expect_paused(remote);
+    set_breakpoints(remote, "AnsweringForever", vec![answered]);
+    let lines = expect_breakpoints(remote, "AnsweringForever");
+    remote.pause();
+    let events = going_on_with(remote, vec![line_breakpoints("AnsweringForever", &[])]);
+    let reached = StopReason::Breakpoint {
+        ids: vec![lines[0].id],
+    };
+    let made = (events.iter())
+        .any(|event| matches!(event, Event::Stopped { reason, .. } if *reason == reached));
+    if made {
+        return None;
+    }
+    if !holds_a_stop(&events) {
+        expect_paused(remote);
+    }
+    assert_eq!(
+        standing(remote, source),
+        (
+            String::from("AnsweringForever>>answer:"),
+            String::from("^value")
+        )
+    );
+    Some(method)
+}
+
+ns_runtime::for_each_lowering! {
+    /// The reach of a slot whose stop was not made goes with its frame where
+    /// the debugger restarts it: the frame begun again reaches the slot anew,
+    /// and the method breakpoint there counts its entry, the hit after those
+    /// of the reach before, for which it stops.
+    // spec: vm.handle.activation-never-stored
+    fn a_reach_remembered_goes_with_the_frame_restarted(lowering) {
+        let source = answering_forever(0);
+        let entered_again = match lowering {
+            Lowering::Optimized => 3,
+            Lowering::Reference => 2,
+        };
+        let (mut interpreter, class) = interpreted(&source, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let (method, reason) = terminated_runs(&mut interpreter, &instance, move |remote| {
+            let method = paused_at_a_reach(remote, &source, entered_again)?;
+            remote.send(Command::RestartFrame { frame: 0 });
+            match remote.next_event(EVENT_TIMEOUT) {
+                Some(Event::Continued) => {}
+                other => panic!("the restart's confirmation was expected, not {other:?}"),
+            }
+            Some((method, expect_stop(remote)))
+        });
+        assert_eq!(
+            reason,
+            StopReason::MethodEntry {
+                id: method,
+                others: Vec::new()
+            }
+        );
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// It goes with its frame where the debugger ends the run as well: the
+    /// blocks the end runs push activations where the frame stood, one of the
+    /// same method among them -- at the very offset for one of the numbers of
+    /// temporaries, whatever a lowering makes of the blocks.
+    // spec: vm.handle.activation-never-stored
+    fn a_reach_remembered_goes_with_the_frame_a_termination_pops(lowering) {
+        for temporaries in 0..8 {
+            let source = answering_forever(temporaries);
+            let (mut interpreter, class) = interpreted(&source, lowering);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            terminated_runs(&mut interpreter, &instance, move |remote| {
+                paused_at_a_reach(remote, &source, 1_000_000)
+            });
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The reach of a slot whose stop was not made follows its frame through an
+    /// evaluation at the stop made instead, under which the stress mode
+    /// `SUSPEND_FRAMES` takes the frame apart and resumes it as another
+    /// activation, at each of the evaluation's safepoints anew -- there the
+    /// activation of a block with one argument, resumed where the frame of the
+    /// method with one stood --: going on, the frame counts the method breakpoint there no
+    /// more, whose third hit is the next call's entry.
+    #[cfg(debug_assertions)]
+    // spec: vm.handle.activation-never-stored
+    fn a_reach_remembered_follows_its_frame_through_an_evaluation(lowering) {
+        let source = answering_forever(0);
+        let (mut interpreter, class) = interpreted(&source, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        interpreter.set_stress(StressMode::SuspendFrames, true);
+        let (method, reason, argument) =
+            terminated_runs(&mut interpreter, &instance, move |remote| {
+                let method = paused_at_a_reach(remote, &source, 3)?;
+                let evaluated = request(
+                    remote,
+                    Command::Evaluate {
+                        frame: 0,
+                        expression: String::from(
+                            "[:last | | index ::= 0. | [index < last] whileTrue: [index:: index + value]. index] value: 20",
+                        ),
+                        checked: false,
+                    },
+                );
+                assert!(
+                    matches!(
+                        &evaluated,
+                        Event::Evaluated(ns_runtime::debugger::Evaluation::Value(value))
+                            if value.label == "20"
+                    ),
+                    "the evaluation answers 20, not {evaluated:?}"
+                );
+                continue_stopped(remote);
+                let reason = expect_stop(remote);
+                Some((method, reason, top_variable(remote, "value")))
+            });
+        assert_eq!(
+            reason,
+            StopReason::MethodEntry {
+                id: method,
+                others: Vec::new()
+            }
+        );
+        assert_eq!(argument, "2");
+    }
+}
+
+/// A method that sends nothing after its one statement with a breakpoint, so
+/// that no poll of its own follows.
+const NOTHING_FOLLOWS: &str = indoc! {"
+    class NothingFollows = Object new (
+      | count ::= 0. |
+    ) (
+      public run = (
+        count:: 0.
+        ^count
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An evaluation whose loop went on in machine code, at a backward jump
+    /// long after it began, ends there as anywhere: its answer is given at the
+    /// stop it was asked at, before the stopped frame runs another instruction.
+    // spec: vm.machine.switch-is-safepoint
+    fn an_evaluation_that_ends_in_machine_code_answers_at_its_stop(lowering) {
+        let (mut interpreter, class) = interpreted(NOTHING_FOLLOWS, lowering);
+        interpreter.set_jit_enabled(true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let ((evaluated, stood), result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| {
+                let returned = line_start(NOTHING_FOLLOWS, "^count");
+                set_breakpoints(remote, "NothingFollows", vec![returned]);
+            },
+            |remote| {
+                expect_breakpoints(remote, "NothingFollows");
+                expect_breakpoint_stop(remote);
+                // Nothing at the slot has the frame stop there once more.
+                set_breakpoints(remote, "NothingFollows", Vec::new());
+                expect_breakpoints(remote, "NothingFollows");
+                let evaluated = request(
+                    remote,
+                    Command::Evaluate {
+                        frame: 0,
+                        expression: String::from(
+                            "[count < 10000] whileTrue: [count:: count + 1]",
+                        ),
+                        checked: false,
+                    },
+                );
+                let stood = standing(remote, NOTHING_FOLLOWS);
+                continue_stopped(remote);
+                (evaluated, stood)
+            },
+        );
+        assert!(
+            matches!(
+                evaluated,
+                Event::Evaluated(ns_runtime::debugger::Evaluation::Value(_))
+            ),
+            "{evaluated:?}"
+        );
+        assert_eq!(
+            stood,
+            (String::from("NothingFollows>>run"), String::from("^count"))
+        );
+        let count = expect_ok(result, "run");
+        assert_eq!(small_integer(&mut interpreter, &count), 10_000);
     }
 }
 
@@ -12961,7 +15224,7 @@ mod evaluation {
     use ns_runtime::debugger::Evaluation;
 
     /// What evaluating `expression` in the frame at index `frame` answers.
-    fn evaluate(remote: &DebugRemote, frame: usize, expression: &str) -> Evaluation {
+    pub(super) fn evaluate(remote: &DebugRemote, frame: usize, expression: &str) -> Evaluation {
         match request(
             remote,
             Command::Evaluate {
@@ -12977,7 +15240,7 @@ mod evaluation {
 
     /// The label of the value `expression` answers in the frame at index
     /// `frame`, which must answer one.
-    fn value_label(remote: &DebugRemote, frame: usize, expression: &str) -> String {
+    pub(super) fn value_label(remote: &DebugRemote, frame: usize, expression: &str) -> String {
         match evaluate(remote, frame, expression) {
             Evaluation::Value(value) => value.label,
             other => panic!("{expression} was expected to answer a value, not {other:?}"),
@@ -13078,6 +15341,99 @@ mod evaluation {
           )
         ) : ()
     "};
+
+    /// A method whose variables nothing reads past the send the tests stop
+    /// at, and which collects before it runs the block they stored.
+    const STORING_BLOCKS: &str = indoc! {"
+        class Storing usingPlatform: platform = Object new (
+          |
+            kernel = platform kernel.
+            public holder ::= nil.
+          |
+        ) (
+          public run = (
+            | count ::= {41}. |
+            self sink: count.
+            collect.
+            ^holder value at: 1
+          )
+          public returning = (
+            | count ::= {41}. |
+            self sink: count.
+            ^0
+          )
+          public held = (
+            collect.
+            ^holder value at: 1
+          )
+          collect = (
+            kernel garbageCollect.
+            kernel garbageCollect.
+          )
+          sink: value = (
+            ^value size
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A block an expression stored keeps the variable it names, which no
+        /// block of the method does: past the debugger's leaving, in a method
+        /// that goes on and in one that returned.
+        // spec: runtime.memory.variable-lifetime
+        fn a_block_an_evaluation_stored_keeps_what_it_names(lowering) {
+            for stays_attached in [true, false] {
+                for selector in ["run", "returning"] {
+                    let (mut interpreter, class) = interpreted(STORING_BLOCKS, lowering);
+                    let platform = interpreter.platform();
+                    let instance = expect_ok(
+                        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+                        "usingPlatform:",
+                    );
+                    let line = if selector == "run" {
+                        "self sink: count.\n    collect."
+                    } else {
+                        "self sink: count.\n    ^0"
+                    };
+                    let offset = line_start(STORING_BLOCKS, line);
+                    let remote = interpreter.attach_debugger();
+                    set_breakpoints(&remote, "Storing", vec![offset]);
+                    let serve = move |remote: &DebugRemote| {
+                        expect_breakpoints(remote, "Storing");
+                        expect_breakpoint_stop(remote);
+                        value_label(remote, 0, "holder:: [count]");
+                    };
+                    let mut run = || interpreter.send(&instance, Symbol::intern(selector), &[]);
+                    let result = if stays_attached {
+                        debugged_by(
+                            remote,
+                            move |remote| {
+                                serve(remote);
+                                continue_stopped(remote);
+                            },
+                            run,
+                        )
+                        .1
+                    } else {
+                        let agent = thread::spawn(move || {
+                            serve(&remote);
+                            // The program goes on without a debugger.
+                            drop(remote);
+                        });
+                        let result = run();
+                        agent.join().expect("the agent serves its stop");
+                        result
+                    };
+                    let expected = if selector == "run" { 41 } else { 0 };
+                    assert_eq!(answered(&mut interpreter, result), expected);
+                    for _ in 0..2 {
+                        let result = interpreter.send(&instance, Symbol::intern("held"), &[]);
+                        assert_eq!(answered(&mut interpreter, result), 41, "{selector}");
+                    }
+                }
+            }
+        }
+    }
 
     /// `EVALUATING` as NewspeakNext writes it, its groups, bodies and
     /// closures in braces.
@@ -13334,6 +15690,73 @@ mod evaluation {
                 "{description}"
             );
             assert_eq!(answer, 42);
+        }
+    }
+
+    /// A `WeakArray` and an `Ephemeron` that hold one plain object, which
+    /// the instance keeps.
+    const HOLDING_WEAKLY: &str = indoc! {"
+        class HoldingWeakly on: platform = Object new (
+          | plain = Object new.
+            weak = platform kernel WeakArray new: 1.
+            ephemeron = platform kernel Ephemeron new. |
+          weak at: 1 put: plain.
+          ephemeron key: plain.
+        ) (
+          public run = (
+            self sink: 1.
+            (weak at: 1) == plain ifFalse: [^1].
+            ephemeron key == plain ifFalse: [^2].
+            ^0
+          )
+          sink: value = (
+            ^value
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// An evaluation stores no value weakly: it is refused as the
+        /// program's own store is, and what was held stays; a plain object
+        /// and nil are taken.
+        // spec: runtime.memory.weak
+        // spec: runtime.memory.ephemeron
+        fn an_evaluation_stores_no_value_weakly(lowering) {
+            let (mut interpreter, class) = interpreted(HOLDING_WEAKLY, lowering);
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.send(&class, Symbol::intern("on:"), &[platform]),
+                "on:",
+            );
+            let offset = line_start(HOLDING_WEAKLY, "self sink: 1.");
+            let (descriptions, result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "HoldingWeakly", vec![offset]),
+                |remote| {
+                    let (id, _) = resolved(&expect_breakpoints(remote, "HoldingWeakly"));
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    for taken in [
+                        "weak at: 1 put: nil",
+                        "weak at: 1 put: plain",
+                        "ephemeron key: nil",
+                        "ephemeron key: plain",
+                    ] {
+                        value_label(remote, 0, taken);
+                    }
+                    let descriptions = ["weak at: 1 put: 'text'", "ephemeron key: 3"]
+                        .map(|store| error_description(remote, 0, store));
+                    continue_stopped(remote);
+                    descriptions
+                },
+            );
+            for (description, refusal) in descriptions.iter().zip([
+                "at:put: requires an object that is not a value, got 'text'",
+                "key: requires an object that is not a value, got 3",
+            ]) {
+                assert!(description.contains(refusal), "{description}");
+            }
+            assert_eq!(answered(&mut interpreter, result), 0);
         }
     }
 
@@ -13871,6 +16294,244 @@ mod evaluation {
         }
     }
 
+    /// `descend:stopping:` recurses four deep, across a call too heavy to
+    /// inline, each frame holding an integer, a `Float` no object is made of,
+    /// an array, a variable read for the last time before the call and a block
+    /// nothing lets escape. `run` warms it, then has the innermost stop twice
+    /// and fill eden before and after. Its answer sums what each frame held as it went on.
+    const DESCENDING: &str = indoc! {"
+        class Descending = Object new (
+          | tiny = 1.0e-200. handed ::= nil. stops ::= 0. |
+        ) (
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+          pause = (
+            stops:: stops + 1
+          )
+          top: stopping = (
+            stopping ifFalse: [^0].
+            self fill.
+            self pause.
+            self pause.
+            self fill.
+            ^0
+          )
+          fill = (
+            | index ::= 0. last |
+            [index < 4000] whileTrue: [
+              last:: (Array new: 2000) size.
+              index:: index + 1
+            ]
+          )
+          descend: depth stopping: stopping = (
+            |
+              number ::= depth.
+              raw ::= 0.5.
+              held ::= {depth}.
+              spent ::= depth * 3.
+              block = [:add | depth + add].
+              answer
+            |
+            raw:: raw * 2.0.
+            self weigh: spent.
+            answer:: depth = 0
+              ifTrue: [self top: stopping]
+              ifFalse: [self descend: depth - 1 stopping: stopping].
+            raw = 1.0 ifTrue: [answer:: answer + 1000].
+            raw = tiny ifTrue: [answer:: answer + 5000].
+            ^answer + number + (block value: 1) + (held at: 1)
+          )
+          public run = (
+            30 timesRepeat: [self descend: 3 stopping: false].
+            ^self descend: 3 stopping: true
+          )
+        ) : ()
+    "};
+
+    /// Runs `DESCENDING`, with copies compiled as soon as they may be where it
+    /// `optimizes` and in baseline code alone otherwise, its
+    /// callers standing in machine code as each of the two stops in `pause` is
+    /// made: `agent` serves both, given which and the index of the frame three
+    /// below the innermost. Answers what `run` answered.
+    fn descending(
+        (lowering, optimizes): (Lowering, bool),
+        agent: impl Fn(&DebugRemote, usize, usize) + Send + 'static,
+    ) -> i64 {
+        let (mut interpreter, instance, _) = compiled(DESCENDING, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        let before = interpreter.jit_statistics();
+        // COLLECT_HEAP's full collections empty eden before it fills.
+        let collected = |interpreter: &Interpreter| {
+            let statistics = interpreter.collector_statistics();
+            statistics.scavenges + statistics.collections
+        };
+        let collections = collected(&interpreter);
+        let offset = line_start(DESCENDING, "stops:: stops + 1");
+        let ((), result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Descending", vec![offset]),
+            move |remote| {
+                let (id, _) = resolved(&expect_breakpoints(remote, "Descending"));
+                for stop in 0..2 {
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let frame = stack_trace(remote)
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, frame)| frame.kind == method("descend:stopping:"))
+                        .nth(1)
+                        .expect("four frames descend")
+                        .0;
+                    assert!(frame >= 3);
+                    agent(remote, stop, frame);
+                    continue_stopped(remote);
+                }
+            },
+        );
+        let after = interpreter.jit_statistics();
+        assert!(collected(&interpreter) > collections);
+        if runs_in_machine_code(lowering) {
+            let compiled = after.optimized_bodies > before.optimized_bodies;
+            assert_eq!(compiled, optimizes, "{after:?}");
+            assert!(after.stretches_held > before.stretches_held, "{after:?}");
+            assert!(
+                after.returns_into_standing > before.returns_into_standing,
+                "{after:?}"
+            );
+        }
+        answered(&mut interpreter, result)
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A variable set at a stop three frames down, in a frame that stood
+        /// in machine code, is what the frame goes on with, the last of two
+        /// writes; one past its last read shows what it held, though collections
+        /// ran while the frame stood; and a block optimized code never made is
+        /// one object from the first stop that showed it.
+        // spec: vm.machine.written-frame-goes-on-interpreted
+        // spec: vm.machine.eliminated-block-made-once
+        // spec: vm.activation.debugger-reads-no-dead-register
+        fn a_variable_set_three_frames_down_is_the_frame_s_when_it_goes_on(lowering) {
+            for optimizes in [true, false] {
+                assert_eq!(descending((lowering, optimizes), |_, _, _| ()), 4022);
+                let answer = descending((lowering, optimizes), |remote, stop, frame| {
+                    assert_eq!(value_label(remote, frame, "spent"), "3");
+                    assert_eq!(value_label(remote, frame, "raw"), "1.0");
+                    if stop == 0 {
+                        assert_eq!(value_label(remote, frame, "number"), "1");
+                        value_label(remote, frame, "handed:: block");
+                        assert_eq!(value_label(remote, frame, "number:: 40"), "40");
+                    } else {
+                        assert_eq!(value_label(remote, frame, "handed == block"), "true");
+                        assert_eq!(value_label(remote, frame, "handed value: 2"), "3");
+                        assert_eq!(value_label(remote, frame, "number:: 50"), "50");
+                    }
+                });
+                assert_eq!(answer, 4022 + 49);
+            }
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A block an evaluation makes in a frame that stood in optimized code
+        /// writes the frame's own variables, an object, a `SmallInteger` and a
+        /// `Float` that is an object, which the frame goes on with once
+        /// collections ran.
+        // spec: vm.machine.written-frame-goes-on-interpreted
+        // spec: vm.activation.marriage
+        fn a_block_an_evaluation_makes_over_a_standing_frame_shares_its_variables(lowering) {
+            let answer = descending((lowering, true), |remote, stop, frame| {
+                if stop == 0 {
+                    let block = "handed:: [:add | number:: number + add. raw:: tiny. held:: {7}. add]";
+                    value_label(remote, frame, block);
+                    assert_eq!(value_label(remote, 0, "handed value: 38"), "38");
+                } else {
+                    assert_eq!(value_label(remote, 0, "handed value: 1"), "1");
+                }
+            });
+            // 40 for 1, 5000 for 1000 and 7 for 1.
+            assert_eq!(answer, 4022 + 39 + 4000 + 6);
+        }
+    }
+
+    /// `home:` hands the block of a conditional whose receiver is no Boolean,
+    /// which names `seen` of its frame by reference, to one that keeps it, and
+    /// returns; the block runs later. `unread` is a variable of the frame no
+    /// block names, written after the block was made.
+    const RETURNED_HOME: &str = indoc! {"
+        class Returned = Object new (
+          | keeper = Keeper new. stops ::= 0. |
+        ) (
+          class Keeper = Object new (| public kept ::= nil. |) (
+            public ifTrue: block = (
+              kept:: block
+            )
+          )
+          pause = (
+            stops:: stops + 1
+          )
+          sink: value = (
+            0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0.
+            0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0.
+            ^value
+          )
+          home: value = (
+            | seen ::= value. unread |
+            keeper ifTrue: [
+              self pause.
+              seen:: seen + 1].
+            unread:: self sink: value * 7.
+            self sink: value.
+            ^value
+          )
+          public run = (
+            30 timesRepeat: [self home: 3].
+            self home: 6.
+            ^keeper kept value
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A frame of optimized code that returned, whose block goes on, holds
+        /// every variable where a debugger may ask for one: an evaluation in
+        /// the block reads the one no block names as the frame last wrote it.
+        // spec: vm.activation.debugger-reads-no-dead-register
+        // spec: vm.activation.divorce-on-pop
+        fn an_evaluation_reads_a_variable_no_block_names_of_a_home_that_returned(lowering) {
+            let (mut interpreter, instance, _) = compiled(RETURNED_HOME, lowering);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::OptimizeEarly, true);
+            let before = interpreter.jit_statistics().optimized_bodies;
+            let offset = line_start(RETURNED_HOME, "stops:: stops + 1");
+            let ((unread, seen), result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "Returned", vec![offset]),
+                |remote| {
+                    let (id, _) = resolved(&expect_breakpoints(remote, "Returned"));
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let read = (value_label(remote, 1, "unread"), value_label(remote, 1, "seen"));
+                    set_breakpoints(remote, "Returned", Vec::new());
+                    expect_breakpoints(remote, "Returned");
+                    continue_stopped(remote);
+                    read
+                },
+            );
+            assert_eq!((unread.as_str(), seen.as_str()), ("42", "6"));
+            assert_eq!(answered(&mut interpreter, result), 7);
+            if runs_in_machine_code(lowering) {
+                assert!(interpreter.jit_statistics().optimized_bodies > before);
+            }
+        }
+    }
+
     /// A block, a real closure, that writes its home method's local.
     const BLOCKING: &str = indoc! {"
         class Blocking = Object new () (
@@ -13919,12 +16580,46 @@ mod evaluation {
         }
     }
 
+    ns_runtime::for_each_lowering! {
+        /// An expression evaluated in a fallback block nested in another,
+        /// itself two conditionals no Boolean answers, reads and writes
+        /// the variables of every frame around the stopped one from its
+        /// inner block.
+        // spec: vm.compiler.fallback-closure-by-reference
+        fn an_evaluated_nested_fallback_block_reaches_the_stopped_frame(lowering) {
+            let ((read, written), answer) = stopped_at(
+                FALLING_NESTED,
+                lowering,
+                "FallingNested",
+                "count:: inner].",
+                |remote| {
+                    (
+                        value_label(
+                            remote,
+                            0,
+                            "condition ifTrue: [ | near ::= 1000. | \
+                             condition ifTrue: [near + inner + around + unused + own + base]]",
+                        ),
+                        value_label(
+                            remote,
+                            0,
+                            "condition ifTrue: [condition ifTrue: [around:: around + 10]]",
+                        ),
+                    )
+                },
+            );
+            assert_eq!(read, "1259");
+            assert_eq!(written, "16");
+            assert_eq!(answer, 123);
+        }
+    }
+
     /// A statement that calls `sink:` inside an `ensure:` whose block the
     /// program counts, and the slots an evaluation at `sink:` loops on and
-    /// cleans up.
+    /// cleans up, `turns` counting the turns of its loop.
     const ABORTING: &str = indoc! {"
         class Aborting = Object new (
-          | holder ::= 0. cleanups ::= 0. ensures ::= 0. |
+          | holder ::= 0. cleanups ::= 0. ensures ::= 0. turns ::= 0. |
         ) (
           public run = (
             [self sink: 1] ensure: [ensures:: ensures + 1].
@@ -13939,12 +16634,127 @@ mod evaluation {
           public ensured = (
             ^ensures
           )
+          public turned = (
+            ^turns
+          )
         ) : ()
     "};
 
     /// An expression that never ends, inside an `ensure:` whose block
-    /// marks the holder cleaned and counts its runs.
-    const ENDLESS: &str = "[[true] whileTrue: [holder:: holder + 1]] ensure: [holder:: #cleaned. cleanups:: cleanups + 1]";
+    /// marks the holder cleaned and counts its runs. It begins every slot
+    /// it writes afresh, so that they say of the last evaluation alone how
+    /// far it got.
+    const ENDLESS: &str = "holder:: 0. cleanups:: 0. turns:: 0. [[true] whileTrue: [turns:: turns + 1]] ensure: [holder:: #cleaned. cleanups:: cleanups + 1]";
+
+    /// An expression whose loop only reads, `turns` set before it as if two
+    /// turns were taken. Under the optimized lowering, which inlines the
+    /// loop, no safepoint lies between the two, so that an abort that finds
+    /// it set was taken in the loop. Under the reference lowering
+    /// `whileTrue:` and its blocks are pushes, each a safepoint, and such an
+    /// abort may have been taken at one of those that enter the loop.
+    const ENDLESS_READING: &str = "turns:: 2. [true] whileTrue: [holder + 1]";
+
+    /// The turns an evaluation's loop has taken at least, by its `turns`,
+    /// where the test takes it for aborted in the loop: the second tells
+    /// that it jumped back.
+    const TURNS_IN_THE_LOOP: i64 = 2;
+
+    /// Starts `expression`, which never ends, in the stopped frame, and
+    /// lets it run for `wait`.
+    fn start_endless(remote: &DebugRemote, expression: &str, wait: Duration) {
+        remote.send(Command::Evaluate {
+            frame: 0,
+            expression: expression.to_owned(),
+            checked: false,
+        });
+        thread::sleep(wait);
+    }
+
+    /// The `turns` slot of the stopped frame's receiver, read as a field:
+    /// a second evaluation could undo what an abort left of the first.
+    fn turns_taken(remote: &DebugRemote) -> i64 {
+        let receiver =
+            value_of(&variables(remote, Command::Variables { frame: 0 }), "self").clone();
+        let fields = variables(
+            remote,
+            Command::Children {
+                value: receiver.id,
+                start: 0,
+                count: receiver.child_count,
+            },
+        );
+        value_of(&fields, "turns")
+            .label
+            .parse()
+            .expect("a count of turns")
+    }
+
+    /// Evaluates `expression`, which counts the turns of its loop in
+    /// `turns` from none, at the stop, has `abort` abort it while it loops,
+    /// and answers what `abort` answered. An evaluation aborted before its
+    /// loop jumped back is no such abort, and is asked again.
+    fn abort_in_its_loop(
+        remote: &DebugRemote,
+        expression: &str,
+        abort: impl Fn(&DebugRemote) -> Option<Event>,
+    ) -> Option<Event> {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        let mut wait = PAUSE_DELAY;
+        loop {
+            start_endless(remote, expression, wait);
+            let aborted = abort(remote);
+            let turns = turns_taken(remote);
+            if turns >= TURNS_IN_THE_LOOP {
+                return aborted;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the evaluation did not loop within {EVENT_TIMEOUT:?}, but took {turns} turns, \
+                 the program stopped in {:?}",
+                frame_names(&stack_trace(remote))
+            );
+            wait = longer_wait(wait, deadline);
+        }
+    }
+
+    /// Aborts the running evaluation with a pause, and answers its answer.
+    fn abort_by_a_pause(remote: &DebugRemote) -> Option<Event> {
+        remote.pause();
+        remote.next_event(EVENT_TIMEOUT)
+    }
+
+    /// Aborts the running evaluation with `AbortEvaluation`, which must be
+    /// taken, and answers its answer.
+    fn abort_by_a_command(remote: &DebugRemote) -> Option<Event> {
+        remote.send(Command::AbortEvaluation);
+        let taken = remote.next_event(EVENT_TIMEOUT);
+        assert!(
+            matches!(taken, Some(Event::AbortTaken)),
+            "the abort was taken, not {taken:?}"
+        );
+        remote.next_event(EVENT_TIMEOUT)
+    }
+
+    /// Makes `attempt`, a run that ends or leaves behind an evaluation it
+    /// let run for the wait it is handed, until the turns it answers tell
+    /// that the evaluation was looping by then, and answers what it
+    /// answered beside them: nothing is left at a stop to ask, so that the
+    /// whole run is made again, on an interpreter of its own.
+    fn left_in_its_loop<T>(attempt: impl Fn(Duration) -> (i64, T)) -> T {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        let mut wait = PAUSE_DELAY;
+        loop {
+            let (turns, ended) = attempt(wait);
+            if turns >= TURNS_IN_THE_LOOP {
+                return ended;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the evaluation did not loop within {EVENT_TIMEOUT:?}, but took {turns} turns"
+            );
+            wait = longer_wait(wait, deadline);
+        }
+    }
 
     /// The small integer `selector` answers, sent to `instance`.
     fn sent_integer(interpreter: &mut Interpreter, instance: &Root, selector: &str) -> i64 {
@@ -13955,17 +16765,10 @@ mod evaluation {
         small_integer(interpreter, &answer)
     }
 
-    /// Stops `ABORTING` at `sink:` and starts the endless expression
-    /// there, its answer not waited for.
-    fn start_endless(remote: &DebugRemote) {
+    /// Waits for the stop of `ABORTING` at its breakpoint in `sink:`.
+    fn expect_stop_in_sink(remote: &DebugRemote) {
         let (id, _) = resolved(&expect_breakpoints(remote, "Aborting"));
         assert_eq!(expect_breakpoint_stop(remote), [id]);
-        remote.send(Command::Evaluate {
-            frame: 0,
-            expression: ENDLESS.to_owned(),
-            checked: false,
-        });
-        thread::sleep(PAUSE_DELAY);
     }
 
     ns_runtime::for_each_lowering! {
@@ -13982,9 +16785,8 @@ mod evaluation {
                 &instance,
                 |remote| set_breakpoints(remote, "Aborting", vec![offset]),
                 |remote| {
-                    start_endless(remote);
-                    remote.pause();
-                    let aborted = remote.next_event(EVENT_TIMEOUT);
+                    expect_stop_in_sink(remote);
+                    let aborted = abort_in_its_loop(remote, ENDLESS, abort_by_a_pause);
                     let cleaned = value_label(remote, 0, "holder == #cleaned");
                     continue_stopped(remote);
                     (aborted, cleaned)
@@ -14042,26 +16844,17 @@ mod evaluation {
         /// `ensure:` or only reads one.
         // spec: vm.activation.evaluation-returns-to-its-stop
         fn a_continue_after_an_aborted_evaluation_runs_to_the_end(lowering) {
-            for expression in [ENDLESS, "[true] whileTrue: [holder + 1]"] {
+            for expression in [ENDLESS, ENDLESS_READING] {
                 let offset = line_start(ABORTING, "^value");
                 let (mut interpreter, class) = interpreted(ABORTING, lowering);
                 let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-                let evaluated = expression.to_owned();
                 let ((aborted, reported), result) = debugged_in(
                     &mut interpreter,
                     &instance,
                     |remote| set_breakpoints(remote, "Aborting", vec![offset]),
                     move |remote| {
-                        let (id, _) = resolved(&expect_breakpoints(remote, "Aborting"));
-                        assert_eq!(expect_breakpoint_stop(remote), [id]);
-                        remote.send(Command::Evaluate {
-                            frame: 0,
-                            expression: evaluated,
-                            checked: false,
-                        });
-                        thread::sleep(PAUSE_DELAY);
-                        remote.pause();
-                        let aborted = remote.next_event(EVENT_TIMEOUT);
+                        expect_stop_in_sink(remote);
+                        let aborted = abort_in_its_loop(remote, expression, abort_by_a_pause);
                         continue_stopped(remote);
                         (aborted, events_until_the_run_ended(remote))
                     },
@@ -14096,23 +16889,17 @@ mod evaluation {
             let offset = line_start(ABORTING, "^value");
             let (mut interpreter, class) = interpreted(ABORTING, lowering);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let ((taken, aborted, cleaned, reported), result) = debugged_in(
+            let ((aborted, cleaned, reported), result) = debugged_in(
                 &mut interpreter,
                 &instance,
                 |remote| set_breakpoints(remote, "Aborting", vec![offset]),
                 |remote| {
-                    start_endless(remote);
-                    remote.send(Command::AbortEvaluation);
-                    let taken = remote.next_event(EVENT_TIMEOUT);
-                    let aborted = remote.next_event(EVENT_TIMEOUT);
+                    expect_stop_in_sink(remote);
+                    let aborted = abort_in_its_loop(remote, ENDLESS, abort_by_a_command);
                     let cleaned = value_label(remote, 0, "holder == #cleaned");
                     continue_stopped(remote);
-                    (taken, aborted, cleaned, events_until_the_run_ended(remote))
+                    (aborted, cleaned, events_until_the_run_ended(remote))
                 },
-            );
-            assert!(
-                matches!(taken, Some(Event::AbortTaken)),
-                "the abort was taken, not {taken:?}"
             );
             assert!(
                 matches!(aborted, Some(Event::Evaluated(Evaluation::Aborted))),
@@ -14130,9 +16917,12 @@ mod evaluation {
 
     /// A method entered once that stops at its second statement, past its
     /// first slot, so that its body neither loops nor exits at once at its
-    /// entry: a backward jump counted against it would compile it.
+    /// entry: a backward jump counted against it would compile it. An
+    /// evaluation counts the turns of its loop in `turns`.
     const STOPPED_PAST_ENTRY: &str = indoc! {"
-        class StoppedPastEntry = Object new () (
+        class StoppedPastEntry = Object new (
+          | turns ::= 0. |
+        ) (
           public run = (
             ^self sink: 1
           )
@@ -14162,16 +16952,11 @@ mod evaluation {
                 |remote| {
                     let (id, _) = resolved(&expect_breakpoints(remote, "StoppedPastEntry"));
                     assert_eq!(expect_breakpoint_stop(remote), [id]);
-                    remote.send(Command::Evaluate {
-                        frame: 0,
-                        expression: String::from("[true] whileTrue: []"),
-                        checked: false,
-                    });
-                    thread::sleep(PAUSE_DELAY);
-                    remote.send(Command::AbortEvaluation);
-                    let taken = remote.next_event(EVENT_TIMEOUT);
-                    assert!(matches!(taken, Some(Event::AbortTaken)), "{taken:?}");
-                    let aborted = remote.next_event(EVENT_TIMEOUT);
+                    let aborted = abort_in_its_loop(
+                        remote,
+                        "turns:: 0. [true] whileTrue: [turns:: turns + 1]",
+                        abort_by_a_command,
+                    );
                     continue_stopped(remote);
                     (aborted, events_until_the_run_ended(remote))
                 },
@@ -14241,20 +17026,26 @@ mod evaluation {
         /// run once.
         fn a_terminate_during_an_evaluation_ends_the_program(lowering) {
             let offset = line_start(ABORTING, "^value");
-            let (mut interpreter, class) = interpreted(ABORTING, lowering);
-            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let ((), result) = debugged_in(
-                &mut interpreter,
-                &instance,
-                |remote| set_breakpoints(remote, "Aborting", vec![offset]),
-                |remote| {
-                    start_endless(remote);
-                    remote.send(Command::Terminate);
-                },
-            );
+            let (result, cleaned, ensured) = left_in_its_loop(|wait| {
+                let (mut interpreter, class) = interpreted(ABORTING, lowering);
+                let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+                let ((), result) = debugged_in(
+                    &mut interpreter,
+                    &instance,
+                    |remote| set_breakpoints(remote, "Aborting", vec![offset]),
+                    move |remote| {
+                        expect_stop_in_sink(remote);
+                        start_endless(remote, ENDLESS, wait);
+                        remote.send(Command::Terminate);
+                    },
+                );
+                let [turns, cleaned, ensured] = ["turned", "cleaned", "ensured"]
+                    .map(|selector| sent_integer(&mut interpreter, &instance, selector));
+                (turns, (result, cleaned, ensured))
+            });
             assert_terminated(result);
-            assert_eq!(sent_integer(&mut interpreter, &instance, "cleaned"), 1);
-            assert_eq!(sent_integer(&mut interpreter, &instance, "ensured"), 1);
+            assert_eq!(cleaned, 1);
+            assert_eq!(ensured, 1);
         }
     }
 
@@ -14264,18 +17055,25 @@ mod evaluation {
         /// on to its end.
         fn a_detach_during_an_evaluation_aborts_it(lowering) {
             let offset = line_start(ABORTING, "^value");
-            let (mut interpreter, class) = interpreted(ABORTING, lowering);
-            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let remote = interpreter.attach_debugger();
-            set_breakpoints(&remote, "Aborting", vec![offset]);
-            let agent = thread::spawn(move || {
-                start_endless(&remote);
-                drop(remote);
+            let (cleaned, ensured) = left_in_its_loop(|wait| {
+                let (mut interpreter, class) = interpreted(ABORTING, lowering);
+                let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+                let remote = interpreter.attach_debugger();
+                set_breakpoints(&remote, "Aborting", vec![offset]);
+                let agent = thread::spawn(move || {
+                    expect_stop_in_sink(&remote);
+                    start_endless(&remote, ENDLESS, wait);
+                    drop(remote);
+                });
+                let result = run(&mut interpreter, &instance);
+                agent.join().expect("the remote's thread");
+                let cleaned = answered(&mut interpreter, result);
+                let turns = sent_integer(&mut interpreter, &instance, "turned");
+                let ensured = sent_integer(&mut interpreter, &instance, "ensured");
+                (turns, (cleaned, ensured))
             });
-            let result = run(&mut interpreter, &instance);
-            agent.join().expect("the remote's thread");
-            assert_eq!(answered(&mut interpreter, result), 1, "the cleanup ran once");
-            assert_eq!(sent_integer(&mut interpreter, &instance, "ensured"), 1);
+            assert_eq!(cleaned, 1, "the cleanup ran once");
+            assert_eq!(ensured, 1);
         }
     }
 
@@ -14325,9 +17123,7 @@ mod evaluation {
                 remote,
                 |remote| {
                     let (id, _) = resolved(&expect_breakpoints(remote, "Terminating"));
-                    thread::sleep(PAUSE_DELAY);
-                    remote.pause();
-                    expect_paused(remote);
+                    pause_in_endless_loop(remote, TERMINATING);
                     remote.send(Command::Terminate);
                     assert_eq!(expect_breakpoint_stop(remote), [id]);
                     let refusals = [
@@ -14386,9 +17182,7 @@ mod evaluation {
                 remote,
                 |remote| {
                     let (id, _) = resolved(&expect_breakpoints(remote, "Terminating"));
-                    thread::sleep(PAUSE_DELAY);
-                    remote.pause();
-                    expect_paused(remote);
+                    pause_in_endless_loop(remote, TERMINATING);
                     remote.send(Command::Terminate);
                     let reason = match remote.next_event(EVENT_TIMEOUT) {
                         Some(Event::Stopped { reason, .. }) => reason,
@@ -14478,7 +17272,7 @@ mod evaluation {
     /// A recursion that stops a few activations below the depth limit, a
     /// recursion of a chosen depth, one without end, and one that loops
     /// without end at its bottom, inside an `ensure:` whose block counts
-    /// its runs.
+    /// its runs, `spins` counting the loop's turns.
     fn deep_source() -> String {
         assert_eq!(
             ns_runtime::interpreter::MAX_ACTIVATION_DEPTH,
@@ -14513,6 +17307,9 @@ mod evaluation {
               )
               public marked = (
                 ^marks
+              )
+              public spun = (
+                ^spins
               )
             ) : ()
         "}
@@ -14557,26 +17354,26 @@ mod evaluation {
         fn a_terminate_of_an_evaluation_past_the_limit_runs_its_ensure_block(lowering) {
             let source = deep_source();
             let offset = line_start(&source, "^depth");
-            let (mut interpreter, class) = interpreted(&source, lowering);
-            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let ((), result) = debugged_in(
-                &mut interpreter,
-                &instance,
-                |remote| set_breakpoints(remote, "Deep", vec![offset]),
-                |remote| {
-                    let (id, _) = resolved(&expect_breakpoints(remote, "Deep"));
-                    assert_eq!(expect_breakpoint_stop(remote), [id]);
-                    remote.send(Command::Evaluate {
-                        frame: 0,
-                        expression: String::from("self descend: 500"),
-                        checked: false,
-                    });
-                    thread::sleep(PAUSE_DELAY);
-                    remote.send(Command::Terminate);
-                },
-            );
+            let (result, marked) = left_in_its_loop(|wait| {
+                let (mut interpreter, class) = interpreted(&source, lowering);
+                let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+                let ((), result) = debugged_in(
+                    &mut interpreter,
+                    &instance,
+                    |remote| set_breakpoints(remote, "Deep", vec![offset]),
+                    move |remote| {
+                        let (id, _) = resolved(&expect_breakpoints(remote, "Deep"));
+                        assert_eq!(expect_breakpoint_stop(remote), [id]);
+                        start_endless(remote, "self descend: 500", wait);
+                        remote.send(Command::Terminate);
+                    },
+                );
+                let [turns, marked] = ["spun", "marked"]
+                    .map(|selector| sent_integer(&mut interpreter, &instance, selector));
+                (turns, (result, marked))
+            });
             assert_terminated(result);
-            assert_eq!(sent_integer(&mut interpreter, &instance, "marked"), 1);
+            assert_eq!(marked, 1);
         }
     }
 
@@ -15251,9 +18048,7 @@ mod evaluation {
                     set_breakpoints(remote, "Returned", Vec::new());
                     expect_breakpoints(remote, "Returned");
                     continue_stopped(remote);
-                    thread::sleep(PAUSE_DELAY);
-                    remote.pause();
-                    expect_paused(remote);
+                    pause_in_endless_loop(remote, RETURNED);
                     let variables = frame_and_variables(remote, "[] in Returned>>make:").1;
                     let unused = named(&variables, "unused").value.clone();
                     remote.send(Command::Terminate);
@@ -16346,7 +19141,7 @@ mod conditions {
     }
 
     ns_runtime::for_each_lowering! {
-        /// The pause stress mode's stops, which its reader serves, leave
+        /// `PAUSE_DEBUGGER`'s stops, which its reader serves, leave
         /// a failure at an exit by an unwind to the attached debugger's
         /// next stop: the stop that reports the exit still names it.
         #[cfg(debug_assertions)]
@@ -16354,9 +19149,9 @@ mod conditions {
             let mut breakpoint = method_breakpoint("Leaving", &[], false, "fail:");
             breakpoint.condition = Some("index foo".to_owned());
             let mut interpreted = interpreted(LEAVING, lowering);
-            interpreted.0.set_stress_pause(true);
+            interpreted.0.set_stress(StressMode::PauseDebugger, true);
             let (id, stops, _) = leaving_in(&mut interpreted, breakpoint);
-            assert!(interpreted.0.stress_pauses() > 0, "the stress mode stopped");
+            assert!(interpreted.0.stress_count(StressMode::PauseDebugger) > 0, "the stress mode stopped");
             assert_eq!(stops.len(), 6, "{stops:?}");
             for reason in stops {
                 match reason {
@@ -16371,20 +19166,20 @@ mod conditions {
     }
 
     ns_runtime::for_each_lowering! {
-        /// Beside the suspend stress mode, the pause stress mode
-        /// evaluates nothing while a stop's token waits for its frame's
-        /// fetch: an evaluation's suspension would leave the token naming
-        /// an offset another activation takes. Every stop is still the
+        /// Beside the stress mode `SUSPEND_FRAMES`, the stress mode
+        /// `PAUSE_DEBUGGER` evaluates nothing while a stop's token waits for
+        /// its frame's fetch: an evaluation's suspension would leave the token
+        /// naming an offset another activation takes. Every stop is still the
         /// attached debugger's.
         #[cfg(debug_assertions)]
         fn a_stress_pause_beside_suspensions_leaves_a_token_to_its_frame(lowering) {
             let mut breakpoint = method_breakpoint("Leaving", &[], false, "fail:");
             breakpoint.condition = Some("index foo".to_owned());
             let mut interpreted = interpreted(LEAVING, lowering);
-            interpreted.0.set_stress_pause(true);
-            interpreted.0.set_stress_suspend(true);
+            interpreted.0.set_stress(StressMode::PauseDebugger, true);
+            interpreted.0.set_stress(StressMode::SuspendFrames, true);
             let (id, stops, _) = leaving_in(&mut interpreted, breakpoint);
-            assert!(interpreted.0.stress_pauses() > 0, "the stress mode stopped");
+            assert!(interpreted.0.stress_count(StressMode::PauseDebugger) > 0, "the stress mode stopped");
             assert_eq!(stops.len(), 6, "{stops:?}");
             for reason in stops {
                 match reason {
@@ -16860,6 +19655,135 @@ mod restarting {
         }
     }
 
+    /// Blocks sent to an object that is no Boolean, each with a temporary a
+    /// block inside it writes, which the first run keeps and each run
+    /// assigns differently. The kept block is a conditional's, a
+    /// conditional's one level deeper, or a real one.
+    const FALLING_KEEPING: &str = indoc! {"
+        class FallingKeeping = Object new (
+          | yes = Yes new.
+            keeper = Keeper new.
+            runs ::= 0. |
+        ) (
+          public near = (
+            yes ifTrue: [
+              | value ::= 1. |
+              keeper ifTrue: [value:: value + 0. value].
+              runs:: runs + 1.
+              value:: value + (runs * 10).
+              self sink: value].
+            ^keeper kept value
+          )
+          public deep = (
+            yes ifTrue: [
+              | unshared ::= 5. value ::= 1. |
+              yes ifTrue: [
+                | between ::= 0. |
+                between:: value.
+                keeper ifTrue: [value:: value + between - between. value]].
+              runs:: runs + 1.
+              value:: value + (runs * 10) + unshared - 5.
+              self sink: value].
+            ^keeper kept value
+          )
+          public real = (
+            yes ifTrue: [
+              | value ::= 1. |
+              keeper keep: [value:: value + 0. value].
+              runs:: runs + 1.
+              value:: value + (runs * 10).
+              self sink: value].
+            ^keeper kept value
+          )
+          sink: value = (
+            ^value
+          )
+          class Yes = Object new () (
+            public ifTrue: block = (
+              ^block value
+            )
+          )
+          class Keeper = Object new (
+            | public kept ::= nil. |
+          ) (
+            public ifTrue: block = (
+              ^self keep: block
+            )
+            public keep: block = (
+              kept isNil ifTrue: [kept:: block].
+              ^nil
+            )
+          )
+        ) : ()
+    "};
+
+    /// Sends `selector` to an instance of `FALLING_KEEPING`, restarts the
+    /// outer block where it sends `sink:`, and answers where the restart
+    /// stopped, the block's variables there and the run's answer, which is
+    /// the kept block's.
+    fn restarted_keeping(
+        lowering: Lowering,
+        selector: &'static str,
+    ) -> ((String, String), Vec<(String, String)>, i64) {
+        let (mut interpreter, class) = interpreted(FALLING_KEEPING, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let method = FALLING_KEEPING
+            .find(&format!("public {selector} = ("))
+            .expect("the method");
+        let sink = FALLING_KEEPING[method..]
+            .find("self sink:")
+            .expect("the send");
+        let offset = u32::try_from(method + sink).expect("an offset");
+        let remote = interpreter.attach_debugger();
+        set_breakpoints(&remote, "FallingKeeping", vec![offset]);
+        let ((stood, shown), result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_first_stop(remote, "FallingKeeping");
+                going_on(remote, Command::RestartFrame { frame: 0 });
+                let stood = standing(remote, FALLING_KEEPING);
+                let shown = labels(remote);
+                clear_and_continue(remote, "FallingKeeping");
+                (stood, shown)
+            },
+            || interpreter.send(&instance, Symbol::intern(selector), &[]),
+        );
+        (stood, shown, answered(&mut interpreter, result))
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A restarted fallback block stops at its first statement, its
+        /// temporaries in scope and `nil`, and a block its first run kept
+        /// reads what the second assigns: the body makes the vector of the
+        /// temporaries it shares before anything else, and the restart
+        /// keeps it.
+        // spec: vm.compiler.inlined-temporaries-split
+        // spec: vm.compiler.fallback-closure-by-reference
+        fn a_restarted_fallback_block_keeps_its_first_run_s_blocks(lowering) {
+            for (selector, first, temporaries) in [
+                ("near", "value ::= 1.", &["value"][..]),
+                ("deep", "unshared ::= 5.", &["unshared", "value"][..]),
+                ("real", "value ::= 1.", &["value"][..]),
+            ] {
+                let (stood, shown, answer) = restarted_keeping(lowering, selector);
+                assert_eq!(
+                    stood,
+                    (format!("[] in FallingKeeping>>{selector}"), String::from(first)),
+                    "{selector}"
+                );
+                for temporary in temporaries {
+                    let label = shown.iter().find(|(name, _)| name == temporary);
+                    assert_eq!(
+                        label.map(|(_, label)| label.as_str()),
+                        Some("nil"),
+                        "{selector}: {temporary} in {shown:?}"
+                    );
+                }
+                assert_eq!(answer, 21, "{selector}");
+            }
+        }
+    }
+
     /// A method whose inlined block, evaluated once, keeps a block made
     /// in its first run, reading none of the block's temporaries, which
     /// the next run evaluates while it stands in the block again.
@@ -17012,6 +19936,66 @@ mod restarting {
             assert_eq!(top, "Forcing>>run");
             assert_eq!(answer, 43);
         }
+    }
+
+    /// `run` sends `after` in the statement a return forced on its block goes on
+    /// in, so that the one is pushed where the other lay. The block is an
+    /// activation under the reference lowering alone.
+    const PUSHED_AGAIN: &str = indoc! {"
+        class PushedAgain = Object new () (
+          pause = (
+            ^1
+          )
+          bottom = (
+            ^self pause
+          )
+          sure = (
+            ^true
+          )
+          after = (
+            ^20
+          )
+          public run = (
+            ^(self sure ifTrue: [self bottom] ifFalse: [0]) + self after
+          )
+        ) : ()
+    "};
+
+    /// The step an unwind goes on with past a method's reported exit takes the
+    /// next push in the statement the program goes on in for one, though it
+    /// lies where the block forced to return did.
+    // spec: runtime.unwind
+    #[test]
+    fn a_step_past_a_forced_return_stops_in_the_next_push() {
+        let ((end, stood), answer) = stopped_at(
+            PUSHED_AGAIN,
+            Lowering::Reference,
+            "PushedAgain",
+            "^1",
+            |remote| {
+                let bottom = method_breakpoint("PushedAgain", &[], false, "bottom");
+                set_method_breakpoints(remote, vec![bottom]);
+                let id = only_method_breakpoint(&expect_method_breakpoints(remote), true);
+                let value = Some(evaluated(remote, 2, "7"));
+                remote.send(Command::ForceReturn { frame: 2, value });
+                let reason = loop {
+                    match remote.next_event(EVENT_TIMEOUT) {
+                        Some(Event::Continued) => {}
+                        Some(Event::Stopped { reason, .. }) => break reason,
+                        other => panic!("a stop was expected, not {other:?}"),
+                    }
+                };
+                let stood = standing(remote, PUSHED_AGAIN);
+                clear_and_continue(remote, "PushedAgain");
+                (method_end(reason, id), stood)
+            },
+        );
+        assert_eq!(end, "exit");
+        assert_eq!(
+            stood,
+            (String::from("PushedAgain>>after"), String::from("^20"))
+        );
+        assert_eq!(answer, 27);
     }
 
     ns_runtime::for_each_lowering! {
@@ -17226,6 +20210,254 @@ mod restarting {
         }
     }
 
+    /// A method that goes on once an exception nobody handles was signalled,
+    /// whose default action answers.
+    const WARNING: &str = indoc! {"
+        class Warning = Object new () (
+          class Warned = Exception new () (
+            public defaultAction = (
+              ^3
+            )
+          )
+          note = (
+            ^4
+          )
+          warn = (
+            ^Warned new signal + self note
+          )
+          public run = (
+            30 timesRepeat: [self warn].
+            ^self warn
+          )
+        ) : ()
+    "};
+
+    #[test]
+    /// A step into from an exception's stop in a body without metadata -- an
+    /// image's without source -- stops in what the body sends once the signal
+    /// answered, though the machinery it was taken above lay where that is
+    /// pushed, and the body goes on in machine code.
+    fn a_step_into_a_body_without_metadata_stops_in_what_it_sends_next() {
+        let (mut interpreter, class) = load(WARNING, Lowering::Optimized);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let mut image = without_source(&mut interpreter, &class, "Warning", &instance);
+        let instance = image.roots.remove(0);
+        let mut interpreter = image.interpreter;
+        let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+        assert_eq!(answered(&mut interpreter, warm), 7);
+        let remote = interpreter.attach_debugger();
+        set_exception_breakpoints(&remote, true, false, false, Vec::new());
+        let (stood, result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_exception_breakpoints_set(remote);
+                match remote.next_event(EVENT_TIMEOUT) {
+                    Some(Event::Stopped {
+                        reason: StopReason::Exception { .. },
+                        ..
+                    }) => {}
+                    other => panic!("the exception's stop was expected, not {other:?}"),
+                }
+                set_exception_breakpoints(remote, false, false, false, Vec::new());
+                expect_exception_breakpoints_set(remote);
+                let shown = first_shown(&stack_trace(remote));
+                step(remote, Command::StepInto);
+                let stood = stack_trace(remote).remove(0).name;
+                continue_stopped(remote);
+                (shown, stood)
+            },
+            || interpreter.send(&instance, Symbol::intern("run"), &[]),
+        );
+        assert_eq!(answered(&mut interpreter, result), 7);
+        assert_eq!(
+            stood,
+            (String::from("Warning>>warn"), String::from("Warning>>note"))
+        );
+    }
+
+    #[test]
+    /// A step into stops in a block its frame runs as the control flow it
+    /// stands for, which lies no deeper by the depth limit's count than the
+    /// frame does, in a body without metadata too, where nothing names the
+    /// block as the frame's own code.
+    fn a_step_into_a_body_without_metadata_stops_in_a_block_it_evaluates() {
+        const EVALUATING: &str = indoc! {"
+            class Evaluating = Object new () (
+              note = (^3)
+              public run = (
+                | count ::= 0. |
+                [count < 1] whileTrue: [count:: count + self note].
+                ^count + 4
+              )
+            ) : ()
+        "};
+        // The one lowering that sends a loop's blocks `value`.
+        let (mut interpreter, class) = load(EVALUATING, Lowering::Reference);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let mut image = without_source(&mut interpreter, &class, "Evaluating", &instance);
+        let instance = image.roots.remove(0);
+        let mut interpreter = image.interpreter;
+        let remote = interpreter.attach_debugger();
+        remote.pause();
+        let (stood, result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_paused(remote);
+                let names = |remote| -> Vec<String> {
+                    (stack_trace(remote).into_iter())
+                        .map(|frame| frame.name)
+                        .collect()
+                };
+                // In the loop's condition, whose end leads back to the method.
+                let mut stood = vec![names(remote)];
+                for _ in 0..2 {
+                    step(remote, Command::StepInto);
+                    stood.push(names(remote));
+                }
+                continue_stopped(remote);
+                stood
+            },
+            || interpreter.send(&instance, Symbol::intern("run"), &[]),
+        );
+        assert_eq!(answered(&mut interpreter, result), 7);
+        let run = String::from("Evaluating>>run");
+        let in_block = vec![format!("[] in {run}"), run.clone()];
+        assert_eq!(stood, [in_block.clone(), vec![run], in_block]);
+    }
+
+    /// `NOTING`'s runs send `note` first of all, and loop, so that each gets a
+    /// copy.
+    const NOTING: &str = indoc! {"
+        class Noting = Object new () (
+          note = (
+            ^3
+          )
+          public run = (
+            | sum ::= 0. |
+            sum:: self note.
+            [sum < 7] whileTrue: [sum:: sum + 1].
+            ^sum
+          )
+          public runAgain = (
+            | sum ::= 0. |
+            sum:: self note.
+            [sum < 8] whileTrue: [sum:: sum + 1].
+            ^sum
+          )
+        ) : ()
+    "};
+
+    /// A run whose first activation has no metadata, whose copy inlined what it
+    /// sends, stops where it pushes that: for a pause asked before it, and for
+    /// the step the run before left.
+    // spec: vm.machine.switch-is-safepoint
+    #[test]
+    fn a_run_a_stop_waits_for_enters_no_copy_that_inlined_its_callee() {
+        for (compiles, optimizes) in [(false, false), (true, false), (true, true)] {
+            let (mut interpreter, class) = load(NOTING, Lowering::Optimized);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let mut image = without_source(&mut interpreter, &class, "Noting", &instance);
+            let instance = image.roots.remove(0);
+            let mut interpreter = image.interpreter;
+            interpreter.set_jit_enabled(compiles);
+            if compiles {
+                interpreter.set_stress(StressMode::CompileEarly, true);
+                interpreter.set_optimization_budget(if optimizes { 20 } else { i64::MAX });
+            }
+            let remote = interpreter.attach_debugger();
+            for _ in 0..200 {
+                assert_eq!(send_answered(&mut interpreter, &instance, "run"), 7);
+                assert_eq!(send_answered(&mut interpreter, &instance, "runAgain"), 8);
+            }
+            remote.pause();
+            let (stood, result, _) = debugged_by(
+                remote,
+                |remote| {
+                    let place = |remote| {
+                        let top = stack_trace(remote).remove(0);
+                        (top.name, top.program_counter)
+                    };
+                    expect_paused(remote);
+                    let mut stood = vec![place(remote)];
+                    step(remote, Command::StepOut);
+                    stood.push(place(remote));
+                    // Out of the run, and on into the next.
+                    step(remote, Command::StepOut);
+                    stood.push(place(remote));
+                    continue_stopped(remote);
+                    stood
+                },
+                || {
+                    let first = interpreter.send(&instance, Symbol::intern("run"), &[]);
+                    assert_eq!(answered(&mut interpreter, first), 7);
+                    interpreter.send(&instance, Symbol::intern("runAgain"), &[])
+                },
+            );
+            assert_eq!(answered(&mut interpreter, result), 8);
+            let note = (String::from("Noting>>note"), 0);
+            let run = (String::from("Noting>>run"), 3);
+            assert_eq!(stood, [note.clone(), run, note], "{compiles}, {optimizes}");
+        }
+    }
+
+    /// An `ensure:` whose own `value` errs, and a handler that is no block and
+    /// whose `cull:` pushes no frame.
+    const ERRING_ENSURE: &str = indoc! {"
+        class Erring = Object new (| noted ::= 0. |) (
+          class Answering = Object new (| public cull ::= nil. |) ()
+          note = (noted:: noted + 7)
+          public run = (
+            noted:: 0.
+            [[:each | each] ensure: [self note]] on: Error do: Answering new.
+            ^noted
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A step into from the frame of an `ensure:` an unwind arrives at stops
+        /// in the block the unwinder runs above it, which lies no deeper than
+        /// the frames that were there when the step began and were popped since.
+        fn a_step_into_an_ensure_an_unwind_arrives_at_stops_in_its_block(lowering) {
+            let (stood, answer) = stepped(
+                ERRING_ENSURE,
+                lowering,
+                "run",
+                |remote| {
+                    remote.send(Command::SetStepFilters {
+                        shipped: false,
+                        classes: Vec::new(),
+                    });
+                    set_exception_breakpoints(remote, true, true, false, Vec::new());
+                },
+                |remote| {
+                    expect_step_filters_set(remote);
+                    expect_exception_breakpoints_set(remote);
+                    match remote.next_event(EVENT_TIMEOUT) {
+                        Some(Event::Stopped {
+                            reason: StopReason::Exception { .. },
+                            ..
+                        }) => {}
+                        other => panic!("the exception's stop was expected, not {other:?}"),
+                    }
+                    let shown = first_shown(&stack_trace(remote));
+                    step(remote, Command::StepInto);
+                    let stood = stack_trace(remote).remove(0).name;
+                    continue_stopped(remote);
+                    (shown, stood)
+                },
+            );
+            assert_eq!(
+                stood,
+                (
+                    String::from("newspeak.core.Kernel/Closure>>ensure:"),
+                    String::from("[] in Erring>>run")
+                )
+            );
+            assert_eq!(answer, 7);
+        }
+    }
+
     #[test]
     /// The restart of a frame whose body has no metadata -- an image's
     /// without source -- stops at its start all the same, as a step into
@@ -17233,26 +20465,15 @@ mod restarting {
     fn a_restarted_body_without_metadata_stops_at_its_start() {
         let (mut interpreter, class) = load(STACKED, Lowering::Optimized);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-        let identity = ns_runtime::modules::ModuleIdentity::undeclared("test.ns", "Stacked");
-        let bytes = interpreter
-            .enter(|mutator| {
-                let class = mutator.fetch(&class).as_object().expect("the module class");
-                let modules = [ns_runtime::image::ModuleSource {
-                    class,
-                    identity: &identity,
-                    with_source: false,
-                }];
-                ns_runtime::image::snapshot(mutator, &modules, &[mutator.fetch(&instance)])
-            })
-            .unwrap_or_else(|error| panic!("{error}"));
-        let mut image = ns_runtime::image::load(&bytes).unwrap_or_else(|error| panic!("{error}"));
+        let mut image = without_source(&mut interpreter, &class, "Stacked", &instance);
         let instance = image.roots.remove(0);
-        let (top, _, _) = while_stopped_in(image.interpreter, &instance, PAUSE_DELAY, |remote| {
-            let frame = frame_named(&stack_trace(remote), "Stacked>>loop:with:");
-            going_on(remote, Command::RestartFrame { frame });
-            let top = stack_trace(remote).remove(0);
-            (top.name, top.program_counter, top.location)
-        });
+        let (top, _, _) =
+            while_stopped_in(image.interpreter, &instance, in_unplaced_loop, |remote| {
+                let frame = frame_named(&stack_trace(remote), "Stacked>>loop:with:");
+                going_on(remote, Command::RestartFrame { frame });
+                let top = stack_trace(remote).remove(0);
+                (top.name, top.program_counter, top.location)
+            });
         assert_eq!(top, (String::from("Stacked>>loop:with:"), 0, None));
     }
 
@@ -17948,6 +21169,327 @@ mod smart_stepping {
                 stood,
                 (String::from("Smart>>escaped"), String::from("^self pass: first"))
             );
+        }
+    }
+
+    /// `run` runs the statement `form` between `before` and `after`, which may
+    /// have it in a block of its own, and then `self yes`. `other` and `keen`
+    /// are no Booleans: an arm of theirs that writes a temporary has the block
+    /// it is in split, and `keen` runs its arm.
+    fn split(before: &str, form: &str, after: &str) -> &'static str {
+        let source = formatdoc! {"
+            class Splitting = Object new (
+              | other = Other new. keen = Keen new. |
+            ) (
+              class Other = Object new () (
+                public ifTrue: action = (
+                  ^0
+                )
+              )
+              class Keen = Object new () (
+                public ifTrue: action = (
+                  ^action value
+                )
+              )
+              yes = (
+                ^true
+              )
+              aimed: value = (
+                ^value
+              )
+              does: block = (
+                ^block value
+              )
+              public run = (
+                | seen ::= 0. |
+                {before}
+                {form}.
+                self yes.
+                {after}
+                ^seen
+              )
+            ) : ()
+        "};
+        Box::leak(source.into_boxed_str())
+    }
+
+    /// Opens a block that is split for `own` where a statement in it needs
+    /// that.
+    const OPENED: &str = "self yes ifTrue: [| own | own:: 1.";
+
+    ns_runtime::for_each_lowering! {
+        /// A statement with a split block in it, or in one, offers each of its
+        /// sends and blocks once, and a step into the chosen one stops in what
+        /// it pushes, whichever copy of the statement the frame goes on in and
+        /// though the arm of a receiver that is no Boolean runs as a closure. A
+        /// choice answered without a push stops at the next statement, never at
+        /// one inside its own in the other copy.
+        // spec: vm.compiler.inlined-temporaries-split
+        fn a_smart_step_reaches_its_target_in_every_copy_of_its_statement(lowering) {
+            let opened = (OPENED, "].");
+            let alone = ("", "");
+            let writes = "other ifTrue: [own:: 2]";
+            let second = format!("{OPENED} {writes}.");
+            let between = format!("{OPENED} [own > 1] whileFalse: [");
+            let shapes = [
+                // The frame leaves the statement's first copy on the way.
+                (
+                    opened,
+                    format!("seen:: 1 + (self yes ifTrue: [{writes}. self aimed: 3])"),
+                    vec!["yes", "other", "aimed:", "+"],
+                ),
+                // The send runs in a closure the second copy alone makes.
+                (
+                    opened,
+                    String::from(
+                        "seen:: 1 + (self yes ifTrue: [keen ifTrue: [self aimed: 3. own:: 2]. 4])",
+                    ),
+                    vec!["yes", "keen", "aimed:", "+"],
+                ),
+                (
+                    opened,
+                    format!("seen:: 1 + (self yes ifTrue: [{writes}. self does: [self aimed: 3]])"),
+                    vec!["yes", "other", "does:", "+", "[] in does:"],
+                ),
+                // The statement holds both copies of the block.
+                (
+                    alone,
+                    format!("seen:: 1 + ({OPENED} {writes}. self aimed: own])"),
+                    vec!["yes", "other", "aimed:", "+"],
+                ),
+                (
+                    alone,
+                    format!("seen:: 1 + ({OPENED} {writes}. self does: [self aimed: 3]])"),
+                    vec!["yes", "other", "does:", "+", "[] in does:"],
+                ),
+                // A loop in the split block, lowered once more for the turn the
+                // frame is in, within the statement and around it.
+                (
+                    alone,
+                    format!("{between} {writes}. self aimed: own. own:: 2]]"),
+                    vec!["yes", ">", "other", "aimed:"],
+                ),
+                // Loops within one another, one's condition needing the split.
+                (
+                    opened,
+                    format!(
+                        "[({writes}) = 0 and: [own > 5]] whileFalse: [[own > 3] whileFalse: [{writes}. own:: own + 1]. self aimed: own. own:: own + 3]"
+                    ),
+                    vec!["other", "=", ">", ">", "other", "+", "aimed:", "+"],
+                ),
+                (
+                    (between.as_str(), "own:: 2]]."),
+                    format!("seen:: 1 + (self yes ifTrue: [{writes}. self aimed: 3])"),
+                    vec!["yes", "other", "aimed:", "+"],
+                ),
+                // The frame stands in the second copy already.
+                (
+                    (second.as_str(), "]."),
+                    String::from("seen:: 1 + (self aimed: own)"),
+                    vec!["aimed:", "+"],
+                ),
+                // The send runs in a closure a fallback closure makes.
+                (
+                    opened,
+                    String::from(
+                        "seen:: 1 + (self yes ifTrue: [keen ifTrue: [keen ifTrue: [self aimed: 3. own:: 2]. 4]. 5])",
+                    ),
+                    vec!["yes", "keen", "keen", "aimed:", "+"],
+                ),
+                // No block is split: the arm alone is lowered twice.
+                (
+                    alone,
+                    String::from("seen:: 1 + (self yes ifTrue: [keen ifTrue: [self aimed: 3]. 4])"),
+                    vec!["yes", "keen", "aimed:", "+"],
+                ),
+            ];
+            for ((before, after), form, labels) in shapes {
+                let source = split(before, &form, after);
+                let offset = line_start(source, &form);
+                for (chosen, label) in labels.iter().enumerate() {
+                    let ((listed, statement), _) = stepped(
+                        source,
+                        lowering,
+                        "run",
+                        |remote| set_breakpoints(remote, "Splitting", vec![offset]),
+                        move |remote| {
+                            expect_first_stop(remote, "Splitting");
+                            set_breakpoints(remote, "Splitting", Vec::new());
+                            expect_breakpoints(remote, "Splitting");
+                            let listed = targets(remote);
+                            let target = listed[chosen].id;
+                            step(remote, Command::StepIntoTarget { target });
+                            let (_, statement) = standing(remote, source);
+                            continue_stopped(remote);
+                            let labels: Vec<String> =
+                                listed.into_iter().map(|target| target.label).collect();
+                            (labels, statement)
+                        },
+                    );
+                    assert_eq!(listed, labels, "{form}");
+                    let reached = match *label {
+                        "yes" => "^true",
+                        "aimed:" => "^value",
+                        "does:" => "^block value",
+                        "[] in does:" => "self aimed: 3",
+                        _ => "self yes",
+                    };
+                    assert_eq!(statement, reached, "{label} of {form}");
+                }
+            }
+        }
+    }
+
+    /// A cascade and an interpolated string in a statement the frame leaves
+    /// the first copy of, each with two sends of one selector.
+    const ALIKE: &str = indoc! {"
+        NewspeakNext
+        class Alike extends Object new {
+          | other = Other new. first = First new. second = Second new. |
+        } {
+          class Other extends Object new {} {
+            public method ifTrue: action {
+              return 0
+            }
+            public method aimed: value {
+              return value
+            }
+          }
+          class First extends Object new {} {
+            public method asString {
+              return 'first'
+            }
+          }
+          class Second extends Object new {} {
+            public method asString {
+              return 'second'
+            }
+          }
+          method yes {
+            return true
+          }
+          public method run {
+            | seen ::= 0. |
+            self yes ifTrue: {
+              | own ::= 1. |
+              seen:: self yes ifTrue: {other ifTrue: {own:: 2}. other aimed: 3; aimed: 4}.
+              self yes.
+              seen:: self yes ifTrue: {other ifTrue: {own:: 2}. \"\\(first) and \\(second)\"}.
+              self yes.
+            }.
+            return 7
+          }
+        } : {}
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// Two sends of one selector in a cascade, and in an interpolated
+        /// string, are two targets, and a step into each stops in what that one
+        /// pushes, in the second copy of a split block too.
+        // spec: vm.compiler.inlined-temporaries-split
+        // spec: semantics.interpolation
+        fn a_smart_step_tells_sends_of_one_selector_apart_in_a_split_block(lowering) {
+            let opening = "seen:: self yes ifTrue: {other ifTrue: {own:: 2}.";
+            // Each target with where the step into it stops: in the body it
+            // pushes, for a cascade's message with its argument, or, answered
+            // without a push, at the statement's next.
+            let passed = "self yes";
+            let cascade = [
+                ("yes", "return true"),
+                ("other", passed),
+                ("other", passed),
+                ("aimed:", "3"),
+                ("aimed:", "4"),
+            ];
+            let interpolated = [
+                ("yes", "return true"),
+                ("other", passed),
+                ("first", passed),
+                ("asString", "return 'first'"),
+                (",", passed),
+                (",", passed),
+                ("second", passed),
+                ("asString", "return 'second'"),
+                (",", passed),
+            ];
+            let statements = [
+                (" other aimed", cascade.as_slice()),
+                (" \"", interpolated.as_slice()),
+            ];
+            for (rest, expected) in statements {
+                let offset = line_start(ALIKE, &format!("{opening}{rest}"));
+                for (chosen, (label, reached)) in expected.iter().enumerate() {
+                    let ((listed, stood), _) = stepped(
+                        ALIKE,
+                        lowering,
+                        "run",
+                        |remote| set_breakpoints(remote, "Alike", vec![offset]),
+                        move |remote| {
+                            expect_first_stop(remote, "Alike");
+                            set_breakpoints(remote, "Alike", Vec::new());
+                            expect_breakpoints(remote, "Alike");
+                            let listed = targets(remote);
+                            let target = listed[chosen].id;
+                            step(remote, Command::StepIntoTarget { target });
+                            let (name, statement) = standing(remote, ALIKE);
+                            let stood = if name.ends_with(">>aimed:") {
+                                top_variable(remote, "value")
+                            } else {
+                                statement
+                            };
+                            continue_stopped(remote);
+                            let labels: Vec<String> =
+                                listed.into_iter().map(|target| target.label).collect();
+                            (labels, stood)
+                        },
+                    );
+                    let labels: Vec<&str> = expected.iter().map(|(label, _)| *label).collect();
+                    assert_eq!(listed, labels, "{opening}{rest}");
+                    assert_eq!(stood, *reached, "{label}, target {chosen} of {opening}{rest}");
+                }
+            }
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A run to a cursor in a split block stops in the copy the frame has
+        /// gone on in, and the frame restarted there starts over at its first
+        /// statement and comes to the cursor again.
+        // spec: vm.compiler.inlined-temporaries-split
+        fn a_cursor_and_a_restart_in_a_split_block_s_second_copy_are_reached(lowering) {
+            let form = "other ifTrue: [own:: 2]";
+            let source = split(OPENED, form, "].");
+            let first = line_start(source, form);
+            let cursor = line_start(source, "self yes.");
+            let (stops, _) = stepped(
+                source,
+                lowering,
+                "run",
+                |remote| set_breakpoints(remote, "Splitting", vec![first]),
+                move |remote| {
+                    expect_first_stop(remote, "Splitting");
+                    set_breakpoints(remote, "Splitting", Vec::new());
+                    expect_breakpoints(remote, "Splitting");
+                    let mut stops = Vec::new();
+                    for restarts in [true, false] {
+                        let module = module_named("Splitting");
+                        step(remote, Command::RunToPosition { module, offset: cursor });
+                        stops.push(standing(remote, source).1);
+                        if restarts {
+                            step(remote, Command::RestartFrame { frame: 0 });
+                            stops.push(standing(remote, source).1);
+                        }
+                    }
+                    continue_stopped(remote);
+                    stops
+                },
+            );
+            // The reference lowering runs the block in a frame of its own.
+            let restarted = match lowering {
+                Lowering::Optimized => "seen ::= 0.",
+                Lowering::Reference => "own:: 1",
+            };
+            assert_eq!(stops, ["self yes", restarted, "self yes"]);
         }
     }
 
@@ -19211,7 +22753,7 @@ mod memory_view {
         referrers
             .iter()
             .map(|referrer| match referrer {
-                Referrer::Stack { frame, name } => format!("frame {frame} {name}"),
+                Referrer::Stack { frame, name, .. } => format!("frame {frame} {name}"),
                 Referrer::Object(variable) => {
                     format!("{} {}", variable.name, shown(variable).class_name)
                 }
@@ -19277,11 +22819,12 @@ mod memory_view {
         /// An object held by a slot of each of two holders and read by a
         /// block has, first, the variables of the running frames that
         /// hold it, innermost first, then the holders, and, under the
-        /// lowering that copies it into the block, the closure; the frame
-        /// object the block captured is `run`'s variables, not an object.
+        /// lowering that copies it into the block, the closure, in the space's
+        /// order, which a move, a scavenge or a collection may change; the
+        /// frame object the block captured is `run`'s variables, not an object.
         /// The answer pages over the whole list.
         fn the_referrers_of_an_object_are_found(lowering) {
-            let (found, paged, holder, closures) = looking(lowering, |remote| {
+            let (found, paged, mut holders, closures) = looking(lowering, |remote| {
                 let item = item(remote);
                 let answer = referrers(remote, item.id, 0, 100);
                 let found = summary(&answer);
@@ -19291,21 +22834,36 @@ mod memory_view {
                     .map(|object| object.withheld)
                     .collect();
                 let paged = summary(&referrers(remote, item.id, 1, 2));
-                let holders = instances(remote, memory_class(&["Holder"]), 0, 10);
-                let holder = summary(&referrers(remote, shown(&holders[0]).id, 0, 100));
-                (found, paged, holder, closures)
+                let holders: Vec<Vec<String>> =
+                    instances(remote, memory_class(&["Holder"]), 0, 10)
+                        .iter()
+                        .map(|holder| summary(&referrers(remote, shown(holder).id, 0, 100)))
+                        .collect();
+                (found, paged, holders, closures)
             });
-            let mut expected = vec!["frame 0 anItem", "frame 1 item", "#3 Holder", "#4 Holder"];
+            let mut expected = vec!["Holder", "Holder"];
             if lowering == Lowering::Optimized {
-                expected.push("#5 Closure");
+                expected.insert(0, "Closure");
                 // A program's closure, which the program holds.
                 assert_eq!(closures, [false]);
             } else {
                 assert!(closures.is_empty());
             }
-            assert_eq!(found, expected);
-            assert_eq!(paged, ["frame 1 item", "#3 Holder"]);
-            assert_eq!(holder, ["frame 1 left"]);
+            assert_eq!(found[..2], ["frame 0 anItem", "frame 1 item"]);
+            let mut classes: Vec<&str> = found[2..]
+                .iter()
+                .zip(3..)
+                .map(|(object, place)| {
+                    object
+                        .strip_prefix(&format!("#{place} "))
+                        .unwrap_or_else(|| panic!("{object} is not in its place"))
+                })
+                .collect();
+            classes.sort_unstable();
+            assert_eq!(classes, expected);
+            assert_eq!(paged, found[1..3]);
+            holders.sort_unstable();
+            assert_eq!(holders, [["frame 1 left"], ["frame 1 right"]]);
         }
     }
 
@@ -19326,13 +22884,13 @@ mod memory_view {
     }
 
     ns_runtime::for_each_lowering! {
-        /// A frame the suspend stress mode suspended into its frame object
-        /// is a frame of the stack all the same: what it holds is answered
-        /// as its variable, never as the frame object.
+        /// A frame the stress mode `SUSPEND_FRAMES` suspended into its frame
+        /// object is a frame of the stack all the same: what it holds is
+        /// answered as its variable, never as the frame object.
         #[cfg(debug_assertions)]
         fn a_suspended_frame_refers_from_the_stack(lowering) {
             let mut interpreted = interpreted(MEMORY, lowering);
-            interpreted.0.set_stress_suspend(true);
+            interpreted.0.set_stress(StressMode::SuspendFrames, true);
             let (kept, receiver) = looking_in(interpreted, |remote| {
                 let run = variables(remote, Command::Variables { frame: 1 });
                 let kept = summary(&referrers(remote, value_of(&run, "kept").id, 0, 100));
@@ -19809,8 +23367,8 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.raw-area
     fn a_float64_below_a_stop_reads_as_its_value(lowering) {
         let (mut interpreter, class) = load(FLOATING, lowering);
-        interpreter.set_jit_stress(true);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let remote = interpreter.attach_debugger();
         set_breakpoints(&remote, "Floating", vec![line_start(FLOATING, "answer:: answer + 0]")]);
@@ -19846,4 +23404,1677 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// What a stop costs while compiled frames stand below it, and that it shows
+/// and goes on as the interpreter would.
+mod standing_frames {
+    use super::evaluation::value_label;
+    use super::*;
+    use ns_runtime::debugger::Evaluation;
+
+    /// `down:` recurses as deep as it is told, in machine code, and at its foot
+    /// sends `middle`, which sends `work`, whose statements are stepped
+    /// through: one that calls, one that signals a hundred times to a handler
+    /// next to it, one that makes a block, one whose block returns from a
+    /// method by a non-local return, one that unwinds past an `ensure:`.
+    const DEEP: &str = indoc! {"
+        class Deep = Object new (
+          | public ensured ::= 0. |
+        ) (
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+          signalling = (
+            | sum ::= 0. |
+            100 timesRepeat: [
+              sum:: sum + ([Exception new signal] on: Exception do: [:each | each resume: 1])
+            ].
+            ^sum
+          )
+          each: action = (
+            action value: 1.
+            ^0
+          )
+          leaving = (
+            self each: [:value | ^value].
+            ^9
+          )
+          unwinding = (
+            ^[[Error new signal. 1] ensure: [ensured:: ensured + 1]]
+              on: Error do: [:error | error return: 1]
+          )
+          work = (
+            | made total |
+            total:: self weigh: 1.
+            total:: total + self signalling.
+            made:: [:value | value + total].
+            total:: made value: 1.
+            total:: total + self leaving.
+            total:: total + self unwinding.
+            ^total
+          )
+          middle = (
+            | answer |
+            answer:: self work.
+            answer:: answer + 1.
+            ^answer
+          )
+          down: depth = (
+            | own = depth. |
+            self weigh: own.
+            depth = 0 ifTrue: [^self middle].
+            ^(self down: depth - 1) + own - depth + 1
+          )
+          public run = (
+            30 timesRepeat: [self down: 5].
+            ^self down: 20
+          )
+          public far = (
+            30 timesRepeat: [self down: 5].
+            ^self down: 9000
+          )
+          public once = (
+            ^self down: 20
+          )
+        ) : ()
+    "};
+
+    /// What `DEEP`'s `middle` answers: 4 of `weigh:`, 100 of the signals and a
+    /// 1 each of the block, `leaving`, `unwinding` and its own.
+    const FOOT: i64 = 108;
+
+    /// How often `run` and `far` each enter `work`, the last time at the foot of
+    /// the deepest recursion.
+    const HITS: u32 = 31;
+
+    /// How many frames a run `depth` deep has in `work`: that and `middle`, the
+    /// recursion's, the run's own and, where no conditional is inlined, the
+    /// block that sends `middle`.
+    fn frames_at(lowering: Lowering, depth: usize) -> usize {
+        depth + 4 + usize::from(lowering == Lowering::Reference)
+    }
+
+    /// How long the way to a run's first stop may take where the program
+    /// warms up or recurses nine thousand deep before it, under the debugger:
+    /// under the stress modes it took some six seconds of a machine that did
+    /// nothing else, and twenty of two processors that ran eight tests.
+    const FIRST_STOP_TIMEOUT: Duration = Duration::from_secs(120);
+
+    /// `expect_first_stop` where the way there may take `FIRST_STOP_TIMEOUT`.
+    fn expect_late_first_stop(remote: &DebugRemote, module: &str) {
+        let (id, _) = resolved(&expect_breakpoints(remote, module));
+        assert_eq!(
+            expect_breakpoint_stop_within(remote, FIRST_STOP_TIMEOUT),
+            [id]
+        );
+    }
+
+    /// The page of the frame list from `start` on, of `count` frames, and how
+    /// many there are.
+    fn page(remote: &DebugRemote, start: usize, count: usize) -> (Vec<FrameDescription>, usize) {
+        match request(remote, Command::StackTrace { start, count }) {
+            Event::StackTrace { frames, total, .. } => (frames, total),
+            other => panic!("a stack trace was expected, not {other:?}"),
+        }
+    }
+
+    /// The machine code's counters around one run of `selector` in `DEEP`,
+    /// stopped by `agent` from the breakpoint at `work`'s first statement on
+    /// once the recursion is as deep as the run goes, its frames standing in
+    /// optimized code, or in baseline code where it does not `optimize`.
+    fn at_the_foot(
+        (lowering, optimizes): (Lowering, bool),
+        selector: &'static str,
+        depth: i64,
+        agent: impl FnOnce(&DebugRemote) + Send + 'static,
+    ) -> (JitStatistics, JitStatistics) {
+        let (mut interpreter, instance, _) = compiled(DEEP, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("run"), &[]),
+            "warm",
+        );
+        let offset = line_start(DEEP, "total:: self weigh: 1.");
+        let remote = interpreter.attach_debugger();
+        set_line_breakpoints(
+            &remote,
+            "Deep",
+            vec![LineBreakpoint {
+                hit_condition: Some(HitCondition::GreaterOrEqual(HITS)),
+                ..LineBreakpoint::at_offset(offset)
+            }],
+        );
+        let before = interpreter.jit_statistics();
+        let ((), result, _) = debugged_by(
+            remote,
+            move |remote| {
+                expect_late_first_stop(remote, "Deep");
+                agent(remote);
+                set_breakpoints(remote, "Deep", Vec::new());
+                expect_breakpoints(remote, "Deep");
+                continue_stopped(remote);
+            },
+            || interpreter.send(&instance, Symbol::intern(selector), &[]),
+        );
+        let after = interpreter.jit_statistics();
+        assert_eq!(answered(&mut interpreter, result), depth + FOOT);
+        (before, after)
+    }
+
+    /// How many frames were read, and made the interpreter's, between two
+    /// counts.
+    fn read_and_rebuilt((before, after): (JitStatistics, JitStatistics)) -> (u64, u64) {
+        (
+            after.frames_read - before.frames_read,
+            after.frames_peeled - before.frames_peeled,
+        )
+    }
+
+    /// How many pushes of machine code were refused in a run of `DEEP`'s
+    /// `once`, which enters `work` a single time, whose breakpoint there stops
+    /// from its `hit`th hit on, the program continued once the stop served a
+    /// few commands.
+    fn refused_pushes(lowering: Lowering, hit: u32) -> u64 {
+        let (mut interpreter, instance, _) = compiled(DEEP, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        let warm = interpreter.send(&instance, Symbol::intern("once"), &[]);
+        expect_ok(warm, "warm");
+        let offset = line_start(DEEP, "total:: self weigh: 1.");
+        let remote = interpreter.attach_debugger();
+        let breakpoint = LineBreakpoint {
+            hit_condition: Some(HitCondition::GreaterOrEqual(hit)),
+            ..LineBreakpoint::at_offset(offset)
+        };
+        set_line_breakpoints(&remote, "Deep", vec![breakpoint]);
+        let before = interpreter.jit_statistics().pushes_refused;
+        let (_, result, _) = debugged_by(
+            remote,
+            move |remote| {
+                if hit > 1 {
+                    return;
+                }
+                expect_first_stop(remote, "Deep");
+                for _ in 0..5 {
+                    page(remote, 0, 3);
+                    variables(remote, Command::Variables { frame: 0 });
+                }
+                continue_stopped(remote);
+            },
+            || interpreter.send(&instance, Symbol::intern("once"), &[]),
+        );
+        let refused = interpreter.jit_statistics().pushes_refused - before;
+        assert_eq!(answered(&mut interpreter, result), 20 + FOOT);
+        refused
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// The commands a stop served leave no request in the program that goes
+        /// on, which would refuse it its next push: as many are refused as where
+        /// the same breakpoint stops nowhere.
+        // spec: vm.machine.safepoint-request-bits
+        fn a_stop_leaves_no_request_behind(lowering) {
+            let (stopped, passed) = (refused_pushes(lowering, 1), refused_pushes(lowering, 2));
+            // A stress mode's own requests refuse pushes too, others once a
+            // stop has moved its schedule.
+            if counters_are_exact() {
+                assert_eq!(stopped, passed);
+            }
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A stop, the first page of its frames, their number, ten steps, one of
+        /// them past a hundred signals and one past an unwind, and evaluations
+        /// that answer, that handle an error of their own and that end with one,
+        /// read and rebuild as many frames nine thousand deep as twenty deep, in
+        /// optimized code and in baseline code; and the number of frames is
+        /// right.
+        // spec: vm.machine.standing-frames
+        // spec: vm.machine.exit-writes-every-scope
+        fn a_stop_and_its_steps_read_no_more_frames_on_a_deep_stack(lowering) {
+            for optimizes in [true, false] {
+                let cost = |selector, depth: i64| {
+                    read_and_rebuilt(at_the_foot((lowering, optimizes), selector, depth, move |remote| {
+                        let (frames, total) = page(remote, 0, 10);
+                        assert_eq!(frames.len(), 10);
+                        assert_eq!(frames[0].name, "Deep>>work");
+                        assert_eq!(frames[4].name, "Deep>>down:");
+                        let depth = usize::try_from(depth).expect("it is small");
+                        assert_eq!(total, frames_at(lowering, depth));
+                        for number in 0..10 {
+                            let command = if number % 2 == 0 { Command::StepOver } else { Command::StepInto };
+                            step(remote, command);
+                            page(remote, 0, 3);
+                            variables(remote, Command::Variables { frame: 0 });
+                        }
+                        assert_eq!(value_label(remote, 0, "1 + 2"), "3");
+                        let handled = "[Error new signal. 0] on: Error do: [:error | error return: 7]";
+                        assert_eq!(value_label(remote, 0, handled), "7");
+                        for expression in ["Error new signal", "1 unheardOf"] {
+                            match evaluation::evaluate(remote, 0, expression) {
+                                Evaluation::Error { .. } => {}
+                                other => panic!("{expression} was expected to fail, not {other:?}"),
+                            }
+                        }
+                    }))
+                };
+                let (near, far) = (cost("run", 20), cost("far", 9_000));
+                if runs_in_machine_code(lowering) {
+                    assert_eq!(near, far);
+                }
+            }
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// The last frames of nine thousand are walked to once a stop, however
+        /// often they are listed, read and evaluated in, and no one but the
+        /// frame an evaluation runs in is set apart.
+        // spec: vm.machine.standing-frames
+        // spec: vm.activation.registers-apart
+        fn frames_far_below_are_walked_to_once_a_stop(lowering) {
+            let cost = |turns: usize| {
+                at_the_foot((lowering, true), "far", 9_000, move |remote| {
+                    let all = frames_at(lowering, 9_000);
+                    for _ in 0..turns {
+                        let (frames, total) = page(remote, all - 14, 20);
+                        assert_eq!((frames.len(), total), (14, all));
+                        // `down: 9000` lies above `far` alone.
+                        let shown = variables(remote, Command::Variables { frame: all - 2 });
+                        assert_eq!(value_of(&shown, "depth").label, "9000");
+                        assert_eq!(value_label(remote, all - 4, "depth + own"), "17996");
+                    }
+                })
+            };
+            let (once, often) = (cost(1), cost(20));
+            if runs_in_machine_code(lowering) {
+                assert_eq!(often.1.frames_set_apart - often.0.frames_set_apart, 1);
+                let ((read_once, rebuilt_once), (read_often, rebuilt_often)) =
+                    (read_and_rebuilt(once), read_and_rebuilt(often));
+                assert!(read_once >= 9_000 / 11, "{read_once}");
+                assert!(read_often <= read_once + 19 * 4, "{read_once} and {read_often}");
+                assert_eq!(rebuilt_once, rebuilt_often);
+            }
+        }
+    }
+
+    /// Where a program stood at each stop: its topmost frames' names and
+    /// statements, how many frames there were and the variables of the topmost.
+    type Stops = Vec<(Vec<(String, Option<String>)>, usize, Vec<String>)>;
+
+    /// The stops of `run` in `source`, a module `Ways`, from the breakpoint in `pause` on, the steps
+    /// of `plan` taken in turn until the program ended or stopped a hundred
+    /// times, none in a frame of the classes `filtered`, and its answer.
+    fn stops_of(
+        program: (&'static str, &[&str]),
+        (lowering, compiles): (Lowering, bool),
+        plan: Vec<Command>,
+    ) -> (Stops, i64) {
+        let early = [StressMode::CompileEarly, StressMode::OptimizeEarly];
+        let modes: &[StressMode] = if compiles { &early } else { &[] };
+        stops_under(program, (lowering, modes), plan).0
+    }
+
+    /// `stops_of` under `modes`, without machine code where there are none, and
+    /// how often a loop's head took several frames into a copy.
+    fn stops_under(
+        (source, filtered): (&'static str, &[&str]),
+        (lowering, modes): (Lowering, &[StressMode]),
+        plan: Vec<Command>,
+    ) -> ((Stops, i64), u64) {
+        const MODULE: &str = "Ways";
+        let (mut interpreter, instance, _) = compiled(source, lowering);
+        interpreter.set_jit_enabled(!modes.is_empty());
+        for mode in modes {
+            interpreter.set_stress(*mode, true);
+        }
+        let offset = line_start(source, "ensured:: ensured + 1.\n    ^self");
+        let (stops, result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| {
+                remote.send(Command::SetStepFilters {
+                    shipped: true,
+                    classes: filtered
+                        .iter()
+                        .map(|&class| ClassName {
+                            module: module_named("Ways"),
+                            path: vec![class.to_owned()],
+                        })
+                        .collect(),
+                });
+                set_breakpoints(remote, MODULE, vec![offset]);
+            },
+            move |remote| {
+                expect_step_filters_set(remote);
+                expect_late_first_stop(remote, MODULE);
+                set_breakpoints(remote, MODULE, Vec::new());
+                expect_breakpoints(remote, MODULE);
+                let mut stops = Stops::new();
+                for command in plan.into_iter().cycle().take(100) {
+                    let (frames, total) = page(remote, 0, 6);
+                    let names = frames
+                        .into_iter()
+                        .map(|frame| {
+                            let statement = frame.location.filter(|_| !frame.shipped);
+                            (
+                                frame.name,
+                                statement.map(|place| place.statement.text(source).to_owned()),
+                            )
+                        })
+                        .collect();
+                    let shown = variables(remote, Command::Variables { frame: 0 })
+                        .iter()
+                        .map(|variable| {
+                            let value = variable.value.shown();
+                            let label = value.map_or("not available", |value| &value.label);
+                            format!("{} = {label}", variable.name)
+                        })
+                        .collect();
+                    stops.push((names, total, shown));
+                    remote.send(command);
+                    assert!(matches!(
+                        remote.next_event(EVENT_TIMEOUT),
+                        Some(Event::Continued)
+                    ));
+                    loop {
+                        match remote.next_event(Duration::from_millis(10)) {
+                            Some(Event::Stopped { .. }) => break,
+                            None if run_finished() => return stops,
+                            None => {}
+                            other => panic!("a stop was expected, not {other:?}"),
+                        }
+                    }
+                }
+                continue_stopped(remote);
+                stops
+            },
+        );
+        let answer = answered(&mut interpreter, result);
+        let folding = interpreter.jit_statistics().optimized_switches_folding;
+        ((stops, answer), folding)
+    }
+
+    /// `outer:` inlines `inner:`, which inlines `innermost:`, whose call stops;
+    /// `turning:` steps in a loop whose head takes it into a copy;
+    /// `add:` meets a value not computed yet, whose computation stops, and
+    /// `past:` is left by an error and by a non-local return from above it.
+    /// `run` warms them with the breakpoint set, whose statement it runs only
+    /// afterwards, so that the copies which call its method stand at the stop.
+    const WAYS: &str = indoc! {"
+        class Ways = Object new (
+          | stopping ::= false. ensured ::= 0. |
+        ) (
+          class Probe of: ways = Object new (
+            ||
+              public first = self add: second.
+              public second = ways pause.
+            ||
+          ) (
+            add: value = (
+              | sum |
+              sum:: 1 + value.
+              sum:: sum + (value + 1).
+              ^sum
+            )
+          )
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+          public pause = (
+            stopping ifFalse: [^self weigh: 1].
+            ensured:: ensured + 1.
+            ^self weigh: 1
+          )
+          innermost: value = (
+            | mine = value. |
+            self pause.
+            ^mine + 1
+          )
+          inner: value = (
+            | mine = value. answer |
+            answer:: self innermost: mine.
+            answer:: answer + mine.
+            ^answer
+          )
+          outer: value = (
+            | mine = value. answer block = [:added | mine + added]. |
+            answer:: self inner: mine.
+            answer:: answer + (block value: 1).
+            ^answer
+          )
+          turning: turns = (
+            | index ::= 0. sum ::= 0. |
+            [index < turns] whileTrue: [
+              sum:: sum + (self outer: index).
+              index:: index + 1
+            ].
+            ^sum
+          )
+          each: action = (
+            self pause.
+            action value: 5.
+            ^0
+          )
+          past: how = (
+            | mine = how. |
+            [
+              how = 0 ifTrue: [self each: [:value | ^value + mine]].
+              self each: [:value | Error new signal].
+            ] ensure: [ensured:: ensured + 1].
+            ^mine
+          )
+          ways: turns = (
+            | sum |
+            sum:: self turning: turns.
+            sum:: sum + (Probe of: self) first.
+            sum:: sum + (self past: 0).
+            sum:: sum + ([self past: 1] on: Error do: [:error | error return: 7]).
+            ^sum
+          )
+          public run = (
+            | answer |
+            60 timesRepeat: [self ways: 5].
+            stopping:: true.
+            answer:: self ways: 4.
+            ^answer
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// Steps out of, over and into frames that optimized code had inlined,
+        /// that a loop's head takes into a copy again and that an error or a
+        /// non-local return ends stop where the interpreter alone stops, with
+        /// the same frames, the same number of them and the same variables.
+        // spec: vm.machine.optimized-frame-is-interpreters
+        // spec: vm.machine.standing-frames
+        fn steps_stop_where_the_interpreter_stops(lowering) {
+            let (into, over, out) = (Command::StepInto, Command::StepOver, Command::StepOut);
+            let plans = [
+                vec![over.clone()],
+                vec![into.clone()],
+                vec![out.clone()],
+                vec![out.clone(), over.clone()],
+                vec![over.clone(), over.clone(), out.clone()],
+                vec![into.clone(), over.clone(), out.clone()],
+                vec![into.clone(), into, out, over],
+            ];
+            for plan in plans {
+                let interpreted = stops_of((WAYS, &[]), (lowering, false), plan.clone());
+                let standing = stops_of((WAYS, &[]), (lowering, true), plan.clone());
+                assert_eq!(standing, interpreted, "by {plan:?}");
+            }
+        }
+    }
+
+    /// `choose` hands its block to `ifTrue:` of a `Chooser`, whose `again:` runs
+    /// it in a loop and notes each turn: the block is the conditional's
+    /// fallback, and a step taken in it steps in `choose`.
+    const CHOOSING: &str = indoc! {"
+        class Ways = Object new (
+          | stopping ::= false. ensured ::= 0. chooser = Chooser new. |
+        ) (
+          class Chooser = Object new () (
+            public ifTrue: action = (
+              ^self again: action
+            )
+            again: action = (
+              | index ::= 0. |
+              [index < 6] whileTrue: [
+                action value.
+                note.
+                index:: index + 1
+              ].
+              ^index
+            )
+          )
+          weigh: value = (
+            | last |
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            last:: ((value max: 1) max: (value max: 2)) max: ((value max: 3) max: (value max: 4)).
+            ^last
+          )
+          note = (
+            ensured:: ensured + 1.
+            ^self weigh: 1
+          )
+          pause = (
+            stopping ifFalse: [^self weigh: 1].
+            ensured:: ensured + 1.
+            ^self weigh: 1
+          )
+          choose = (
+            | seen ::= 0. |
+            chooser ifTrue: [
+              self pause.
+              seen:: seen + 1
+            ].
+            ^seen
+          )
+          public run = (
+            60 timesRepeat: [self choose].
+            stopping:: true.
+            ^self choose
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// The frames between a fallback block and the method it steps in were
+        /// there before the step, and what they send is not the step's, whether
+        /// they run interpreted or a loop's head took them into a copy.
+        // spec: vm.machine.standing-frames
+        // spec: vm.machine.switch-into-optimized-code
+        fn a_step_into_passes_what_a_copy_sends_between_its_block_and_its_method(lowering) {
+            for plan in [
+                vec![Command::StepOut, Command::StepInto],
+                vec![Command::StepOut, Command::StepInto, Command::StepInto],
+            ] {
+                let program = (CHOOSING, ["Chooser"].as_slice());
+                let interpreted = stops_of(program, (lowering, false), plan.clone());
+                let standing = stops_of(program, (lowering, true), plan.clone());
+                assert_eq!(standing, interpreted, "by {plan:?}");
+            }
+        }
+    }
+
+    /// `choose` keeps the block of a conditional that is none of Boolean's,
+    /// whose last statement is `last`. Then it sends `runs`, by which a method
+    /// that returns to it runs the block, and `turns`, whose loop runs where
+    /// that method ran. `handles` runs the block in the kernel's `on:do:`,
+    /// `above` words of the stack further up. `run` warms it and then does
+    /// `ends`.
+    fn keeping((runs, last, turns): (&str, &str, &str), above: usize, ends: &str) -> &'static str {
+        let handled = (0..above).fold(
+            String::from("(held on: Error do: [:error | error return: 7])"),
+            |inner, _| format!("(1 + {inner})"),
+        );
+        let source = formatdoc! {"
+            class Ways = Object new (
+              | stopping ::= false. ensured ::= 0. keeper = Keeper new. |
+            ) (
+              class Keeper = Object new (
+                | held ::= nil. own = self. |
+              ) (
+                public ifTrue: action = (
+                  held:: action.
+                  ^0
+                )
+                public runs: isMeant = (
+                  isMeant ifTrue: [^held value].
+                  ^1
+                )
+                public handles = (
+                  ^{handled}
+                )
+                public turning: turns = (
+                  | index ::= 0. sum ::= 0. |
+                  [index < turns] whileTrue: [
+                    sum:: sum + (self runs: false) + self guarded.
+                    index:: index + 1
+                  ].
+                  ^sum
+                )
+                public deeper = (
+                  ^own turning: 400
+                )
+                guarded = (
+                  ^[1] on: Error do: [:error | error return: 7]
+                )
+              )
+              pause = (
+                stopping ifFalse: [^0].
+                ensured:: ensured + 1.
+                ^self
+              )
+              choose = (
+                | seen ::= 0. |
+                keeper ifTrue: [
+                  self pause.
+                  seen:: seen + 1.
+                  {last}
+                ].
+                {runs}.
+                {turns}.
+                ^seen
+              )
+              public run = (
+                60 timesRepeat: [self choose].
+                stopping:: true.
+                {ends}
+              )
+            ) : ()
+        "};
+        Box::leak(source.into_boxed_str())
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step out of a block waits for the block's caller only until the
+        /// block returned to it or an error ended it: the caller returns then
+        /// with no stop, and the loop of a method that runs where it ran is
+        /// taken into a copy while the step goes on to where it stops. The
+        /// kernel's `on:do:` lies at several places, one of them the loop's.
+        // spec: vm.machine.standing-frames
+        // spec: vm.machine.switch-into-optimized-code
+        fn a_step_out_of_a_kept_block_waits_for_its_caller_until_the_block_left(lowering) {
+            const MODES: &[StressMode] = &[
+                StressMode::CompileEarly,
+                StressMode::OptimizeEarly,
+                StressMode::ReenterLoops,
+                StressMode::DiscardOptimized,
+            ];
+            let returned = ("keeper runs: true", "seen", "keeper turning: 400");
+            let left = ("keeper handles", "Error new signal", "keeper deeper");
+            let programs = std::iter::once((returned, 0)).chain((0..10).map(|above| (left, above)));
+            for (shape, above) in programs {
+                let source = keeping(shape, above, "^self choose");
+                let plan = || vec![Command::StepOut];
+                let ((stops, answer), _) = stops_under((source, &[]), (lowering, &[]), plan());
+                let tops: Vec<_> = stops.iter().map(|(names, ..)| names[0].clone()).collect();
+                let place = |name: &str, statement: &str| {
+                    (name.to_owned(), Some(statement.to_owned()))
+                };
+                assert_eq!(
+                    tops,
+                    [
+                        place("Ways>>pause", "ensured:: ensured + 1"),
+                        place("[] in Ways>>choose", "seen:: seen + 1"),
+                        place("Ways>>run", "^self choose"),
+                    ]
+                );
+                let (compiled, folding) = stops_under((source, &[]), (lowering, MODES), plan());
+                assert_eq!(compiled, (stops, answer), "{source}");
+                if runs_in_machine_code(lowering) {
+                    let warmed = keeping(shape, above, "self pause. ^0");
+                    let (_, before) = stops_under((warmed, &[]), (lowering, MODES), plan());
+                    assert!(
+                        folding > before,
+                        "no loop's head took several frames into a copy while the step went on"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `choose` runs `form` in a block that is split for `own`: `other` and
+    /// `keen` are no Booleans, so that a frame which meets one of them as the
+    /// receiver of an arm that writes `own` goes on in the block's second copy.
+    /// With `around`, all of it is the block of a conditional of `keeper`'s,
+    /// which has the loop of `turning` run where that block ran: what only the
+    /// last `choose` sends there leaves the copy that had `ifTrue:` inlined.
+    /// `run` warms it and then does `ends`.
+    fn splitting(form: &str, around: bool, ends: &str) -> &'static str {
+        let split = format!("self yes ifTrue: [| own | own:: 1. {form}]");
+        let chosen = if around {
+            format!("keeper ifTrue: [{split}]")
+        } else {
+            split
+        };
+        let source = formatdoc! {"
+            class Ways = Object new (
+              | stopping ::= false. ensured ::= 0.
+                keeper = Keeper new. other = Other new. keen = Keen new. |
+            ) (
+              class Other = Object new () (
+                public ifTrue: action = (
+                  ^0
+                )
+              )
+              class Keen = Object new () (
+                public ifTrue: action = (
+                  ^action value
+                )
+              )
+              class Keeper = Object new () (
+                public ifTrue: action = (
+                  stopping ifTrue: [self tries: 1].
+                  action value.
+                  ^self turning
+                )
+                tries: value = (
+                  ^[value] on: Error do: [:error | 7]
+                )
+                turning = (
+                  | index ::= 0. sum ::= 0. |
+                  [index < 400] whileTrue: [
+                    sum:: sum + (self tries: index).
+                    index:: index + 1
+                  ].
+                  ^sum
+                )
+              )
+              yes = (
+                ^true
+              )
+              pause = (
+                stopping ifFalse: [^0].
+                ensured:: ensured + 1.
+                ^self
+              )
+              choose = (
+                | seen ::= 0. |
+                {chosen}.
+                ^seen
+              )
+              public run = (
+                60 timesRepeat: [self choose].
+                stopping:: true.
+                {ends}
+              )
+            ) : ()
+        "};
+        Box::leak(source.into_boxed_str())
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step out of a form in a split block stops where the form has
+        /// answered, mid-statement, whichever copy of the block the frame goes
+        /// on in: one that leaves the first copy inside the form, one that
+        /// stands in the second already, and one that goes on in the turn a loop
+        /// between is lowered again for. It stops nowhere in the form before, in
+        /// neither copy nor in a closure only one of them makes, and nothing of
+        /// the step's names the place where the form ran once its frame has
+        /// returned, where a loop's head is then taken into a copy.
+        // spec: vm.compiler.inlined-temporaries-split
+        // spec: vm.machine.switch-into-optimized-code
+        fn a_step_out_of_a_form_in_a_split_block_stops_in_the_copy_it_goes_on_in(lowering) {
+            const MODES: &[StressMode] = &[
+                StressMode::CompileEarly,
+                StressMode::OptimizeEarly,
+                StressMode::ReenterLoops,
+                StressMode::DiscardOptimized,
+            ];
+            let arms = [
+                ("self pause. other ifTrue: [own:: 2]", "other ifTrue: [own:: 2]"),
+                ("self pause. other ifTrue: [own:: 2]. own + 1", "other ifTrue: [own:: 2]"),
+                ("self pause. keen ifTrue: [own:: 2]. own + 1", "keen ifTrue: [own:: 2]"),
+                ("other ifTrue: [own:: 2]. self pause. own + 1", "own + 1"),
+            ];
+            for (arm, next) in arms {
+                let assigned = format!("seen:: 1 + (self yes ifTrue: [{arm}])");
+                let between = format!("[own > 1] whileFalse: [{assigned}. own:: 2]");
+                // Whether the block runs in a closure, and whether the program is
+                // held to have the loop that runs where it ran taken into a copy
+                // while the step goes on: with a loop between, only one arm has.
+                for (form, around, folds) in [
+                    (&assigned, false, false),
+                    (&assigned, true, true),
+                    (&between, false, false),
+                    (&between, true, false),
+                ] {
+                    let source = splitting(form, around, "^self choose");
+                    let plan = || vec![Command::StepOut];
+                    let ((stops, answer), _) =
+                        stops_under((source, &[]), (lowering, &[]), plan());
+                    let statements: Vec<_> = stops
+                        .iter()
+                        .map(|(names, ..)| names[0].1.as_deref().unwrap_or_default())
+                        .collect();
+                    assert_eq!(
+                        statements,
+                        ["ensured:: ensured + 1", next, &assigned, "^seen", "^self choose"],
+                        "{source}"
+                    );
+                    let (compiled, folding) =
+                        stops_under((source, &[]), (lowering, MODES), plan());
+                    assert_eq!(compiled, (stops, answer), "{source}");
+                    if folds && runs_in_machine_code(lowering) {
+                        let warmed = splitting(form, around, "self pause. ^0");
+                        let (_, before) = stops_under((warmed, &[]), (lowering, MODES), plan());
+                        assert!(
+                            folding > before,
+                            "no loop's head took several frames into a copy while the step went on"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `handing:` hands a block down a recursion, at whose foot it runs 25
+    /// times.
+    const HANDED: &str = indoc! {"
+        class Handed = Object new () (
+          foot: action = (
+            | sum index |
+            sum:: 0.
+            index:: 0.
+            [index < 25] whileTrue: [
+              sum:: sum + (action value: index).
+              index:: index + 1
+            ].
+            ^sum
+          )
+          down: depth with: action = (
+            | own = depth. |
+            depth = 0 ifTrue: [^self foot: action].
+            ^(self down: depth - 1 with: action) + own - depth + 1
+          )
+          handing: depth = (
+            | home answer |
+            home:: depth.
+            self down: 1 with: [:value | value].
+            answer:: self down: depth with: [:value |
+              value + home - depth
+            ].
+            ^answer
+          )
+          public run = (
+            30 timesRepeat: [self handing: 5].
+            ^self handing: 20
+          )
+          public far = (
+            30 timesRepeat: [self handing: 5].
+            ^self handing: 9000
+          )
+        ) : ()
+    "};
+
+    /// How many frames `turns` turns of `agent` read, each at a stop of the
+    /// block of `HANDED` in a run of `selector`, continued from one to the next,
+    /// the frames above the block's home standing in optimized code where the
+    /// code `optimizes`, and that home as well unless the program was
+    /// `stopped_in_home` before.
+    fn read_from_a_handed_block(
+        (lowering, optimizes, stopped_in_home): (Lowering, bool, bool),
+        selector: &'static str,
+        turns: usize,
+        agent: fn(&DebugRemote),
+    ) -> u64 {
+        let (mut interpreter, instance, _) = compiled(HANDED, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("run"), &[]),
+            "warm",
+        );
+        let hit = |text: &str, count| LineBreakpoint {
+            hit_condition: Some(HitCondition::GreaterOrEqual(count)),
+            ..LineBreakpoint::at_offset(line_start(HANDED, text))
+        };
+        // The runs of `handing:` before the deep one, and its block's.
+        let in_home = hit("home:: depth", 31);
+        let in_block = hit("value + home - depth", 30 * 25 + 1);
+        let in_deep_block = hit("value + home - depth", 1);
+        let remote = interpreter.attach_debugger();
+        let first = if stopped_in_home { in_home } else { in_block };
+        set_line_breakpoints(&remote, "Handed", vec![first]);
+        let before = interpreter.jit_statistics();
+        let ((), result, _) = debugged_by(
+            remote,
+            move |remote| {
+                expect_late_first_stop(remote, "Handed");
+                if stopped_in_home {
+                    set_line_breakpoints(remote, "Handed", vec![in_deep_block]);
+                    expect_breakpoints(remote, "Handed");
+                    continue_stopped(remote);
+                    expect_breakpoint_stop(remote);
+                }
+                for _ in 0..turns {
+                    agent(remote);
+                }
+                set_breakpoints(remote, "Handed", Vec::new());
+                expect_breakpoints(remote, "Handed");
+                continue_stopped(remote);
+            },
+            || interpreter.send(&instance, Symbol::intern(selector), &[]),
+        );
+        let after = interpreter.jit_statistics();
+        let depth = if selector == "far" { 9_000 } else { 20 };
+        assert_eq!(answered(&mut interpreter, result), 300 + depth);
+        after.frames_read - before.frames_read
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// The home of a block that runs far below it is walked to once: the
+        /// variables of every further stop, and every further step out, which the
+        /// block's next run stops, read as many frames nine thousand deep as
+        /// twenty deep, whether the home stands in machine code or is the
+        /// interpreter's.
+        // spec: vm.machine.standing-frames
+        fn the_home_of_a_block_far_below_is_walked_to_once(lowering) {
+            let shows: fn(&DebugRemote) = |remote| {
+                let shown = variables(remote, Command::Variables { frame: 0 });
+                assert_eq!(value_of(&shown, "home").label, value_of(&shown, "depth").label);
+                continue_stopped(remote);
+                expect_breakpoint_stop(remote);
+            };
+            let steps_out: fn(&DebugRemote) = |remote| {
+                remote.send(Command::StepOut);
+                assert!(matches!(remote.next_event(EVENT_TIMEOUT), Some(Event::Continued)));
+                expect_breakpoint_stop(remote);
+            };
+            for optimizes in [true, false] {
+                for stopped_in_home in [false, true] {
+                    for agent in [shows, steps_out] {
+                        let mode = (lowering, optimizes, stopped_in_home);
+                        let read = |selector| {
+                            [1, 5, 20].map(|turns| {
+                                read_from_a_handed_block(mode, selector, turns, agent)
+                            })
+                        };
+                        let ([near, near_5, near_20], [far, far_5, far_20]) =
+                            (read("run"), read("far"));
+                        if runs_in_machine_code(lowering) {
+                            assert_eq!(
+                                (far_5 - far, far_20 - far),
+                                (near_5 - near, near_20 - near)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A block that runs as the code of `home:`, since it is what an `ifTrue:`
+    /// of the program's own takes, at the foot of that `ifTrue:`'s recursion.
+    const FALLING_BACK: &str = indoc! {"
+        class FallingBack = Object new () (
+          class Chooser depth: d = Object new (
+            | depth = d. |
+          ) (
+            public ifTrue: action = (
+              ^self down: depth do: action
+            )
+            down: left do: action = (
+              | sum ::= 0. index ::= 0. |
+              left = 0 ifTrue: [
+                [index < 45] whileTrue: [
+                  sum:: sum + action value.
+                  index:: index + 1].
+                ^sum].
+              ^(self down: left - 1 do: action) + 1
+            )
+          )
+          one = (
+            | answer ::= 1. |
+            answer:: answer + 1.
+            ^answer
+          )
+          home: depth = (
+            | total ::= 0. |
+            ^(Chooser depth: depth) ifTrue: [
+              total:: total + 1.
+              total:: total + self one.
+              total]
+          )
+          public run = (
+            ^self home: 20
+          )
+          public far = (
+            ^self home: 9000
+          )
+        ) : ()
+    "};
+
+    /// How many frames were asked for their sender, which only a debug build
+    /// counts.
+    fn senders_asked(interpreter: &mut Interpreter) -> u64 {
+        #[cfg(debug_assertions)]
+        return interpreter.senders_asked();
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = interpreter;
+            0
+        }
+    }
+
+    /// How many frames were read, and how many were asked for their sender,
+    /// by `turns` steps into, each taken where the block of `FALLING_BACK`
+    /// sends `one`, in a run of `selector`.
+    fn stepped_into_from_a_fallback_block(
+        (lowering, optimizes): (Lowering, bool),
+        selector: &'static str,
+        turns: usize,
+    ) -> (u64, u64) {
+        let (mut interpreter, instance, _) = compiled(FALLING_BACK, lowering);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+        let warm = answered(&mut interpreter, warm);
+        let remote = interpreter.attach_debugger();
+        let sends_one = line_start(FALLING_BACK, "total:: total + self one");
+        set_breakpoints(&remote, "FallingBack", vec![sends_one]);
+        let read = interpreter.jit_statistics().frames_read;
+        let asked = senders_asked(&mut interpreter);
+        let ((), result, _) = debugged_by(
+            remote,
+            move |remote| {
+                expect_late_first_stop(remote, "FallingBack");
+                for _ in 0..turns {
+                    step(remote, Command::StepInto);
+                    // No page of the frame list, which the reference lowering
+                    // counts the frames for by walking them.
+                    let shown = variables(remote, Command::Variables { frame: 0 });
+                    assert_eq!(names(&shown), ["self", "answer"], "it stands in `one`");
+                    continue_stopped(remote);
+                    expect_breakpoint_stop(remote);
+                }
+                set_breakpoints(remote, "FallingBack", Vec::new());
+                expect_breakpoints(remote, "FallingBack");
+                continue_stopped(remote);
+            },
+            || interpreter.send(&instance, Symbol::intern(selector), &[]),
+        );
+        let read = interpreter.jit_statistics().frames_read - read;
+        let asked = senders_asked(&mut interpreter) - asked;
+        let deeper = if selector == "far" { 9_000 - 20 } else { 0 };
+        assert_eq!(answered(&mut interpreter, result), warm + deeper);
+        (read, asked)
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step into from a block that runs as the code of a frame far below
+        /// it knows what was there before it by one frame: every step but the
+        /// first, which finds that frame, reads as many frames nine thousand
+        /// deep as twenty deep and walks as many, in machine code or not.
+        // spec: vm.machine.standing-frames
+        fn a_step_into_from_a_fallback_block_far_above_its_home_walks_to_no_other(lowering) {
+            for optimizes in [true, false] {
+                let counts = |selector| {
+                    [1, 5, 20].map(|turns| {
+                        stepped_into_from_a_fallback_block((lowering, optimizes), selector, turns)
+                    })
+                };
+                let (near, far) = (counts("run"), counts("far"));
+                if counters_are_exact() {
+                    let deeper = [0, 1, 2].map(|turns| far[turns].0 - near[turns].0);
+                    assert_eq!(deeper, [deeper[0]; 3], "the home is walked to once");
+                    assert_eq!(
+                        far.map(|(_, asked)| asked),
+                        near.map(|(_, asked)| asked),
+                        "no step walks down to it"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A block that runs as the code of `home:`, called from two methods the
+    /// copy of `ifTrue:` inlines, which go on once it returned.
+    const CALLED_FROM_AN_INLINED_METHOD: &str = indoc! {"
+        class Called = Object new () (
+          class Chooser = Object new () (
+            public ifTrue: action = (
+              ^(self first: action) + 1
+            )
+            first: action = (
+              | one two three four |
+              one:: self same: 1.
+              two:: self same: 2.
+              three:: self same: 3.
+              four:: self second: action.
+              ^one + two + three + four
+            )
+            second: action = (
+              | five six seven eight |
+              five:: 5.
+              six:: action value.
+              seven:: self same: 7.
+              eight:: self same: 8.
+              ^five + six + seven + eight
+            )
+            same: value = (
+              ^value
+            )
+          )
+          home: chooser = (
+            | total ::= 0. answer |
+            answer:: chooser ifTrue: [
+              total:: total + 1.
+              total].
+            ^answer + total
+          )
+          public run = (
+            | chooser = Chooser new. index ::= 0. sum ::= 0. |
+            [index < 50] whileTrue: [
+              sum:: sum + (self home: chooser).
+              index:: index + 1].
+            ^sum
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// The frame a step into returns to was there when the step began,
+        /// the methods its code inlined with it: they begin, as the
+        /// interpreter's, past where the frame that returned began, and are no
+        /// push for it.
+        // spec: vm.machine.standing-frames
+        fn a_step_into_returns_through_the_methods_its_sender_inlined(lowering) {
+            let [interpreted, compiled] = [false, true].map(|jit| {
+                let source = CALLED_FROM_AN_INLINED_METHOD;
+                let (mut interpreter, instance, _) = compiled(source, lowering);
+                interpreter.set_jit_enabled(jit);
+                interpreter.set_stress(StressMode::CompileEarly, jit);
+                interpreter.set_stress(StressMode::OptimizeEarly, jit);
+                let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+                let warm = answered(&mut interpreter, warm);
+                let remote = interpreter.attach_debugger();
+                set_breakpoints(&remote, "Called", vec![line_start(source, "total].")]);
+                let (stood, result, _) = debugged_by(
+                    remote,
+                    move |remote| {
+                        expect_first_stop(remote, "Called");
+                        // The methods are compiled again, the patched block
+                        // called and no longer inlined.
+                        for _ in 0..20 {
+                            continue_stopped(remote);
+                            expect_breakpoint_stop(remote);
+                        }
+                        step(remote, Command::StepInto);
+                        let stood = standing(remote, source);
+                        set_breakpoints(remote, "Called", Vec::new());
+                        expect_breakpoints(remote, "Called");
+                        continue_stopped(remote);
+                        stood
+                    },
+                    || interpreter.send(&instance, Symbol::intern("run"), &[]),
+                );
+                assert_eq!(answered(&mut interpreter, result), warm);
+                stood
+            });
+            assert_eq!(compiled, interpreted);
+            assert_eq!(compiled.0, "Called>>home:");
+        }
+    }
+
+    /// `guarded:`'s inner block signals, its inner handler passes the exception
+    /// and its outer one, in whose reach the block that called the inner
+    /// `on:do:` stands, takes it.
+    const PASSED: &str = indoc! {"
+        class Passed = Object new () (
+          same: value = (
+            ^value
+          )
+          guarded: value = (
+            | answer |
+            answer:: [[
+              self same: value.
+              Error new signal] on: Error do: [:error | error pass]]
+              on: Error do: [:error | error return: value].
+            ^answer + 1
+          )
+          public run = (
+            | index ::= 0. sum ::= 0. |
+            [index < 50] whileTrue: [
+              sum:: sum + (self guarded: index).
+              index:: index + 1].
+            ^sum
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A step out of a block goes out into the block that called it, and
+        /// so stops in the handler that takes an exception from there, as it
+        /// does interpreted: that block's frame is found among those the
+        /// signal was sent above.
+        // spec: vm.machine.standing-frames
+        fn a_step_out_of_a_block_stops_in_the_handler_around_its_maker(lowering) {
+            let [interpreted, compiled] = [false, true].map(|jit| {
+                let (mut interpreter, instance, _) = compiled(PASSED, lowering);
+                interpreter.set_jit_enabled(jit);
+                interpreter.set_stress(StressMode::CompileEarly, jit);
+                interpreter.set_stress(StressMode::OptimizeEarly, jit);
+                let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+                let warm = answered(&mut interpreter, warm);
+                let remote = interpreter.attach_debugger();
+                let place = line_start(PASSED, "Error new signal]");
+                set_breakpoints(&remote, "Passed", vec![place]);
+                let (stood, result, _) = debugged_by(
+                    remote,
+                    move |remote| {
+                        expect_first_stop(remote, "Passed");
+                        for _ in 0..20 {
+                            continue_stopped(remote);
+                            expect_breakpoint_stop(remote);
+                        }
+                        step(remote, Command::StepOut);
+                        let stood = standing(remote, PASSED);
+                        set_breakpoints(remote, "Passed", Vec::new());
+                        expect_breakpoints(remote, "Passed");
+                        continue_stopped(remote);
+                        stood
+                    },
+                    || interpreter.send(&instance, Symbol::intern("run"), &[]),
+                );
+                assert_eq!(answered(&mut interpreter, result), warm);
+                stood
+            });
+            assert_eq!(compiled, interpreted);
+            assert_eq!(compiled.1, "error return: value");
+        }
+    }
+
+    /// `shielded`'s sender goes on with what the block it hands to `ensure:`
+    /// answers, once with a call of its own and once by an instruction that
+    /// takes a number, and `looped`'s hands its block's answers to a loop, whose
+    /// backward jump is the next thing its machine code comes to.
+    const SHIELDED: &str = indoc! {"
+        class Shielded = Object new (
+          | ensured ::= 0. |
+        ) (
+          pause = (
+            ^1
+          )
+          bottom = (
+            | answer ::= 1. |
+            answer:: answer + self pause.
+            ^answer
+          )
+          kept: value = (
+            ^value
+          )
+          shielded = (
+            | sum ::= 1. |
+            sum:: sum + ([self bottom] ensure: [ensured:: ensured + 1]).
+            ^self kept: sum
+          )
+          each: action = (
+            | sum ::= 0. index ::= 0. |
+            [index < 3] whileTrue: [
+              sum:: sum + (action value: index).
+              index:: index + 1
+            ].
+            ^sum
+          )
+          looped = (
+            ^self down: 20 each: [:value | value + self bottom]
+          )
+          down: depth each: action = (
+            depth = 0 ifTrue: [^self each: action].
+            ^self down: depth - 1 each: action
+          )
+          public runShielded = (
+            ^self shielded
+          )
+          public runLooped = (
+            | index ::= 0. |
+            [index < 25] whileTrue: [index:: index + 1].
+            ^self looped
+          )
+        ) : ()
+    "};
+
+    /// Where the program of `SHIELDED` stands after the block of the method the
+    /// run is of was forced to answer an evaluation's 40, or `nil`, and after
+    /// each of three steps over from there, and what it comes to.
+    fn forced_past_an_ensure(
+        (lowering, compiles, optimizes): (Lowering, bool, bool),
+        (selector, method, hits): (&str, &'static str, u32),
+        answers_nil: bool,
+    ) -> (Vec<String>, String) {
+        let (mut interpreter, instance, _) = compiled(SHIELDED, lowering);
+        interpreter.set_jit_enabled(compiles);
+        if compiles {
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        }
+        // The debugger's own code, compiled once it is attached: the stop is
+        // the first of the run after thirty.
+        let remote = interpreter.attach_debugger();
+        let first = LineBreakpoint {
+            hit_condition: Some(HitCondition::GreaterOrEqual(30 * hits + 1)),
+            ..LineBreakpoint::at_offset(line_start(SHIELDED, "^1"))
+        };
+        set_line_breakpoints(&remote, "Shielded", vec![first]);
+        let (places, result, _) = debugged_by(
+            remote,
+            move |remote| {
+                expect_first_stop(remote, "Shielded");
+                set_breakpoints(remote, "Shielded", Vec::new());
+                expect_breakpoints(remote, "Shielded");
+                let (frames, _) = page(remote, 0, 40);
+                let frame = (frames.iter())
+                    .position(|frame| frame.name == format!("[] in Shielded>>{method}"))
+                    .expect("the block's frame");
+                let value =
+                    (!answers_nil).then(|| match evaluation::evaluate(remote, frame, "40") {
+                        Evaluation::Value(value) => value.id,
+                        other => panic!("a value was expected, not {other:?}"),
+                    });
+                let mut places = Vec::new();
+                let mut command = Command::ForceReturn { frame, value };
+                for _ in 0..4 {
+                    remote.send(command);
+                    command = Command::StepOver;
+                    loop {
+                        match remote.next_event(Duration::from_millis(10)) {
+                            Some(Event::Stopped { reason, .. }) => {
+                                let reason = match reason {
+                                    StopReason::Exception { class_name, .. } => class_name,
+                                    _ => String::new(),
+                                };
+                                let (frames, total) = page(remote, 0, 3);
+                                let names: Vec<_> =
+                                    frames.into_iter().map(|frame| frame.name).collect();
+                                places.push(format!("{reason} {names:?} of {total}"));
+                                break;
+                            }
+                            None if run_finished() => return places,
+                            None | Some(Event::Continued) => {}
+                            other => panic!("a stop was expected, not {other:?}"),
+                        }
+                    }
+                }
+                continue_stopped(remote);
+                places
+            },
+            || {
+                for _ in 0..30 {
+                    let warm = interpreter.send(&instance, Symbol::intern(selector), &[]);
+                    expect_ok(warm, "warm");
+                }
+                interpreter.send(&instance, Symbol::intern(selector), &[])
+            },
+        );
+        let answer = match result {
+            Ok(root) => small_integer(&mut interpreter, &root).to_string(),
+            Err(HostSignal::Error(error)) => error.message.to_string(),
+            Err(_) => panic!("the program was expected to answer or to fail"),
+        };
+        (places, answer)
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A block forced to return from under an `ensure:` whose sender stands
+        /// in machine code hands it the value, and the program goes on, stops and
+        /// ends as interpreted code does, with a value the sender's next
+        /// instruction takes and with one it refuses.
+        // spec: vm.machine.standing-frames
+        fn a_forced_return_goes_on_in_the_machine_code_below(lowering) {
+            let run = ("runShielded", "shielded", 1);
+            for answers_nil in [false, true] {
+                let expected = forced_past_an_ensure((lowering, false, false), run, answers_nil);
+                if !answers_nil {
+                    assert_eq!(expected.1, "41");
+                }
+                for optimizes in [false, true] {
+                    let mode = (lowering, true, optimizes);
+                    assert_eq!(forced_past_an_ensure(mode, run, answers_nil), expected);
+                }
+            }
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// The same where the sender comes to its loop's backward jump first,
+        /// whose poll finds the safepoint the debugger's command asked for and
+        /// leaves the sender standing in its code: what the run loop reads and
+        /// writes of its header is where that waits beside the stack.
+        // spec: vm.machine.taken-over-header
+        // spec: vm.machine.standing-frames
+        fn a_forced_return_goes_on_to_a_poll_its_sender_stands_at(lowering) {
+            let run = ("runLooped", "looped", 3);
+            let expected = forced_past_an_ensure((lowering, false, false), run, false);
+            assert_eq!(expected.1, "47");
+            for optimizes in [false, true] {
+                let mode = (lowering, true, optimizes);
+                assert_eq!(forced_past_an_ensure(mode, run, false), expected);
+            }
+        }
+    }
+
+    /// Each `down:` shields the next deeper one, whose shielding method and
+    /// blocks its optimized code holds inline.
+    const NESTED_SHIELDS: &str = indoc! {"
+        class NestedShields = Object new (
+          | log ::= 0. |
+        ) (
+          note: value = (
+            log:: (log * 7 + value) \\\\ 1009.
+            ^value
+          )
+          bottom = (
+            ^1
+          )
+          once: block = (
+            ^(block value: 1) + 1
+          )
+          down: depth = (
+            | answer |
+            answer:: [
+              self once: [:first | | a ::= first. b ::= a + first. |
+                self once: [:second | | c ::= second. d ::= c + b. |
+                  (depth > 0 ifTrue: [self down: depth - 1] ifFalse: [self bottom])
+                    + a + b + c + d]]
+            ] ensure: [self note: depth].
+            ^answer + depth
+          )
+          public run = (
+            log:: 0.
+            ^(self down: 4) * 1009 + log
+          )
+        ) : ()
+    "};
+
+    /// Where the program of `NESTED_SHIELDS` stands while the innermost block of
+    /// its outermost `down:` is started again from the bottom, each `ensure:`
+    /// block on the way stepped over, and what it comes to.
+    fn stepped_through_nested_shields(
+        lowering: Lowering,
+        optimizes: bool,
+    ) -> (Vec<(String, String, String)>, i64) {
+        let (mut interpreter, instance, _) = compiled(NESTED_SHIELDS, lowering);
+        interpreter.set_jit_enabled(optimizes);
+        interpreter.set_stress(StressMode::CompileEarly, optimizes);
+        interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+        let remote = interpreter.attach_debugger();
+        let first = LineBreakpoint {
+            hit_condition: Some(HitCondition::GreaterOrEqual(31)),
+            ..LineBreakpoint::at_offset(line_start(NESTED_SHIELDS, "^1"))
+        };
+        set_line_breakpoints(&remote, "NestedShields", vec![first]);
+        let (places, result, _) = debugged_by(
+            remote,
+            move |remote| {
+                expect_first_stop(remote, "NestedShields");
+                // Its exit by the unwind is the stop in the first block.
+                let bottom = method_breakpoint("NestedShields", &[], false, "bottom");
+                set_method_breakpoints(remote, vec![bottom]);
+                only_method_breakpoint(&expect_method_breakpoints(remote), true);
+                let (frames, _) = page(remote, 0, 60);
+                let frame = (frames.iter())
+                    .rposition(|frame| frame.name == "NestedShields>>down:")
+                    .expect("the outermost activation")
+                    - 6;
+                let mut places = Vec::new();
+                let mut command = Command::RestartFrame { frame };
+                for _ in 0..6 {
+                    remote.send(command);
+                    command = Command::StepOver;
+                    let reason = loop {
+                        match remote.next_event(EVENT_TIMEOUT) {
+                            Some(Event::Stopped { reason, .. }) => break format!("{reason:?}"),
+                            Some(Event::Continued) => {}
+                            other => panic!("a stop was expected, not {other:?}"),
+                        }
+                    };
+                    let (name, statement) = standing(remote, NESTED_SHIELDS);
+                    places.push((reason, name, statement));
+                }
+                set_breakpoints(remote, "NestedShields", Vec::new());
+                expect_breakpoints(remote, "NestedShields");
+                continue_stopped(remote);
+                places
+            },
+            || {
+                for _ in 0..30 {
+                    let warm = interpreter.send(&instance, Symbol::intern("run"), &[]);
+                    expect_ok(warm, "warm");
+                }
+                interpreter.send(&instance, Symbol::intern("run"), &[])
+            },
+        );
+        let answer = match result {
+            Ok(root) => small_integer(&mut interpreter, &root),
+            Err(_) => -1,
+        };
+        (places, answer)
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step in an `ensure:` block an unwind runs goes on with the unwind,
+        /// and is told of each frame popped into machine code that stands below
+        /// before that code's frame is written out, which may lie where the
+        /// popped one did: it stops where it does interpreted.
+        // spec: vm.machine.standing-frames
+        fn a_step_follows_an_unwind_through_the_machine_code_below(lowering) {
+            let interpreted = stepped_through_nested_shields(lowering, false);
+            assert_eq!(stepped_through_nested_shields(lowering, true), interpreted);
+        }
+    }
+
+    /// Two calls below an `on:do:`, whose handler returns, an exception is
+    /// signalled; the program is warm when it stops there.
+    const HANDLED: &str = indoc! {"
+        class Handled usingPlatform: platform = Object new (
+          | Exception = platform kernel Exception. log ::= 0. |
+        ) (
+          signals = (
+            Exception new signal.
+            ^1
+          )
+          between = (
+            ^[self signals] ensure: [log:: log + 1]
+          )
+          handles = (
+            | answer |
+            answer:: [self between] on: Exception do: [:each | each return: 7].
+            log:: log + answer.
+            ^log
+          )
+          public run = (
+            log:: 0.
+            ^self handles * 10
+          )
+        ) : ()
+    "};
+
+    /// Where the program of `HANDLED` stands at each step over from the signal
+    /// on, and what it comes to.
+    fn stepped_past_a_handlers_return(
+        lowering: Lowering,
+        compiles: bool,
+    ) -> (Vec<(String, String)>, i64) {
+        let (mut interpreter, class) = load(HANDLED, lowering);
+        interpreter.set_jit_enabled(compiles);
+        interpreter.set_stress(StressMode::CompileEarly, compiles);
+        let platform = interpreter.platform();
+        let instance = expect_ok(
+            interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+            "instantiate",
+        );
+        for _ in 0..30 {
+            assert_eq!(send_answered(&mut interpreter, &instance, "run"), 80);
+        }
+        let remote = interpreter.attach_debugger();
+        let signal = LineBreakpoint::at_offset(line_start(HANDLED, "Exception new signal"));
+        set_line_breakpoints(&remote, "Handled", vec![signal]);
+        let (places, result, _) = debugged_by(
+            remote,
+            |remote| {
+                expect_first_stop(remote, "Handled");
+                let places = (0..3)
+                    .map(|_| {
+                        step(remote, Command::StepOver);
+                        standing(remote, HANDLED)
+                    })
+                    .collect();
+                continue_stopped(remote);
+                places
+            },
+            || interpreter.send(&instance, Symbol::intern("run"), &[]),
+        );
+        (places, answered(&mut interpreter, result))
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A step over a signal whose handler returns past the frame that
+        /// stepped stops where the program goes on, the row that unwinds having
+        /// been called from machine code, as it does interpreted.
+        // spec: vm.machine.standing-frames
+        fn a_step_over_a_signal_stops_where_its_handler_returns(lowering) {
+            let interpreted = stepped_past_a_handlers_return(lowering, false);
+            assert_eq!(interpreted.1, 80);
+            assert_eq!(stepped_past_a_handlers_return(lowering, true), interpreted);
+        }
+    }
+
+    /// A method whose shielded block, in machine code, sends one the
+    /// interpreter runs, which returns from the method past it.
+    const RETURNING_PAST: &str = indoc! {"
+        class ReturningPast = Object new (
+          | ensured ::= 0. |
+        ) (
+          kept: value = (
+            ^value
+          )
+          leave: action = (
+            ^action value
+          )
+          shielded: action leaves: leaves = (
+            [leaves ifTrue: [self leave: action] ifFalse: [self kept: 1]] ensure: [
+              | index ::= 0. |
+              [index < 30] whileTrue: [index:: index + (Array new: 1) size].
+              ensured:: ensured + 1
+            ].
+            ^ensured
+          )
+          left = (
+            self shielded: [^20] leaves: true.
+            ^0
+          )
+          public runWarm = (
+            ^self shielded: [0] leaves: false
+          )
+          public runLeaving = (
+            ^self left + ensured
+          )
+        )
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A scavenge while an `ensure:` block runs above a frame of machine code
+        /// whose send a non-local return ended: with a debugger attached the
+        /// frame's registers are all kept, the one among them where the popped
+        /// callee had its return address, which no trace may read.
+        // spec: vm.machine.no-return-address-at-safepoint
+        fn an_unwind_past_machine_code_leaves_no_return_address(lowering) {
+            for (compiles, optimizes) in [(false, false), (true, false), (true, true)] {
+                let (mut interpreter, instance, _) = compiled(RETURNING_PAST, lowering);
+                interpreter.set_jit_enabled(compiles);
+                if compiles {
+                    interpreter.set_stress(StressMode::CompileEarly, true);
+                    interpreter.set_stress(StressMode::OptimizeEarly, optimizes);
+                }
+                let _remote = attach_unattended(&mut interpreter);
+                for _ in 0..30 {
+                    let warm = interpreter.send(&instance, Symbol::intern("runWarm"), &[]);
+                    expect_ok(warm, "warm");
+                }
+                // Which has its own check of every word a trace reads.
+                #[cfg(debug_assertions)]
+                interpreter.set_stress(StressMode::CollectNursery, true);
+                let left = interpreter.send(&instance, Symbol::intern("runLeaving"), &[]);
+                assert_eq!(answered(&mut interpreter, left), 20 + 31);
+            }
+        }
+    }
+}
+
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;

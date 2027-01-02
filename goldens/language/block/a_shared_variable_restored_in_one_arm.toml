@@ -1,0 +1,4 @@
+rules = ["semantics.block.closure", "vm.compiler.fallback-closure-by-reference", "vm.machine.registers-held-between-frame-nodes"]
+stdout = '''
+140000 0
+'''

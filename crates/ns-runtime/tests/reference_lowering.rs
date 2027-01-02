@@ -159,48 +159,48 @@ fn a_reference_initializer_initializes_each_slot_then_answers_self() {
     assert!(matches!(
         code.instruction(0),
         Instruction::LoadLiteral {
-            destination: 13,
+            destination: 14,
             ..
         }
     ));
     assert_eq!(
         code.instruction(1),
         Instruction::InitializeSlot {
-            source: 13,
+            source: 14,
             own_index: 0
         }
     );
     assert!(matches!(
         code.instruction(2),
         Instruction::LoadLiteral {
-            destination: 14,
+            destination: 15,
             ..
         }
     ));
     assert_eq!(
         code.instruction(3),
         Instruction::InitializeSlot {
-            source: 14,
+            source: 15,
             own_index: 1
         }
     );
     assert!(matches!(
         &code.instruction(4),
-        Instruction::SendLexical { selector, argument_sources, destination: 15, .. }
+        Instruction::SendLexical { selector, argument_sources, destination: 16, .. }
             if *selector == Symbol::intern("a") && argument_sources.is_empty()
     ));
     assert!(matches!(
         &code.instruction(5),
-        Instruction::SendPublic { selector, receiver_register: 15, destination: 16, .. }
+        Instruction::SendPublic { selector, receiver_register: 16, destination: 17, .. }
             if *selector == Symbol::intern("printString")
     ));
     assert_eq!(
         code.instruction(6),
-        Instruction::LoadSelf { destination: 17 }
+        Instruction::LoadSelf { destination: 18 }
     );
     assert_eq!(
         code.instruction(7),
-        Instruction::ImplicitReturn { register: 17 }
+        Instruction::ImplicitReturn { register: 18 }
     );
     assert_eq!(code.instructions().len(), 8);
     assert_eq!(
@@ -256,39 +256,39 @@ fn the_reference_lowering_emits_the_same_prologue() {
         full.instructions(),
         vec![
             Instruction::Move {
-                destination: 15,
+                destination: 16,
                 source: 0
             },
             Instruction::LoadLiteral {
-                destination: 16,
+                destination: 17,
                 literal: ns_runtime::bytecode::Literal::SmallInteger(1)
             },
             Instruction::SendPublic {
-                receiver_register: 15,
+                receiver_register: 16,
                 selector: Symbol::intern("+"),
-                argument_base: 16,
-                argument_sources: vec![16],
-                destination: 14,
+                argument_base: 17,
+                argument_sources: vec![17],
+                destination: 15,
                 call_site: CallSite::UNCACHED
             },
             Instruction::InitializeSuperclass {
                 steps: 1,
                 selector: Symbol::intern("y:"),
-                argument_base: 14,
-                argument_sources: vec![14],
-                destination: 17,
+                argument_base: 15,
+                argument_sources: vec![15],
+                destination: 18,
                 call_site: CallSite::UNCACHED
             },
             Instruction::Move {
-                destination: 18,
+                destination: 19,
                 source: 0
             },
             Instruction::InitializeSlot {
-                source: 18,
+                source: 19,
                 own_index: 0
             },
-            Instruction::LoadSelf { destination: 19 },
-            Instruction::ImplicitReturn { register: 19 },
+            Instruction::LoadSelf { destination: 20 },
+            Instruction::ImplicitReturn { register: 20 },
         ]
     );
 
@@ -316,31 +316,31 @@ fn the_reference_lowering_emits_the_same_prologue() {
             Instruction::InitializeSuperclass {
                 steps: 3,
                 selector: Symbol::NEW,
-                argument_base: 13,
-                argument_sources: vec![],
-                destination: 13,
-                call_site: CallSite::UNCACHED
-            },
-            Instruction::InitializeAppliedLevel {
-                steps: 2,
                 argument_base: 14,
                 argument_sources: vec![],
                 destination: 14,
                 call_site: CallSite::UNCACHED
             },
-            Instruction::LoadLiteral {
+            Instruction::InitializeAppliedLevel {
+                steps: 2,
+                argument_base: 15,
+                argument_sources: vec![],
                 destination: 15,
+                call_site: CallSite::UNCACHED
+            },
+            Instruction::LoadLiteral {
+                destination: 16,
                 literal: ns_runtime::bytecode::Literal::SmallInteger(1)
             },
             Instruction::InitializeAppliedLevel {
                 steps: 1,
-                argument_base: 15,
-                argument_sources: vec![15],
-                destination: 16,
+                argument_base: 16,
+                argument_sources: vec![16],
+                destination: 17,
                 call_site: CallSite::UNCACHED
             },
-            Instruction::LoadSelf { destination: 17 },
-            Instruction::ImplicitReturn { register: 17 },
+            Instruction::LoadSelf { destination: 18 },
+            Instruction::ImplicitReturn { register: 18 },
         ]
     );
 }

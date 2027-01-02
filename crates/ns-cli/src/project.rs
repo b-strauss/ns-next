@@ -412,13 +412,10 @@ pub(crate) fn resolve_written_path(project_directory: &Path, written: &str) -> P
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::ScratchDirectory;
 
-    fn scratch(name: &str) -> PathBuf {
-        let directory =
-            std::env::temp_dir().join(format!("ns-next-project-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).unwrap_or_else(|error| panic!("{error}"));
-        directory
+    fn scratch(name: &str) -> ScratchDirectory {
+        ScratchDirectory::new(&format!("project-{name}")).unwrap_or_else(|error| panic!("{error}"))
     }
 
     fn refusal(path: &Path) -> String {
@@ -431,7 +428,8 @@ mod tests {
     /// Writes `contents` as a project file in a fresh scratch directory and
     /// answers the reader's refusal.
     fn refusal_of(name: &str, contents: &str) -> String {
-        let directory = scratch(name);
+        let scratch = scratch(name);
+        let directory = scratch.path();
         let path = directory.join(PROJECT_FILE_NAME);
         std::fs::write(&path, contents).unwrap_or_else(|error| panic!("{error}"));
         refusal(&path)
@@ -540,7 +538,8 @@ mod tests {
 
     #[test]
     fn a_module_is_a_path_or_an_entry_of_path_and_as() {
-        let directory = scratch("module-entries");
+        let scratch = scratch("module-entries");
+        let directory = scratch.path();
         let path = directory.join(PROJECT_FILE_NAME);
         std::fs::write(
             &path,
@@ -556,12 +555,12 @@ mod tests {
         assert_eq!(
             read,
             [
-                (resolve_written_path(&directory, "a/Util.ns"), None),
+                (resolve_written_path(directory, "a/Util.ns"), None),
                 (
-                    resolve_written_path(&directory, "b/Util.ns"),
+                    resolve_written_path(directory, "b/Util.ns"),
                     Some("legacy.Util")
                 ),
-                (resolve_written_path(&directory, "C.ns"), None),
+                (resolve_written_path(directory, "C.ns"), None),
             ]
         );
     }
@@ -601,7 +600,8 @@ mod tests {
 
     #[test]
     fn modules_may_be_absent_or_empty() {
-        let directory = scratch("optional-modules");
+        let scratch = scratch("optional-modules");
+        let directory = scratch.path();
         let absent = directory.join("absent.json");
         std::fs::write(&absent, r#"{ "main": "App.ns" }"#)
             .unwrap_or_else(|error| panic!("{error}"));
@@ -621,7 +621,8 @@ mod tests {
 
     #[test]
     fn a_file_without_main_is_refused_naming_main_whatever_else_it_holds() {
-        let directory = scratch("missing-main");
+        let scratch = scratch("missing-main");
+        let directory = scratch.path();
         for (name, contents) in [
             ("legacy.json", r#"{ "root": "App.ns" }"#),
             ("empty.json", r#"{ "modules": [] }"#),
@@ -635,7 +636,8 @@ mod tests {
 
     #[test]
     fn other_keys_are_ignored() {
-        let directory = scratch("other-keys");
+        let scratch = scratch("other-keys");
+        let directory = scratch.path();
         let path = directory.join(PROJECT_FILE_NAME);
         std::fs::write(
             &path,
@@ -710,7 +712,8 @@ mod tests {
     /// takes it at an end as the schema does.
     #[test]
     fn a_script_name_may_hold_whitespace_inside_and_begin_with_a_dash() {
-        let directory = scratch("inner-space-script-name");
+        let scratch = scratch("inner-space-script-name");
+        let directory = scratch.path();
         let path = directory.join(PROJECT_FILE_NAME);
         std::fs::write(
             &path,
@@ -724,7 +727,8 @@ mod tests {
 
     #[test]
     fn a_script_is_split_into_arguments_when_the_file_is_read() {
-        let directory = scratch("split-script");
+        let scratch = scratch("split-script");
+        let directory = scratch.path();
         let path = directory.join(PROJECT_FILE_NAME);
         std::fs::write(
             &path,
@@ -786,12 +790,13 @@ mod tests {
 
     #[test]
     fn a_directory_is_the_project_its_newspeak_json_describes() {
-        let directory = scratch("directory");
+        let scratch = scratch("directory");
+        let directory = scratch.path();
         let project = directory.join(PROJECT_FILE_NAME);
         std::fs::write(&project, r#"{ "main": "App.ns" }"#)
             .unwrap_or_else(|error| panic!("{error}"));
         assert_eq!(
-            locate_program(&directory),
+            locate_program(directory),
             Ok(ProgramPath::Project(project.clone()))
         );
         assert_eq!(locate_program(&project), Ok(ProgramPath::Project(project)));
@@ -799,8 +804,9 @@ mod tests {
 
     #[test]
     fn a_directory_without_a_newspeak_json_is_refused_naming_the_file() {
-        let directory = scratch("no-project");
-        let error = match locate_program(&directory) {
+        let scratch = scratch("no-project");
+        let directory = scratch.path();
+        let error = match locate_program(directory) {
             Ok(found) => panic!("{} was accepted as {found:?}", directory.display()),
             Err(error) => error,
         };

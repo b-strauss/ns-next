@@ -1,4 +1,5 @@
-rules = ["runtime.send", "vm.machine.exit-writes-every-scope", "vm.machine.observed-never-inlined"]
+rules = ["runtime.send", "vm.machine.exit-writes-every-scope", "vm.machine.observed-never-inlined", "vm.machine.compaction-remaps-every-holder"]
+stress_modes = ["OPTIMIZE_EARLY", "INTERPRET_CALLEES+COMPACT_CODE", "INTERPRET_CALLEES+COMPACT_CODE+LEAVE_CALLERS+SUSPEND_FRAMES"]
 stdout = '''
 1782659400
 6049

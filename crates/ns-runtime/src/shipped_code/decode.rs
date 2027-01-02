@@ -40,6 +40,7 @@ pub(crate) fn decode_section(
         reader,
         symbols,
         module_text,
+        blocks: Vec::new(),
     };
     let mut root = decoder.mixin_fields(Position::Root);
     root.module_identity = module_identity;
@@ -65,6 +66,9 @@ struct Decoder<'bytes> {
     /// The module's text, which every mixin decoded shares: a shipped
     /// mixin is never replaced, so no version of it outlives the text.
     module_text: Rc<str>,
+    /// The blocks' bodies read so far, in the order their bytes end: what a
+    /// `MakeClosure` of one written already names by number.
+    blocks: Vec<Rc<CompiledCode>>,
 }
 
 impl Decoder<'_> {
@@ -162,7 +166,11 @@ impl Decoder<'_> {
         let class_side = self.option(|decoder| decoder.mixin_fields(Position::ClassSide));
         mixin.span = self.span();
         mixin.initializer_code = self.option(Decoder::code);
-        mixin.own_initializer_code = self.option(Decoder::code);
+        mixin.own_initializer_code = if self.reader.boolean() {
+            mixin.initializer_code.clone()
+        } else {
+            self.option(Decoder::code)
+        };
         mixin.standalone_initializer_code = self.option(Decoder::code);
         mixin.clause_codes = (0..self.reader.length()).map(|_| self.code()).collect();
         mixin.mark_declaration_code();
@@ -295,18 +303,38 @@ impl Decoder<'_> {
         MirrorPrimitive::from_index(self.reader.u16())
     }
 
-    fn code_kind(&mut self) -> CodeKind {
+    /// A body's kind, and whether it is a fallback closure's
+    /// (`CompiledCode::stands_in`).
+    fn code_kind(&mut self) -> (CodeKind, bool) {
         match self.reader.u8() {
-            0 => CodeKind::Method,
-            1 => CodeKind::Block,
-            2 => CodeKind::Initializer,
-            3 => CodeKind::SuperclassClause,
+            0 => (CodeKind::Method, false),
+            1 => (CodeKind::Block, false),
+            2 => (CodeKind::Initializer, false),
+            3 => (CodeKind::SuperclassClause, false),
+            4 => (CodeKind::Block, true),
             tag => panic!("internal: the embedded shipped code has code kind tag {tag}"),
         }
     }
 
+    /// The body of a block literal, read or named by its number
+    /// (`encode::Out::block`).
+    fn block(&mut self) -> Rc<CompiledCode> {
+        if let Some(number) = self.option(|decoder| decoder.reader.u32()) {
+            return usize::try_from(number)
+                .ok()
+                .and_then(|number| self.blocks.get(number))
+                .map(Rc::clone)
+                .unwrap_or_else(|| {
+                    panic!("internal: the embedded shipped code has no block {number} here")
+                });
+        }
+        let code = self.code();
+        self.blocks.push(Rc::clone(&code));
+        code
+    }
+
     fn code(&mut self) -> Rc<CompiledCode> {
-        let kind = self.code_kind();
+        let (kind, stands_in) = self.code_kind();
         let argument_count = self.reader.u16();
         let register_count = self.reader.u16();
         let copied_count = self.reader.u16();
@@ -320,6 +348,7 @@ impl Decoder<'_> {
             })
             .collect();
         let unwind_marker = self.option(Decoder::unwind_marker);
+        let is_kernel_does_not_understand = self.reader.u8() != 0;
         let inlined_lifetimes = (0..self.reader.length())
             .map(|_| {
                 let registers = self.reader.u16()..self.reader.u16();
@@ -347,7 +376,11 @@ impl Decoder<'_> {
             source,
         );
         code.unwind_marker = unwind_marker;
+        code.is_kernel_does_not_understand = is_kernel_does_not_understand;
         code.inlined_lifetimes = inlined_lifetimes;
+        if stands_in {
+            code = code.standing_in();
+        }
         Rc::new(code)
     }
 
@@ -529,7 +562,7 @@ impl Decoder<'_> {
             12 => {
                 let destination = self.reader.u16();
                 let parameters = (0..self.reader.length()).map(|_| self.symbol()).collect();
-                let code = self.code();
+                let code = self.block();
                 let copied = self.registers();
                 Instruction::MakeClosure {
                     destination,

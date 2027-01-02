@@ -46,6 +46,13 @@ class ClausesRunInTheOrderTheirClassObjectsWereMade = Object new (
     builder:: (ClassMirror reflecting: first Inner) mixin declaration asBuilder.
     builder header source: 'public class Inner = recording new ()'.
     builder install.
+    /// A variable keeps its object only until its last read, and the clause
+    /// runs only for class objects the program reaches: these reads keep
+    /// the three enclosing instances, and so their class objects, until the
+    /// install has run.
+    first tag.
+    second tag.
+    third tag.
     transcript
         show: order;
         newLine.

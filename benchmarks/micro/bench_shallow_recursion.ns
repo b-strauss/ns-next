@@ -1,0 +1,31 @@
+/// A recursion thirty calls deep that does nothing but count, 84,000 times
+/// over: the bare price of a compiled call and its return on a stack that
+/// stays shallow. A slowdown means that a body's entry, its return or the
+/// layout of its frame became dearer; no signal, no collection and no exit
+/// is part of what is measured.
+class BenchShallowRecursion = Object new () (
+  class Walker = Object new () (
+    public descend: depth failing: failing = (
+      depth = 0 ifTrue: [
+        failing ifTrue: [^Error new signal].
+        ^1.
+      ].
+      ^(self descend: depth - 1 failing: failing) + 1.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      walker = Walker new.
+      round ::= 0.
+      sum ::= 0.
+    |
+    [round < 4000] whileTrue: [
+      1 to: 21 do: [:index | sum:: sum + (walker descend: 30 failing: false)].
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

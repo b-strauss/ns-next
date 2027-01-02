@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/ns-syntax", "crates/ns-runtime", "crates/ns-cli", "crates/ns-tooling", "crates/ns-analyzer", "crates/ns-memory", "crates/ns-assembler", "xtask"]
+# A workspace of its own, which says why.
+exclude = ["xtask/test-guard"]
 
 [workspace.package]
 edition = "2024"

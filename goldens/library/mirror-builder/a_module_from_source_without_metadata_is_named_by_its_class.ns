@@ -36,5 +36,8 @@ class AModuleFromSourceWithoutMetadataIsNamedByItsClass = Object new () (
     transcript
         show: (outcome: [Builder fromSource: 'class Other = Object new () ()']);
         newLine.
+    /// The read that keeps `builder`, and so the module it declared, until
+    /// the second module of its name was refused.
+    builder isNil.
   )
 )

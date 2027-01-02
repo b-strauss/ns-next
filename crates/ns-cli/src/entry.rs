@@ -87,29 +87,29 @@ pub(crate) fn print_collector_statistics(statistics: &ns_runtime::CollectorStati
 pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
     report_line!(
         "jit: {} bodies, {} twins compiled in {:.3} ms; {} back-edge switches, \
-         {} resumptions after a safepoint, {} exits; optimizer: {} requests, \
-         {} bodies optimized ({} customized copies, {} optimized twins) in {:.3} ms, \
+         {} resumptions after a safepoint, {} exits, {} interpreted calls; \
+         optimizer: {} requests, \
+         {} bodies optimized ({} customized copies) in {:.3} ms, \
          {} optimized exits ({} forced, {} traps, {} for a full eden), {} abandoned, \
          {} made not entrant, {} refused for good, {} internal refusals, \
-         {} invalidated copies, {} invalidated optimized twins, \
-         {} dispatched calls; inlining: {} sites inlined, {} scopes inlined, \
+         {} invalidated copies, {} dispatched calls; inlining: {} sites inlined, {} scopes inlined, \
          {} type-case arms, \
          {} blocks eliminated, {} blocks materialized, \
          {} inlined frames materialized, {} budget exits \
-         ({} recompilees above), {} poll re-entries, \
-         {} poll deoptimizations, {} polls without an entry, \
-         {} optimized switches ({} into twins, {} folding scopes, {} refused), \
-         {} switch-back armings",
+         ({} recompilees above), {} stretches left standing, \
+         {} optimized switches ({} of reified frames, {} folding scopes, {} refused), \
+         {} copies replaced, \
+         {} scopes left interpreted",
         statistics.compiled_bodies,
         statistics.compiled_twins,
         statistics.compile_nanoseconds as f64 / 1_000_000.0,
         statistics.back_edge_switches,
         statistics.safepoint_resumptions,
         statistics.exits,
+        statistics.interpreted_calls,
         statistics.optimization_requests,
         statistics.optimized_bodies,
         statistics.customized_copies,
-        statistics.optimized_twins,
         statistics.optimize_nanoseconds as f64 / 1_000_000.0,
         statistics.optimized_exits,
         statistics.forced_exits,
@@ -120,7 +120,6 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.refused_for_good,
         statistics.internal_refusals,
         statistics.invalidated_copies,
-        statistics.invalidated_twins,
         statistics.dispatched_calls,
         statistics.inlined_sites,
         statistics.inlined_scopes,
@@ -130,15 +129,52 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.inlined_frames_materialized,
         statistics.budget_exits,
         statistics.recompilees_above,
-        statistics.poll_reentries,
-        statistics.poll_deoptimizations,
-        statistics.polls_without_an_entry,
+        statistics.stands,
         statistics.optimized_switches,
-        statistics.optimized_switches_into_twins,
+        statistics.optimized_switches_reified,
         statistics.optimized_switches_folding,
         statistics.optimized_switch_refusals,
-        statistics.switch_back_armings,
+        statistics.replaced_copies,
+        statistics.scopes_left_interpreted,
     );
+}
+
+/// What `--stress-statistics`'s line begins with, after `stress: `, where no
+/// machine code can run.
+#[cfg(debug_assertions)]
+const WITHOUT_MACHINE_CODE: &str = "without machine code, ";
+
+/// `--stress-statistics`'s one line, always to stderr: how often each stress
+/// mode the environment switches on acted since the boot ended
+/// (`Interpreter::stress_count`), by which a golden's run under a mode shows
+/// that the mode did something. The line begins `stress: without machine code, `
+/// where the process has no JIT, whether the build has none or
+/// `Interpreter::jit_unavailable` says why: a mode of machine code has nothing
+/// to act on there. Nothing in a build without debug assertions, whose `run`
+/// refuses the option.
+pub(crate) fn print_stress_statistics(interpreter: &ns_runtime::Interpreter) {
+    #[cfg(debug_assertions)]
+    {
+        let counts: Vec<String> = ns_runtime::StressMode::ALL
+            .into_iter()
+            .filter(|mode| mode.is_on_in_environment())
+            .map(|mode| {
+                format!(
+                    "{} acted {} times",
+                    mode.name(),
+                    interpreter.stress_count(mode)
+                )
+            })
+            .collect();
+        let without = if ns_runtime::HAS_A_JIT && interpreter.jit_unavailable().is_none() {
+            ""
+        } else {
+            WITHOUT_MACHINE_CODE
+        };
+        report_line!("stress: {without}{}", counts.join(", "));
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = interpreter;
 }
 
 /// Makes machine code count what it leaves uncounted unless asked -- the

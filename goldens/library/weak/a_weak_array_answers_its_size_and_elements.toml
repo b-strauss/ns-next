@@ -2,11 +2,11 @@ rules = ["runtime.memory.weak"]
 stdout = '''
 0 3
 nil
-42 'three'
-42 true
+true true
+true true
 true false
-nil 42 'three' 
-1=nil 2=42 3='three' 
-4 42 7 true false 3
+nil an Object an Object 
+1=nil 2=an Object 3=an Object 
+4 true true true false 3
 true true true
 '''

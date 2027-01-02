@@ -1,0 +1,24 @@
+/// A million searches through a `do:` that end at the element they find, by a
+/// return out of the block. The optimized code takes the searching method,
+/// `do:` and the block into the loop, so that it makes no block and the return
+/// is a jump past the rest of `do:`. A slowdown means that this code became
+/// dearer, or that a block is made and the stack cut back to its home where
+/// they were not.
+class BenchNearBlockReturn = Object new () (
+  find: wanted in: array = (
+    array do: [:each | each = wanted ifTrue: [^each]].
+    ^0.
+  )
+
+  public main: platform args: arguments = (
+    |
+      array = Array new: 1.
+      sum ::= 0.
+    |
+    array at: 1 put: 5.
+    1 to: 1000000 do: [:index | sum:: sum + (find: 5 in: array)].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

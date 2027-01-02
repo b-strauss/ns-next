@@ -1,4 +1,5 @@
 rules = ["runtime.send"]
+stress_modes = ["OPTIMIZE_EARLY", "COLLECT_NURSERY", "REENTER_LOOPS"]
 stdout = '''
 40000400000
 40

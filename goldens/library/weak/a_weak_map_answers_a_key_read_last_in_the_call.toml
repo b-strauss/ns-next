@@ -1,0 +1,6 @@
+rules = ["runtime.memory.ephemeron"]
+stress_modes = ["COLLECT_HEAP"]
+stdout = '''
+100
+100
+'''

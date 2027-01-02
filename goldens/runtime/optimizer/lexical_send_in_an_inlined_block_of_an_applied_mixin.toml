@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.inlined-scope-current-class"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 240600000
 '''

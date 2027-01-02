@@ -1,19 +1,25 @@
 /// After `platform kernel garbageCollect` a WeakArray reads nil where it
-/// held an object nothing else reaches -- an Object and a String made at
-/// run time, each by a method of its own that stores it and returns, so
-/// that no register of `main:` holds it -- and still holds an object a
-/// local holds and an Integer, which is never collected. Each slot is read
+/// held an object nothing else reaches -- an Object and an Array, each
+/// made by a method of its own that stores it and returns, so that no
+/// register of `main:` holds it -- and still holds an object a local
+/// holds and a class object its enclosing object holds. Each slot is read
 /// by `at:`, which activates nothing, right after `garbageCollect`
 /// returns, so the collection must have run by then and not at some
 /// later activation. Nothing is asserted of the slots before the
 /// collection, which another collection may already have cleared.
 class AWeakArrayForgetsAnObjectAfterACollection = Object new () (
+  public class Held = Object new () (
+    public printString = (
+      ^'held'.
+    )
+  )
+
   public main: platform args: arguments = (
     |
       transcript = platform transcript.
       kernel = platform kernel.
       weak = kernel WeakArray new: 4.
-      held = 'strongly' , ' held'.
+      held = Held new.
       first
       second
       third
@@ -21,9 +27,11 @@ class AWeakArrayForgetsAnObjectAfterACollection = Object new () (
     |
     weak at: 1 put: held.
     storeAnObjectIn: weak.
-    weak at: 3 put: 7.
-    storeAStringIn: weak.
+    weak at: 3 put: Held.
+    storeAnArrayIn: weak.
     kernel garbageCollect.
+    /// The read that keeps `held` through the collection.
+    held isNil.
     first:: weak at: 1.
     second:: weak at: 2.
     third:: weak at: 3.
@@ -40,9 +48,8 @@ class AWeakArrayForgetsAnObjectAfterACollection = Object new () (
     weak at: 2 put: Object new.
   )
 
-  /// Stores in the fourth slot of `weak` a String made at run time that
-  /// nothing else reaches.
-  storeAStringIn: weak = (
-    weak at: 4 put: 'weakly' , ' held'.
+  /// Stores in the fourth slot of `weak` an Array nothing else reaches.
+  storeAnArrayIn: weak = (
+    weak at: 4 put: (Array new: 3).
   )
 )

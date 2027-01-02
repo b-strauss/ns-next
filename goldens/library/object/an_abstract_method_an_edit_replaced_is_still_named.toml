@@ -1,0 +1,7 @@
+rules = ["semantics.object", "runtime.install"]
+stdout = '''
+Shape>>area: is abstract: Shape must implement it
+#replaced
+Shape>>outline: is abstract: Shape must implement it
+an object does not understand #outline:
+'''

@@ -7,7 +7,7 @@
 //! (decisions 10 and 13), or, for a body with no metadata, its arguments
 //! and the registers the leftover analysis says hold what the frame wrote.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
@@ -19,38 +19,53 @@ use super::remote::{
 };
 use super::stepping::RecordedCall;
 use super::values::StopValues;
+use crate::bytecode::leftovers::Asked;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
+use crate::heap::walk::{
+    ActivatedFor, MadeIn, PhysicalFrame, RunningScope, Scope, ScopeCursor, StackPosition,
+};
 use crate::heap::{ActivationReference, ClassReference, FrameReference, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::{InitializerBody, initializer_name};
+use crate::jit::held;
 use crate::mixin::{MethodEntry, Mixin};
-use crate::types::ActivationKind;
 use crate::{Root, Symbol, Value};
 use ns_syntax::Span;
 
 /// One frame of the stopped run, as the stop keeps it between commands.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) enum StackFrame {
-    /// An activation on the activation stack, which nothing pushes or
-    /// pops while the program is stopped.
-    Running(ActivationReference),
+    /// A scope on the activation stack, which nothing pushes or pops while
+    /// the program is stopped.
+    Running(RunningScope),
     /// An activation suspended into its frame object, held as a `Root`
     /// so that the stop names it across commands whatever the frame
     /// object's handle.
     Suspended(Root),
 }
 
-/// A frame of the stopped run as one command reads it.
-#[derive(Clone, Copy)]
-enum Frame<'gc> {
-    Running(ActivationReference),
-    Suspended(FrameReference<'gc>),
-}
-
 impl StackFrame {
-    fn read<'gc>(&self, heap: &Heap<'gc>) -> Frame<'gc> {
+    /// The frame `activation` is.
+    pub(crate) fn running(activation: ActivationReference) -> StackFrame {
+        StackFrame::Running(RunningScope::of_activation(activation))
+    }
+
+    /// The frame `cursor` stands at, kept for a stop.
+    pub(crate) fn of_scope<'gc>(heap: &Heap<'gc>, cursor: ScopeCursor<'gc>) -> StackFrame {
+        match cursor.named() {
+            Ok(running) => StackFrame::Running(running),
+            Err(frame) => {
+                StackFrame::Suspended(heap.stash(Value::object(heap.frame_object(frame))))
+            }
+        }
+    }
+
+    /// The frame as one command reads it, which found it (`found`) or walked
+    /// to it.
+    pub(crate) fn read<'gc>(&self, heap: &Heap<'gc>) -> ScopeCursor<'gc> {
         match self {
-            StackFrame::Running(activation) => Frame::Running(*activation),
+            StackFrame::Running(running) => ScopeCursor::running(heap, *running),
             StackFrame::Suspended(root) => {
                 let Some(frame) = heap
                     .fetch(root)
@@ -59,115 +74,185 @@ impl StackFrame {
                 else {
                     unreachable!("internal: the stop holds a suspended frame's frame object")
                 };
-                Frame::Suspended(frame)
+                ScopeCursor::in_object(frame)
             }
         }
     }
-}
 
-impl<'gc> Frame<'gc> {
-    fn kind(self, heap: &Heap<'gc>) -> ActivationKind<'gc> {
-        match self {
-            Frame::Running(activation) => heap.activation_kind(activation),
-            Frame::Suspended(frame) => heap.frame_kind(frame).activation_kind(),
+    /// `read` of a frame named earlier, which is read again where it stands in
+    /// machine code: a collection since forgot what was read of it.
+    pub(crate) fn found<'gc>(&self, mutator: &mut Mutator<'gc>) -> ScopeCursor<'gc> {
+        if let StackFrame::Running(running) = self {
+            held::make_readable(mutator, running.frame(), false);
         }
-    }
-
-    fn code(self, heap: &Heap<'gc>) -> Rc<CompiledCode> {
-        match self {
-            Frame::Running(activation) => heap.activation_code(activation),
-            Frame::Suspended(frame) => heap.frame_code(frame).unwrap_or_else(|| {
-                unreachable!("internal: a suspended frame names its code, as its resumption needs")
-            }),
-        }
-    }
-
-    fn program_counter(self, heap: &Heap<'gc>) -> usize {
-        match self {
-            Frame::Running(activation) => heap.activation_program_counter(activation),
-            Frame::Suspended(frame) => heap.frame_stored_program_counter(frame),
-        }
-    }
-
-    fn receiver(self, heap: &Heap<'gc>) -> Value<'gc> {
-        match self {
-            Frame::Running(activation) => heap.activation_receiver(activation),
-            Frame::Suspended(frame) => heap.frame_receiver(frame),
-        }
-    }
-
-    fn current_class(self, heap: &Heap<'gc>) -> Option<ClassReference<'gc>> {
-        match self {
-            Frame::Running(activation) => heap.activation_current_class(activation),
-            Frame::Suspended(frame) => heap.frame_current_class(frame),
-        }
-    }
-
-    /// The frame the closure this frame runs captured; `None` for a frame
-    /// that runs no closure.
-    fn captured(self, heap: &Heap<'gc>) -> Option<FrameReference<'gc>> {
-        match self {
-            Frame::Running(activation) => heap.activation_captured(activation),
-            Frame::Suspended(frame) => heap.frame_captured(frame),
-        }
-    }
-
-    fn register(self, heap: &Heap<'gc>, register: u16) -> Value<'gc> {
-        match self {
-            Frame::Running(activation) => heap.activation_local(activation, register),
-            Frame::Suspended(frame) => heap.frame_local(frame, register),
-        }
+        self.read(&mutator.heap)
     }
 }
 
-/// The run's frames, innermost first, down to its base. The activations
-/// on the activation stack are walked from the top through each sender
-/// down to the run's floor (`Heap::activation_position`): the activations
-/// below belong to the host's sends that started this run, which the stop
-/// does not show. An activation whose sender is suspended
-/// (`Heap::activation_suspended_sender`) -- the suspend stress mode
-/// suspends every activation of the run into its frame object and resumes
-/// the top one -- returns to that frame rather than to the one below it,
-/// and the walk goes on through the senders the suspended frames name
-/// (`Heap::frame_sender`) until one names none. That chain stays within
+/// The frames of the run a stop stands in, innermost first, down to its base,
+/// each walked to when a command first asks for one as far down
+/// (`docs/design/debugger.md`, "Reading the stack at a stop"): a stop reads as
+/// many as it is asked for, however many stand.
+///
+/// The activations on the activation stack are walked from the top down to the
+/// run's floor (`ScopeCursor::lies_above`): the activations below belong to the
+/// host's sends that started this run, which the stop does not show. An
+/// activation whose sender is suspended -- the stress mode `SUSPEND_FRAMES`
+/// suspends every activation of the run into its frame object and resumes the
+/// top one -- returns to that frame rather than to the one below it, and the
+/// walk goes on through the senders the suspended frames name
+/// (`ScopeCursor::sender`) until one names none. That chain stays within
 /// the run: only the run's own safepoint suspends, only its activations
 /// at its floor or above, and the lowest of them names no sender, since it
-/// returns below the floor. Walked once per stop, which pushes and pops
-/// nothing, so that reading every frame's variables costs the stack's
-/// depth, not its square.
+/// returns below the floor.
 ///
-/// A floor of 0 walks every run's frames: an activation whose sender is
-/// suspended was resumed above the activations below the suspending run's
-/// floor, so the walk goes on from the one below it once the suspended
-/// chain ends -- below the floor of a stop, which ends the walk there.
-pub(crate) fn frames(mutator: &Mutator<'_>, floor: usize) -> Vec<StackFrame> {
-    let heap = &mutator.heap;
-    let mut frames = Vec::new();
-    let mut next = heap.top_activation();
-    while let Some(activation) = next {
-        if heap.activation_position(activation) < floor {
-            break;
+/// The outermost position as the floor walks every run's frames: an
+/// activation whose sender is suspended was resumed above the activations
+/// below the suspending run's floor, so the walk goes on from the one below
+/// it once the suspended chain ends -- below the floor of a stop, which
+/// ends the walk there.
+pub(crate) struct RunFrames {
+    floor: StackPosition,
+    /// Those walked to so far, whose names stay theirs while the program is
+    /// stopped, since nothing pushes or pops.
+    known: Vec<StackFrame>,
+    /// The index of the last of `known` that lies on the stack.
+    lowest: Option<usize>,
+    /// Whether `known` holds them all.
+    ended: bool,
+}
+
+impl RunFrames {
+    /// Those of the run whose base lies at `floor`.
+    pub(crate) fn above(floor: StackPosition) -> RunFrames {
+        RunFrames {
+            floor,
+            known: Vec::new(),
+            lowest: None,
+            ended: false,
         }
-        frames.push(StackFrame::Running(activation));
-        let mut suspended = heap.activation_suspended_sender(activation);
-        while let Some(frame) = suspended {
-            debug_assert!(
-                heap.frame_is_suspended(frame),
-                "internal: a suspended activation's sender is suspended until it returns to it"
-            );
-            frames.push(StackFrame::Suspended(
-                heap.stash(Value::object(heap.frame_object(frame))),
-            ));
-            suspended = heap.frame_sender(frame);
-        }
-        next = heap.activation_sender(activation);
     }
-    frames
+
+    /// `frame` alone, for a test.
+    #[cfg(test)]
+    pub(crate) fn only(frame: StackFrame) -> RunFrames {
+        RunFrames {
+            floor: StackPosition::OUTERMOST,
+            known: vec![frame],
+            lowest: Some(0),
+            ended: true,
+        }
+    }
+
+    /// The frame at `index`, read where it stands; `None` past the last.
+    pub(crate) fn get(&mut self, mutator: &mut Mutator<'_>, index: usize) -> Option<&StackFrame> {
+        self.walk_to(mutator, index);
+        let frame = self.known.get(index)?;
+        frame.found(mutator);
+        Some(frame)
+    }
+
+    /// Walks on until the frame at `index` is known, or none is left.
+    fn walk_to(&mut self, mutator: &mut Mutator<'_>, index: usize) {
+        while self.known.len() <= index && !self.ended {
+            match self.next(mutator) {
+                Some(scope) => {
+                    if scope.name().is_some() {
+                        self.lowest = Some(self.known.len());
+                    }
+                    self.known.push(StackFrame::of_scope(&mutator.heap, scope));
+                }
+                None => self.ended = true,
+            }
+        }
+        #[cfg(debug_assertions)]
+        if self.ended && self.floor != StackPosition::OUTERMOST {
+            let counted = counted_frames(mutator);
+            assert!(
+                counted.is_none_or(|counted| counted == self.known.len()),
+                "internal: {counted:?} frames are counted of a run of {}",
+                self.known.len()
+            );
+        }
+    }
+
+    /// The frame below the last of `known`.
+    fn next<'gc>(&self, mutator: &mut Mutator<'gc>) -> Option<ScopeCursor<'gc>> {
+        let below = match (self.known.last(), self.lowest) {
+            (Some(last), Some(lowest)) => {
+                let last = last.found(mutator);
+                if let Some(sender) = held::sender(mutator, last)
+                    && let Scope::Suspended(frame) = sender.scope()
+                {
+                    debug_assert!(
+                        mutator.heap.frame_is_suspended(frame),
+                        "internal: a suspended activation's sender is suspended until it \
+                         returns to it"
+                    );
+                    return Some(sender);
+                }
+                let lowest = self.known[lowest].found(mutator);
+                held::make_sender_readable(mutator, lowest);
+                lowest.below(&mutator.heap)
+            }
+            _ => ScopeCursor::innermost(&mutator.heap),
+        };
+        below.filter(|scope| scope.lies_above(&mutator.heap, self.floor))
+    }
+
+    /// How many there are.
+    pub(crate) fn count(&mut self, mutator: &mut Mutator<'_>) -> usize {
+        if !self.ended {
+            if let Some(counted) = counted_frames(mutator) {
+                return counted;
+            }
+            self.walk_to(mutator, usize::MAX);
+        }
+        self.known.len()
+    }
+
+    /// Whether the frames known so far still have their names once an
+    /// evaluation ran, whose begin found the stop at `stood`: a frame that was
+    /// suspended or made the interpreter's meanwhile has another, and those
+    /// below it with it. Only the frames next to the interpreter's topmost are
+    /// ever made its own, so that the first stretch that stands says it of all.
+    pub(crate) fn stand_as(&self, mutator: &Mutator<'_>, stood: StoppedAt) -> bool {
+        mutator.heap.suspension_count() == 0 && StoppedAt::now(mutator) == stood
+    }
+}
+
+/// Where the program stands stopped: its topmost frame, and the compiled frames
+/// that stand below frames of the interpreter's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoppedAt {
+    top: Option<RunningScope>,
+    held: Option<(usize, PhysicalFrame)>,
+}
+
+impl StoppedAt {
+    pub(crate) fn now(mutator: &Mutator<'_>) -> StoppedAt {
+        StoppedAt {
+            top: ScopeCursor::innermost(&mutator.heap).and_then(ScopeCursor::name),
+            held: held::innermost_held(mutator),
+        }
+    }
+}
+
+/// How many frames the innermost run has, by the count of the depth limit, which
+/// each push raises and each return lowers wherever it is made: `None` where that
+/// is not their number, while an activation the limit does not count may run
+/// (`Heap::note_uncounted`), or one is suspended, which may be no frame of this
+/// run.
+fn counted_frames(mutator: &Mutator<'_>) -> Option<usize> {
+    let heap = &mutator.heap;
+    let below = mutator.breakpoints.depth_below_run();
+    (!heap.may_hold_uncounted() && heap.suspension_count() == 0)
+        .then(|| heap.counted_depth() - below)
 }
 
 /// The instance of every initializer activation of the stack, innermost
 /// first, an instance whose initializer runs at several levels once for
-/// each, read by the walk `frames` makes with a floor of 0: the
+/// each, read by the walk `RunFrames` makes of every run: the
 /// instances whose construction is still running. An initializer
 /// activation stays on the stack until its factory's `CompleteInstance`
 /// is the next instruction, so no factory runs for an instance without one
@@ -176,19 +261,20 @@ pub(crate) fn frames(mutator: &Mutator<'_>, floor: usize) -> Vec<StackFrame> {
 /// (`r[runtime.install]`); the handles are not kept past the commit that
 /// asks.
 pub(crate) fn constructions_running<'gc>(
-    mutator: &Mutator<'gc>,
+    mutator: &mut Mutator<'gc>,
 ) -> Vec<crate::heap::ObjectReference<'gc>> {
-    let heap = &mutator.heap;
-    frames(mutator, 0)
-        .iter()
-        .filter_map(|frame| {
-            let frame = frame.read(heap);
-            match frame.kind(heap) {
-                ActivationKind::Initializer(..) => frame.receiver(heap).as_object(),
-                _ => None,
-            }
-        })
-        .collect()
+    let mut frames = RunFrames::above(StackPosition::OUTERMOST);
+    let mut constructed = Vec::new();
+    let mut index = 0;
+    while let Some(frame) = frames.get(mutator, index) {
+        let heap = &mutator.heap;
+        let frame = frame.read(heap);
+        if let ActivatedFor::Initializer(..) = frame.activated_for(heap) {
+            constructed.extend(frame.receiver(heap).as_object());
+        }
+        index += 1;
+    }
+    constructed
 }
 
 /// `body_of` for a running activation: what a step floods
@@ -201,20 +287,7 @@ pub(crate) fn running_body(
     Option<BodyOrigin>,
     Option<Rc<BodyMetadata>>,
 ) {
-    body_of(mutator, &StackFrame::Running(activation))
-}
-
-/// `body_of` for an activation suspended into the frame object `frame`
-/// holds: what a step floods for a frame it waits to be resumed.
-pub(crate) fn suspended_body(
-    mutator: &mut Mutator<'_>,
-    frame: &Root,
-) -> (
-    Rc<CompiledCode>,
-    Option<BodyOrigin>,
-    Option<Rc<BodyMetadata>>,
-) {
-    body_of(mutator, &StackFrame::Suspended(frame.clone()))
+    body_of(mutator, &StackFrame::running(activation))
 }
 
 /// The body `frame` runs, which declaration it belongs to, and its
@@ -276,12 +349,11 @@ pub(crate) struct BodyKey {
     current_class: Option<usize>,
 }
 
-/// An `ActivationKind` as a `BodyKey` holds it: a block's closure names
-/// nothing its body's name depends on.
+/// An `ActivatedFor` as a `BodyKey` holds it.
 #[derive(PartialEq, Eq, Hash)]
 enum KindKey {
     Method(Symbol),
-    Closure,
+    Block,
     TopLevel,
     Initializer(usize, InitializerBody),
     SuperclassClause(usize),
@@ -289,17 +361,17 @@ enum KindKey {
 }
 
 /// The key of `frame`, which runs `code`.
-fn body_key<'gc>(heap: &Heap<'gc>, frame: Frame<'gc>, code: &Rc<CompiledCode>) -> BodyKey {
+fn body_key<'gc>(heap: &Heap<'gc>, frame: ScopeCursor<'gc>, code: &Rc<CompiledCode>) -> BodyKey {
     let class_key = |class: ClassReference<'gc>| heap.object_identity_key(class);
-    let kind = match frame.kind(heap) {
-        ActivationKind::Method(selector) => KindKey::Method(selector),
-        ActivationKind::Closure(_) => KindKey::Closure,
-        ActivationKind::TopLevel => KindKey::TopLevel,
-        ActivationKind::Initializer(level, body) => KindKey::Initializer(class_key(level), body),
-        ActivationKind::SuperclassClause(declaring) => {
+    let kind = match frame.activated_for(heap) {
+        ActivatedFor::Method(selector) => KindKey::Method(selector),
+        ActivatedFor::Block => KindKey::Block,
+        ActivatedFor::TopLevel => KindKey::TopLevel,
+        ActivatedFor::Initializer(level, body) => KindKey::Initializer(class_key(level), body),
+        ActivatedFor::SuperclassClause(declaring) => {
             KindKey::SuperclassClause(class_key(declaring))
         }
-        ActivationKind::Factory(class) => KindKey::Factory(class_key(class)),
+        ActivatedFor::Factory(class) => KindKey::Factory(class_key(class)),
     };
     BodyKey {
         code: Rc::as_ptr(code).addr(),
@@ -340,11 +412,9 @@ fn named_body(
 
 /// The frame object of `frame`: a running activation's, reified for it,
 /// or the one a suspended activation lives in.
-pub(crate) fn reified<'gc>(heap: &mut Heap<'gc>, frame: &StackFrame) -> FrameReference<'gc> {
-    match frame.read(heap) {
-        Frame::Running(activation) => heap.reify(activation),
-        Frame::Suspended(frame) => frame,
-    }
+pub(crate) fn reified<'gc>(mutator: &mut Mutator<'gc>, frame: &StackFrame) -> FrameReference<'gc> {
+    let scope = frame.found(mutator);
+    held::reified(mutator, scope)
 }
 
 /// Which declaration's member `frame` runs (`origin_of`), read without
@@ -375,20 +445,26 @@ pub(crate) fn origin_is_shipped(mutator: &Mutator<'_>, origin: Option<&BodyOrigi
 
 /// Whether `frame` is a block's activation.
 pub(crate) fn is_block(heap: &Heap<'_>, frame: &StackFrame) -> bool {
-    matches!(frame.read(heap).kind(heap), ActivationKind::Closure(_))
+    frame.read(heap).runs_a_block(heap)
 }
 
 /// Whether `frame` is a factory's activation, the stack trace's
 /// `FrameKind::Factory`: decided by the frame's kind, which every factory
 /// frame has, with metadata or without it.
 pub(crate) fn is_factory(heap: &Heap<'_>, frame: &StackFrame) -> bool {
-    matches!(frame.read(heap).kind(heap), ActivationKind::Factory(_))
+    matches!(
+        frame.read(heap).activated_for(heap),
+        ActivatedFor::Factory(_)
+    )
 }
 
 /// Whether `frame` is an initializer's activation, which answers its
 /// instance whatever ends it.
 pub(crate) fn is_initializer(heap: &Heap<'_>, frame: &StackFrame) -> bool {
-    matches!(frame.read(heap).kind(heap), ActivationKind::Initializer(..))
+    matches!(
+        frame.read(heap).activated_for(heap),
+        ActivatedFor::Initializer(..)
+    )
 }
 
 /// The body `frame` runs.
@@ -398,8 +474,7 @@ pub(crate) fn code(heap: &Heap<'_>, frame: &StackFrame) -> Rc<CompiledCode> {
 
 /// The program counter `frame` stores: the instruction it goes on from.
 pub(crate) fn program_counter(heap: &Heap<'_>, frame: &StackFrame) -> u32 {
-    u32::try_from(frame.read(heap).program_counter(heap))
-        .expect("internal: a program counter fits its frame word")
+    frame.read(heap).program_counter(heap)
 }
 
 /// The frame `hops` closures' captured frames out from a stopped frame,
@@ -416,6 +491,9 @@ pub(crate) struct OuterFrame {
     /// activation began again, so where it stands says nothing of the
     /// evaluation a block it made before the restart was made in.
     restarted: bool,
+    /// Its entries of inlined blocks' temporaries, by block and name, listed
+    /// at the first ask (`OuterFrame::temporary`).
+    temporaries: OnceCell<HashMap<(Span, Symbol), Vec<VariableEntry>>>,
 }
 
 impl OuterFrame {
@@ -442,74 +520,209 @@ impl OuterFrame {
             })
     }
 
-    /// Whether the frame still runs and stands where its own entry for
-    /// the place `entry` reads it at -- an inlined block's temporary in
-    /// this frame's register or vector -- is in scope: in the block that
-    /// declares it (`VariableEntry::while_its_block_runs`). False once the
-    /// frame returned, for a body without metadata, and for a frame a
-    /// stop restarted, which may stand in a later evaluation of the block
-    /// than the one the reading block was made in.
-    fn stands_in_the_block_of(&self, entry: &VariableEntry) -> bool {
-        if self.restarted {
-            return false;
-        }
-        let (Some(metadata), Some(program_counter)) = (&self.metadata, self.program_counter) else {
-            return false;
+    /// Where the frame keeps the temporary `name` of the inlined block
+    /// `block` for the evaluation a closure it made there was made in.
+    ///
+    /// A frame that lowers the block holds it in its own register or vector,
+    /// which hold whichever evaluation runs now: it answers only while it
+    /// runs, stands in the block and evaluates it at most once per
+    /// activation, so that this evaluation is that one, and never for a
+    /// frame a stop restarted, which may stand in a later evaluation. One
+    /// that was handed the temporary has that evaluation's.
+    fn temporary(&self, block: Span, name: Symbol) -> Temporary {
+        let Some(metadata) = &self.metadata else {
+            return Temporary::Gone;
         };
-        let own = match entry.place {
-            VariablePlace::Outer { register, .. } => VariablePlace::Register(register),
-            VariablePlace::Vector {
-                vector: VectorHolder::Outer { register, .. },
-                slot,
-            } => VariablePlace::Vector {
-                vector: VectorHolder::Register(register),
-                slot,
-            },
-            VariablePlace::Register(_) | VariablePlace::Vector { .. } | VariablePlace::Nowhere => {
-                return false;
+        let temporaries = self.temporaries.get_or_init(|| {
+            let mut temporaries: HashMap<_, Vec<VariableEntry>> = HashMap::new();
+            let enclosing = metadata.enclosing.list();
+            for entry in metadata.variables.iter().cloned().chain(enclosing) {
+                if let Some(block) = entry.block {
+                    temporaries
+                        .entry((block, entry.name))
+                        .or_default()
+                        .push(entry);
+                }
             }
+            temporaries
+        });
+        let entries = temporaries.get(&(block, name));
+        let entries = entries.map_or(&[][..], Vec::as_slice);
+        let Some(first) = entries.first() else {
+            return Temporary::Gone;
         };
-        metadata.variables.iter().any(|candidate| {
-            candidate.depth == 0
-                && candidate.name == entry.name
-                && candidate.place == own
-                && candidate.scope.is_some()
-                && candidate.in_scope_at(program_counter)
-        })
+        if first.depth > 0 {
+            return match first.place {
+                VariablePlace::Maker => Temporary::FurtherOut,
+                _ => Temporary::Held(first.clone()),
+            };
+        }
+        let Some(program_counter) = self.program_counter.filter(|_| !self.restarted) else {
+            return Temporary::Gone;
+        };
+        // A split block's temporary has an entry a copy.
+        entries
+            .iter()
+            .find(|entry| entry.once && entry.in_scope_at(program_counter))
+            .map_or(Temporary::Gone, |entry| Temporary::Held(entry.clone()))
+    }
+}
+
+/// What a frame knows of an inlined block's temporary
+/// (`OuterFrame::temporary`).
+enum Temporary {
+    /// Its own entry says where it is.
+    Held(VariableEntry),
+    /// The frame that made it knows.
+    FurtherOut,
+    /// Nothing holds the evaluation asked for any more.
+    Gone,
+}
+
+/// The frames a stopped frame's closure was made in: the closure's captured
+/// frame, that frame's closure's, and so on (`held::makers`).
+struct Makers<'frame> {
+    stack_frame: &'frame StackFrame,
+    /// Whether each of them, the nearest first, runs a fallback closure's
+    /// body, which no step outward counts.
+    stand_in: Vec<bool>,
+    /// Those read so far, by how many captured frames out each is.
+    read: HashMap<u16, Option<OuterFrame>>,
+}
+
+impl<'frame> Makers<'frame> {
+    fn of_frame(mutator: &mut Mutator<'_>, stack_frame: &'frame StackFrame) -> Makers<'frame> {
+        let scope = stack_frame.read(&mutator.heap);
+        let stand_in = held::makers(mutator, scope)
+            .into_iter()
+            .map_while(|maker| Some(maker.code(&mutator.heap)?.stands_in()))
+            .collect();
+        Makers {
+            stack_frame,
+            stand_in,
+            read: HashMap::new(),
+        }
+    }
+
+    /// How many captured frames out the frame lies that is `steps` steps
+    /// outward of the one `from` captured frames out; `None` where there
+    /// are fewer.
+    fn captured_frames(&self, from: u16, steps: u16) -> Option<u16> {
+        if steps == 0 {
+            return Some(from);
+        }
+        self.stand_in
+            .iter()
+            .zip(1..=u16::MAX)
+            .skip(usize::from(from))
+            .filter(|(stands_in, _)| !**stands_in)
+            .map(|(_, hops)| hops)
+            .nth(usize::from(steps) - 1)
+    }
+
+    /// `entry` as this stop finds it, an entry of the frame `from` captured
+    /// frames out: its depth and its place counted in captured frames of the
+    /// stopped frame. `Nowhere` where a frame of the way is missing.
+    fn found_from(&self, from: u16, entry: VariableEntry) -> VariableEntry {
+        let reach = |steps, register| {
+            self.captured_frames(from, steps)
+                .map(|hops| VariablePlace::Outer { hops, register })
+        };
+        let place = match entry.place {
+            VariablePlace::Register(register) if from == 0 => {
+                Some(VariablePlace::Register(register))
+            }
+            VariablePlace::Register(register) => reach(0, register),
+            VariablePlace::Outer { hops, register } => reach(hops, register),
+            VariablePlace::Vector { vector, slot } => {
+                let vector = match vector {
+                    VectorHolder::Register(register) if from == 0 => {
+                        Some(VectorHolder::Register(register))
+                    }
+                    VectorHolder::Register(register) => Some(VectorHolder::Outer {
+                        hops: from,
+                        register,
+                    }),
+                    VectorHolder::Outer { hops, register } => self
+                        .captured_frames(from, hops)
+                        .map(|hops| VectorHolder::Outer { hops, register }),
+                };
+                vector.map(|vector| VariablePlace::Vector { vector, slot })
+            }
+            VariablePlace::Maker | VariablePlace::Nowhere => None,
+        };
+        let depth = self.captured_frames(from, entry.depth);
+        VariableEntry {
+            depth: depth.unwrap_or(entry.depth),
+            place: place
+                .filter(|_| depth.is_some())
+                .unwrap_or(VariablePlace::Nowhere),
+            ..entry
+        }
+    }
+
+    /// `entry`, one of the stopped frame's own table, as this stop finds it
+    /// (`found_from`); a temporary the frame was not handed is looked for in
+    /// the frames its closure was made in, outward to the first that lowers
+    /// its block or was handed it.
+    fn found(&mut self, mutator: &mut Mutator<'_>, entry: VariableEntry) -> VariableEntry {
+        let (VariablePlace::Maker, Some(block)) = (entry.place, entry.block) else {
+            return self.found_from(0, entry);
+        };
+        for hops in (1..=u16::MAX).take(self.stand_in.len()) {
+            let stack_frame = self.stack_frame;
+            let maker = self
+                .read
+                .entry(hops)
+                .or_insert_with(|| outer_frame(mutator, stack_frame, hops));
+            let held = maker
+                .as_ref()
+                .map_or(Temporary::Gone, |maker| maker.temporary(block, entry.name));
+            match held {
+                Temporary::Held(held) => {
+                    let VariableEntry { depth, place, .. } = self.found_from(hops, held);
+                    return VariableEntry {
+                        depth,
+                        place,
+                        ..entry
+                    };
+                }
+                Temporary::FurtherOut => {}
+                Temporary::Gone => break,
+            }
+        }
+        VariableEntry {
+            place: VariablePlace::Nowhere,
+            ..entry
+        }
     }
 }
 
 /// The variables of `metadata`, the body `stack_frame` runs, the frame
 /// shows where it stands: those in scope at its program counter
-/// (`BodyMetadata::variables_at`), in the table's order, but a temporary
-/// of an inlined block it reads in the frame that lowers the block only
-/// while that frame stands in the block
-/// (`VariableEntry::while_its_block_runs`); where it does not, the entry
-/// `Nowhere` that follows claims the name, shown as not available.
-pub(crate) fn shown_variables<'metadata>(
+/// (`BodyMetadata::variables_at`), in the table's order, each with its depth
+/// and its place counted in closures' captured frames out from this frame.
+/// The table counts steps outward, which pass over the bodies of fallback
+/// closures; a stop knows which of them the frame's closure was made in, and
+/// so where a temporary of an inlined block is which the body was not handed
+/// (`VariablePlace::Maker`): one found nowhere is `Nowhere`, shown as not
+/// available, and claims its name. The scopes it was made in keep a record where
+/// they stand, so that the next stop's variables, and an evaluation's, find them
+/// without the frames between.
+pub(crate) fn shown_variables(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
-    metadata: &'metadata BodyMetadata,
-) -> Vec<&'metadata VariableEntry> {
+    metadata: &BodyMetadata,
+) -> Vec<VariableEntry> {
+    let scope = stack_frame.found(mutator);
+    held::keep_makers_found(mutator, scope);
     let program_counter = program_counter(&mutator.heap, stack_frame);
-    // One frame per depth, asked once for every variable it holds.
-    let mut outer_frames: HashMap<u16, Option<OuterFrame>> = HashMap::new();
-    let mut shown = Vec::new();
-    for entry in metadata.variables_at(program_counter) {
-        if entry.while_its_block_runs {
-            let outer = outer_frames
-                .entry(entry.depth)
-                .or_insert_with(|| outer_frame(mutator, stack_frame, entry.depth));
-            if !outer
-                .as_ref()
-                .is_some_and(|outer| outer.stands_in_the_block_of(entry))
-            {
-                continue;
-            }
-        }
-        shown.push(entry);
-    }
-    shown
+    let mut makers = Makers::of_frame(mutator, stack_frame);
+    metadata
+        .variables_at(program_counter)
+        .into_iter()
+        .map(|entry| makers.found(mutator, entry))
+        .collect()
 }
 
 /// The frame `hops` closures' captured frames out from `frame` (`hops`
@@ -521,30 +734,16 @@ pub(crate) fn outer_frame(
     hops: u16,
 ) -> Option<OuterFrame> {
     let (code, origin, program_counter, restarted) = {
+        let scope = frame.read(&mutator.heap);
+        let makers = held::makers(mutator, scope);
+        let maker = *makers.get(usize::from(hops).checked_sub(1)?)?;
         let heap = &mutator.heap;
-        let mut target = frame.read(heap).captured(heap)?;
-        for _ in 1..hops {
-            target = heap.frame_captured(target)?;
-        }
-        let restarted = mutator.breakpoints.restarted.holds(heap, target);
-        let code = heap.frame_code(target)?;
-        let (read, program_counter) = match heap.frame_activation(target) {
-            Some(activation) => (
-                Frame::Running(activation),
-                Some(heap.activation_program_counter(activation)),
-            ),
-            // A frame object names its kind and class alike whether its
-            // activation is suspended or returned.
-            None => (
-                Frame::Suspended(target),
-                heap.frame_is_suspended(target)
-                    .then(|| heap.frame_stored_program_counter(target)),
-            ),
-        };
-        let origin = origin_of(heap, &mutator.debug_metadata.members, read, &code);
-        let program_counter = program_counter.map(|program_counter| {
-            u32::try_from(program_counter).expect("internal: a program counter fits its frame word")
-        });
+        let code = maker.code(heap)?;
+        let scope = maker.scope();
+        let restarted = (scope.object(heap))
+            .is_some_and(|object| mutator.breakpoints.restarted.holds(heap, object));
+        let program_counter = maker.running().map(|scope| scope.program_counter(heap));
+        let origin = origin_of(heap, &mutator.debug_metadata.members, scope, &code);
         (code, origin, program_counter, restarted)
     };
     let metadata = origin
@@ -555,27 +754,32 @@ pub(crate) fn outer_frame(
         metadata,
         program_counter,
         restarted,
+        temporaries: OnceCell::new(),
     })
 }
 
-/// The descriptions of the run's `frames`, innermost first, every frame
-/// whose index `hidden` holds hidden, the innermost placed at its
-/// declaration's header when the stop is its header stop, `at_header`
-/// (decision 12).
+/// The descriptions of `count` of the run's `frames`, innermost first, from the
+/// `start`th, every frame whose index `hidden` holds hidden, the innermost
+/// placed at its declaration's header when the stop is its header stop,
+/// `at_header` (decision 12).
 pub(crate) fn stack_trace(
     mutator: &mut Mutator<'_>,
-    frames: &[StackFrame],
+    frames: &mut RunFrames,
+    (start, count): (usize, usize),
     hidden: Range<usize>,
     at_header: bool,
     values: &mut StopValues,
 ) -> Vec<FrameDescription> {
-    let mut descriptions = Vec::with_capacity(frames.len());
-    for (index, stack_frame) in frames.iter().enumerate() {
+    let mut descriptions = Vec::new();
+    for index in start..start.saturating_add(count) {
+        let Some(stack_frame) = frames.get(mutator, index) else {
+            break;
+        };
         let (code, named) = named_body(mutator, stack_frame, values);
         let heap = &mutator.heap;
         let frame = stack_frame.read(heap);
-        let kind = frame.kind(heap);
-        let program_counter = frame.program_counter(heap);
+        let kind = frame.activated_for(heap);
+        let program_counter = frame.program_counter(heap) as usize;
         let location = named
             .origin
             .as_ref()
@@ -595,9 +799,11 @@ pub(crate) fn stack_trace(
                 location(mutator, origin, metadata, &code, standing)
             });
         let shipped = named.shipped;
-        let receiver = values.describe(mutator, frame.receiver(&mutator.heap), shipped);
+        let kind = frame_kind(kind, named.origin.as_ref());
+        let receiver = held::receiver(mutator, frame);
+        let receiver = values.describe(mutator, receiver, shipped);
         descriptions.push(FrameDescription {
-            kind: frame_kind(kind),
+            kind,
             name: named.name.clone(),
             program_counter,
             source: code.source,
@@ -612,67 +818,73 @@ pub(crate) fn stack_trace(
 
 /// The name of `frame`, which belongs to the declaration `origin` names,
 /// as the stack trace names it (`frame_name`).
-fn name_of<'gc>(mutator: &Mutator<'gc>, frame: Frame<'gc>, origin: Option<&BodyOrigin>) -> String {
+fn name_of<'gc>(
+    mutator: &Mutator<'gc>,
+    frame: ScopeCursor<'gc>,
+    origin: Option<&BodyOrigin>,
+) -> String {
     let heap = &mutator.heap;
     let owner = origin.and_then(|origin| qualified_name(mutator, &origin.mixin));
     frame_name(
         heap,
-        frame.kind(heap),
+        frame.activated_for(heap),
         origin,
         owner,
         frame.current_class(heap),
     )
 }
 
-/// The code of the frame at index `frame` of the stack trace
+/// The code of `stack_frame`, a frame of the stack trace
 /// (`Command::FrameCode`): its body named as the stack trace names the
-/// frame, its bytecode marked at the program counter the frame stores,
+/// frame, its bytecode marked at the program counter the frame stands at,
 /// and, for a running frame stopped in machine code, the listing of the
 /// code a return to it resumes (`jit::frame_code_listing`). A suspended
 /// frame goes on interpreted whenever it is resumed: its suspension keeps
-/// no compiled bit. `None` past the stack.
-pub(crate) fn frame_code(
-    mutator: &Mutator<'_>,
-    frames: &[StackFrame],
-    frame: usize,
-) -> Option<Event> {
-    let stack_frame = frames.get(frame)?;
-    let (body, bytecode, activation) = {
-        let heap = &mutator.heap;
-        let read = stack_frame.read(heap);
-        let code = read.code(heap);
-        let origin = origin_of(heap, &mutator.debug_metadata.members, read, &code);
-        let body = name_of(mutator, read, origin.as_ref());
-        let program_counter = program_counter(heap, stack_frame);
-        let bytecode = crate::bytecode::disassemble_marked(&code, &body, Some(program_counter));
-        let activation = match read {
-            Frame::Running(activation) if heap.activation_is_compiled(activation) => {
-                Some(activation)
-            }
-            Frame::Running(_) | Frame::Suspended(_) => None,
-        };
-        (body, bytecode, activation)
+/// no compiled bit.
+pub(crate) fn frame_code<'gc>(mutator: &Mutator<'gc>, stack_frame: &StackFrame) -> Event {
+    let heap = &mutator.heap;
+    let read = stack_frame.read(heap);
+    let named = |scope: ScopeCursor<'gc>| {
+        let origin = origin_of(
+            heap,
+            &mutator.debug_metadata.members,
+            scope,
+            &scope.code(heap),
+        );
+        name_of(mutator, scope, origin.as_ref())
     };
-    let machine = activation
-        .and_then(|activation| crate::jit::frame_code_listing(mutator, activation, &body))
-        .map(Box::new);
-    Some(Event::FrameCode {
+    let body = named(read);
+    let program_counter = Some(program_counter(heap, stack_frame));
+    let bytecode = crate::bytecode::disassemble_marked(&read.code(heap), &body, program_counter);
+    let machine = crate::jit::frame_code_listing(mutator, read, &body, named).map(Box::new);
+    Event::FrameCode {
         body,
         bytecode,
         machine,
-    })
+    }
 }
 
-fn frame_kind(kind: ActivationKind<'_>) -> FrameKind {
+/// What a frame of `kind`, whose body belongs to `origin`, runs, a method by
+/// the selector its name takes (`frame_name`).
+fn frame_kind(kind: ActivatedFor<'_>, origin: Option<&BodyOrigin>) -> FrameKind {
     match kind {
-        ActivationKind::Method(selector) => FrameKind::Method {
-            selector: selector.to_string(),
+        ActivatedFor::Method(sent) => FrameKind::Method {
+            selector: named_selector(sent, origin).to_string(),
         },
-        ActivationKind::Closure(_) => FrameKind::Block,
-        ActivationKind::Initializer(..) => FrameKind::Initializer,
-        ActivationKind::SuperclassClause(_) => FrameKind::SuperclassClause,
-        ActivationKind::Factory(_) => FrameKind::Factory,
-        ActivationKind::TopLevel => FrameKind::TopLevel,
+        ActivatedFor::Block => FrameKind::Block,
+        ActivatedFor::Initializer(..) => FrameKind::Initializer,
+        ActivatedFor::SuperclassClause(_) => FrameKind::SuperclassClause,
+        ActivatedFor::Factory(_) => FrameKind::Factory,
+        ActivatedFor::TopLevel => FrameKind::TopLevel,
+    }
+}
+
+/// The selector a method's frame sent `sent` is named by: its origin's
+/// (`method_running`), or `sent` where it has none.
+fn named_selector(sent: Symbol, origin: Option<&BodyOrigin>) -> Symbol {
+    match origin.map(|origin| &origin.member) {
+        Some(Member::Method(selector)) => *selector,
+        _ => sent,
     }
 }
 
@@ -691,7 +903,7 @@ fn frame_kind(kind: ActivationKind<'_>) -> FrameKind {
 fn origin_of<'gc>(
     heap: &Heap<'gc>,
     members: &MemberIndexes,
-    frame: Frame<'gc>,
+    frame: ScopeCursor<'gc>,
     code: &Rc<CompiledCode>,
 ) -> Option<BodyOrigin> {
     let level_mixin = |class: ClassReference<'gc>| {
@@ -706,21 +918,16 @@ fn origin_of<'gc>(
             .cloned()
             .or_else(|| level_mixin(class))
     };
-    match frame.kind(heap) {
-        ActivationKind::Method(selector) => {
-            let current = level_mixin(frame.current_class(heap)?)?;
-            let mixin = running_version(heap, &current, |version| {
-                version
-                    .compiled_method(selector)
-                    .is_some_and(|method| Rc::ptr_eq(&method.code, code))
-            })
-            .unwrap_or(current);
+    match frame.activated_for(heap) {
+        ActivatedFor::Method(selector) => {
+            let (mixin, selector) =
+                method_running(heap, members, frame.current_class(heap)?, selector, code)?;
             Some(BodyOrigin {
                 mixin,
                 member: Member::Method(selector),
             })
         }
-        ActivationKind::Initializer(level, body) => {
+        ActivatedFor::Initializer(level, body) => {
             let current = heap.initializer_mixin(level, body)?;
             let mixin = running_version(heap, &current, |version| {
                 body.code_of(version)
@@ -732,7 +939,7 @@ fn origin_of<'gc>(
                 member: Member::Initializer(body),
             })
         }
-        ActivationKind::SuperclassClause(declaring) => {
+        ActivatedFor::SuperclassClause(declaring) => {
             let mut index = 0;
             let mixin = heap
                 .nested_mixins(&level_mixin(declaring)?)
@@ -757,11 +964,11 @@ fn origin_of<'gc>(
                 member: Member::Clause(index),
             })
         }
-        ActivationKind::Factory(class) => Some(BodyOrigin {
+        ActivatedFor::Factory(class) => Some(BodyOrigin {
             mixin: declaration(class)?,
             member: Member::Factory,
         }),
-        ActivationKind::Closure(_) => {
+        ActivatedFor::Block => {
             let class = frame.current_class(heap)?;
             let body_less = heap.class_body_less_declaration(class).cloned();
             body_less
@@ -780,8 +987,39 @@ fn origin_of<'gc>(
                 })
                 .or_else(|| clause_block_origin(heap, members, &level_mixin(class)?, code))
         }
-        ActivationKind::TopLevel => None,
+        ActivatedFor::TopLevel => None,
     }
+}
+
+/// The method an activation on the level `class`, sent `sent`, runs the body
+/// `code` of: the version of the level's mixin that holds it
+/// (`running_version`) and the selector every name of the frame takes, the
+/// one its blocks are named by (`MemberIndexes::member_holding`). That is
+/// `sent` but where an image names one body by several selectors: a frame
+/// object names the method the body was registered with, not the send, so only
+/// an order of the selectors names a frame alike running and suspended. The
+/// current version and `sent` where no version holds the body so. `None` for a
+/// class without an application. Two lookups for a body of the current
+/// version, once its index is built, never a walk of the class's methods.
+pub(crate) fn method_running<'gc>(
+    heap: &Heap<'gc>,
+    members: &MemberIndexes,
+    class: ClassReference<'gc>,
+    sent: Symbol,
+    code: &Rc<CompiledCode>,
+) -> Option<(Rc<Mixin>, Symbol)> {
+    let current = Rc::clone(&heap.class_application(class)?.mixin);
+    let holding = running_version(heap, &current, |version| {
+        version
+            .compiled_method(sent)
+            .is_some_and(|method| Rc::ptr_eq(&method.code, code))
+    });
+    let mixin = holding.unwrap_or(current);
+    let selector = match members.member_holding(&mixin, code) {
+        Some(Member::Method(selector)) => selector,
+        _ => sent,
+    };
+    Some((mixin, selector))
 }
 
 /// The origin of a block a superclass clause creates, a block of a
@@ -839,15 +1077,15 @@ fn running_version(
         .cloned()
 }
 
-/// The member holding each body of each mixin version a closure frame was
-/// placed in (`origin_of`), built once per version on its first ask: a
-/// stop then costs its frames, never a walk of every member's family of
-/// the level for each closure frame. Kept by the debugger's metadata cache
-/// (`Cache::members`), each version held weakly, so that its index goes
-/// with it and its address is no other mixin's while the index lives. A
-/// version never changes once built -- an install builds a new one -- so
-/// an index is never stale; the cache clears it at every install with the
-/// rest.
+/// The member holding each body of each mixin version a closure's or a
+/// method's frame was placed in (`origin_of`, `method_running`), built once per
+/// version on its first ask, a debugger's or an activation's text's: a stop
+/// then costs its frames, never a walk of every member's family of the level
+/// for each of them. Kept by the metadata cache (`Cache::members`), each
+/// version held weakly, so that its index goes with it and its address is no
+/// other mixin's while the index lives. A version never changes once built --
+/// an install builds a new one -- so an index is never stale; the cache clears
+/// it at every install with the rest.
 #[derive(Default)]
 pub(crate) struct MemberIndexes {
     /// Each version's index, by the version's address.
@@ -871,7 +1109,8 @@ const FIRST_PRUNE: usize = 256;
 impl MemberIndexes {
     /// The member of `mixin` whose family -- its body and the blocks it
     /// creates, transitively -- holds `code`: the first, in the order
-    /// methods, initializer bodies, superclass clause, whose family does.
+    /// methods as the source writes them, initializer bodies, superclass
+    /// clause, whose family does.
     pub(crate) fn member_holding(
         &self,
         mixin: &Rc<Mixin>,
@@ -916,9 +1155,9 @@ impl MemberIndexes {
 /// image's bodies may nest deeper than any text bounds.
 fn index_members(mixin: &Mixin) -> IdentityMap<usize, Member> {
     let mut roots: Vec<(Rc<CompiledCode>, Member)> = Vec::new();
-    for (selector, entry) in &mixin.methods {
+    for (selector, entry) in mixin.methods_in_source_order() {
         if let MethodEntry::Compiled(method) = entry {
-            roots.push((Rc::clone(&method.code), Member::Method(*selector)));
+            roots.push((Rc::clone(&method.code), Member::Method(selector)));
         }
     }
     for kind in [
@@ -968,11 +1207,11 @@ fn for_each_in_family(root: Rc<CompiledCode>, mut visit: impl FnMut(usize)) {
 /// oracle in the tests.
 #[cfg(test)]
 fn member_holding_by_walk(mixin: &Mixin, code: &Rc<CompiledCode>) -> Option<Member> {
-    for (selector, entry) in &mixin.methods {
+    for (selector, entry) in mixin.methods_in_source_order() {
         if let MethodEntry::Compiled(method) = entry
             && family_holds(&method.code, code)
         {
-            return Some(Member::Method(*selector));
+            return Some(Member::Method(selector));
         }
     }
     for kind in [
@@ -1030,7 +1269,7 @@ fn family_holds(root: &Rc<CompiledCode>, code: &Rc<CompiledCode>) -> bool {
 /// its origin's mixin where no heap registered it, which name no module.
 pub(crate) fn frame_name<'gc>(
     heap: &Heap<'gc>,
-    kind: ActivationKind<'gc>,
+    kind: ActivatedFor<'gc>,
     origin: Option<&BodyOrigin>,
     qualified: Option<String>,
     class: Option<ClassReference<'gc>>,
@@ -1043,8 +1282,10 @@ pub(crate) fn frame_name<'gc>(
     let named_as =
         |body: InitializerBody| origin.map_or(body, |origin| body.named_as(&origin.mixin));
     match kind {
-        ActivationKind::Method(selector) => format!("{owner}>>{selector}"),
-        ActivationKind::Closure(_) => match origin.map(|origin| &origin.member) {
+        ActivatedFor::Method(sent) => {
+            format!("{owner}>>{}", named_selector(sent, origin))
+        }
+        ActivatedFor::Block => match origin.map(|origin| &origin.member) {
             Some(Member::Method(selector)) => format!("[] in {owner}>>{selector}"),
             Some(Member::Initializer(body)) => {
                 format!("[] in {}", initializer_name(&owner, named_as(*body)))
@@ -1055,8 +1296,8 @@ pub(crate) fn frame_name<'gc>(
             ),
             Some(Member::Factory) | None => format!("[] in {owner}"),
         },
-        ActivationKind::Initializer(_, body) => initializer_name(&owner, named_as(body)),
-        ActivationKind::SuperclassClause(_) => match origin.map(|origin| &origin.member) {
+        ActivatedFor::Initializer(_, body) => initializer_name(&owner, named_as(body)),
+        ActivatedFor::SuperclassClause(_) => match origin.map(|origin| &origin.member) {
             Some(Member::Clause(index)) => crate::interpreter::nested::clause_name(&owner, *index),
             // A body no version of the declaration holds yet -- the
             // install's fresh clause bodies while it evaluates them -- does
@@ -1064,13 +1305,13 @@ pub(crate) fn frame_name<'gc>(
             // clauses together rather than for one it may not be.
             _ => format!("{owner} inheritance clause"),
         },
-        ActivationKind::Factory(_) => {
+        ActivatedFor::Factory(_) => {
             let selector = crate::mixin::factory_entry_selector(
                 origin.and_then(|origin| origin.mixin.factory),
             );
             format!("{owner} class>>{selector}")
         }
-        ActivationKind::TopLevel => String::from("top level"),
+        ActivatedFor::TopLevel => String::from("top level"),
     }
 }
 
@@ -1257,83 +1498,72 @@ fn one_line(text: &str) -> String {
     format!("{} … {}", head.trim_end(), tail.trim_start())
 }
 
-/// The variables of the frame at index `frame` of the stack trace, `None`
-/// past the stack: `self`, then, with the body's metadata, each named
-/// variable once, the innermost of a name, read where it lives
+/// The variables of `stack_frame`: `self`, then, with the body's metadata, each
+/// named variable once, the innermost of a name, read where it lives
 /// (`named_variables`); without it, each argument and each register below
 /// the first scratch register (`numbered_variables`). A shipped frame's
 /// are withheld, its outer variables too.
 pub(crate) fn variables(
     mutator: &mut Mutator<'_>,
-    frames: &[StackFrame],
-    frame: usize,
+    stack_frame: &StackFrame,
     values: &mut StopValues,
-) -> Option<Vec<Variable>> {
-    let stack_frame = frames.get(frame)?;
+) -> Vec<Variable> {
     let (code, named) = named_body(mutator, stack_frame, values);
     let shipped = named.shipped;
     let shown = named
         .metadata
         .as_deref()
         .map(|metadata| shown_variables(mutator, stack_frame, metadata));
-    let read = read_values(&mutator.heap, stack_frame, &code, shown.as_deref());
-    Some(
-        read.into_iter()
-            .map(|(name, value)| Variable {
-                name,
-                value: value.map_or(VariableValue::Unavailable, |value| {
-                    VariableValue::Shown(values.describe(mutator, value, shipped))
-                }),
-            })
-            .collect(),
-    )
+    let read = read_values(mutator, stack_frame, &code, shown.as_deref());
+    read.into_iter()
+        .map(|(name, value)| Variable {
+            name,
+            value: value.map_or(VariableValue::Unavailable, |value| {
+                VariableValue::Shown(values.describe(mutator, value, shipped))
+            }),
+        })
+        .collect()
 }
 
 /// A variable of a frame, by name, and its value; `None` where it lives
 /// nowhere any more.
 pub(crate) type NamedValue<'gc> = (String, Option<Value<'gc>>);
 
-/// The variables of the frame at index `frame` of the stack trace, as
-/// `variables` shows them, each named and read where it lives -- `None`
-/// for one that lives nowhere any more -- and whether the frame runs a
-/// shipped body; `None` past the stack. What the memory view reads a
-/// frame by, so that a referrer on the stack is a variable this view
-/// shows (`memory::referrers`).
+/// The variables of `stack_frame`, as `variables` shows them, each named and
+/// read where it lives -- `None` for one that lives nowhere any more -- and the
+/// frame's name. What the memory view reads a frame by, so that a referrer on
+/// the stack is a variable this view shows (`memory::referrers`).
 pub(crate) fn frame_values<'gc>(
     mutator: &mut Mutator<'gc>,
-    frames: &[StackFrame],
-    frame: usize,
-) -> Option<(bool, Vec<NamedValue<'gc>>)> {
-    let stack_frame = frames.get(frame)?;
-    let (code, origin, metadata) = body_of(mutator, stack_frame);
-    let shipped = origin_is_shipped(mutator, origin.as_ref());
-    let shown = metadata
+    stack_frame: &StackFrame,
+    values: &mut StopValues,
+) -> (String, Vec<NamedValue<'gc>>) {
+    let (code, named) = named_body(mutator, stack_frame, values);
+    let shown = named
+        .metadata
         .as_deref()
         .map(|metadata| shown_variables(mutator, stack_frame, metadata));
-    let read = read_values(&mutator.heap, stack_frame, &code, shown.as_deref());
-    Some((shipped, read))
+    let read = read_values(mutator, stack_frame, &code, shown.as_deref());
+    (named.name.clone(), read)
 }
 
 /// The variables of `stack_frame`, which runs `code`, named by `shown`,
 /// the entries of its metadata it shows (`shown_variables`), where it has
 /// some, as `frame_values` reads them.
 fn read_values<'gc>(
-    heap: &Heap<'gc>,
+    mutator: &mut Mutator<'gc>,
     stack_frame: &StackFrame,
-    code: &CompiledCode,
-    shown: Option<&[&VariableEntry]>,
+    code: &Rc<CompiledCode>,
+    shown: Option<&[VariableEntry]>,
 ) -> Vec<NamedValue<'gc>> {
-    with_reader(heap, stack_frame, code, |reader| {
-        let mut read = vec![(
-            String::from("self"),
-            Some(reader.frame.receiver(reader.heap)),
-        )];
-        match shown {
-            Some(shown) => named_variables(reader, shown, &mut read),
-            None => numbered_variables(reader, &mut read),
-        }
-        read
-    })
+    let mut reader = Reader::of_frame(mutator, stack_frame, code);
+    let receiver = held::receiver(reader.mutator, reader.frame);
+    let mut read = vec![(String::from("self"), Some(receiver))];
+    match shown {
+        Some(shown) => named_variables(&mut reader, shown, &mut read),
+        None => numbered_variables(&mut reader, &mut read),
+    }
+    read
 }
 
 /// Whether the variable at `place` of `stack_frame` is a vector variable
@@ -1341,18 +1571,15 @@ fn read_values<'gc>(
 /// reads it, is nil, the frame stopped before its `MakeVector`. A holder
 /// not available is no such case -- the variable lives nowhere any more.
 pub(crate) fn vector_not_made(
-    heap: &Heap<'_>,
+    mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     place: VariablePlace,
 ) -> bool {
     let VariablePlace::Vector { vector, .. } = place else {
         return false;
     };
-    let code = code(heap, stack_frame);
-    let holder = with_reader(heap, stack_frame, &code, |reader| match vector {
-        VectorHolder::Register(register) => reader.own(register),
-        VectorHolder::Outer { hops, register } => reader.outer(hops, register),
-    });
+    let code = code(&mutator.heap, stack_frame);
+    let holder = Reader::of_frame(mutator, stack_frame, &code).vector(vector);
     holder.is_some_and(|holder| holder.is_nil())
 }
 
@@ -1360,13 +1587,23 @@ pub(crate) fn vector_not_made(
 /// the variables view reads it (`Reader::place`): `false` for one the view
 /// shows as not available, which an evaluation refuses to read or write.
 pub(crate) fn available(
-    heap: &Heap<'_>,
+    mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     places: impl Iterator<Item = VariablePlace>,
 ) -> Vec<bool> {
+    let code = code(&mutator.heap, stack_frame);
+    let mut reader = Reader::of_frame(mutator, stack_frame, &code);
+    places.map(|place| reader.is_available(place)).collect()
+}
+
+/// Whether `stack_frame` still holds everything a restart begins it with
+/// (`interpreter::unwind::can_start_again`).
+pub(crate) fn can_start_again(heap: &Heap<'_>, stack_frame: &StackFrame) -> bool {
     let code = code(heap, stack_frame);
-    with_reader(heap, stack_frame, &code, |reader| {
-        places.map(|place| reader.place(place).is_some()).collect()
+    let frame = stack_frame.read(heap);
+    let program_counter = frame.program_counter(heap) as usize;
+    crate::interpreter::unwind::can_start_again(&code, program_counter, |register| {
+        frame.holds(heap, register)
     })
 }
 
@@ -1393,54 +1630,51 @@ pub(crate) fn code_is_shipped(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) ->
     Some(module_is_shipped(mutator, &holder).unwrap_or(true))
 }
 
-/// Answers what `read` answers with the reader of `stack_frame`, which
-/// runs `code`: the frame read where it stands, and the registers the
-/// leftover analysis finds tainted before its stored program counter.
-fn with_reader<'gc, T>(
-    heap: &Heap<'gc>,
-    stack_frame: &StackFrame,
-    code: &CompiledCode,
-    read: impl FnOnce(&Reader<'_, 'gc>) -> T,
-) -> T {
-    let frame = stack_frame.read(heap);
-    let program_counter = u32::try_from(frame.program_counter(heap))
-        .expect("internal: a program counter fits its frame word");
-    let tainted = code.tainted_before(program_counter).to_vec();
-    read(&Reader {
-        heap,
-        frame,
-        code,
-        tainted: &tainted,
-    })
-}
-
 /// What reads one stopped frame's variables.
 struct Reader<'reader, 'gc> {
-    heap: &'reader Heap<'gc>,
-    frame: Frame<'gc>,
+    /// Changed only where a frame that stands holds a value its code made no
+    /// object of (`held::shown`).
+    mutator: &'reader mut Mutator<'gc>,
+    frame: ScopeCursor<'gc>,
     code: &'reader CompiledCode,
-    /// The registers tainted before the frame's stored program counter
-    /// (`CompiledCode::tainted_before`): the leftover analysis's, with the
-    /// temporaries of every inlined block whose evaluation the frame does
-    /// not stand in.
-    tainted: &'reader [Range<u16>],
+    /// The scopes the frame's block was made in (`held::makers`).
+    makers: Vec<MadeIn<'gc>>,
 }
 
-impl<'gc> Reader<'_, 'gc> {
+impl<'reader, 'gc> Reader<'reader, 'gc> {
+    /// The reader of `stack_frame`, which runs `code`.
+    fn of_frame(
+        mutator: &'reader mut Mutator<'gc>,
+        stack_frame: &StackFrame,
+        code: &'reader CompiledCode,
+    ) -> Reader<'reader, 'gc> {
+        let frame = stack_frame.read(&mutator.heap);
+        let makers = held::makers(mutator, frame);
+        Reader {
+            mutator,
+            frame,
+            code,
+            makers,
+        }
+    }
+
     /// Register `register` of the frame itself, if it is a named one --
     /// an argument, or one past the header's numbers and below the first
-    /// scratch register -- that is not tainted: the collector's pre-pass
-    /// nils such a register (`Heap::trace_stack`) and a suspension nils it
-    /// in the frame object, since it may hold a word a callee or a popped
+    /// scratch register -- that is not tainted, and was not dropped after
+    /// its last read before a debugger kept every variable
+    /// (`Heap::keeps_every_variable`), or under a stress mode, which never
+    /// does: the collector's pre-pass
+    /// drops such a register (`Heap::trace_stack`) and a suspension drops it
+    /// in the `Array` it copies into, since it may hold a word a callee or a popped
     /// frame left -- a stale handle, or a debug build's poison, whose read
     /// is refused -- or an ended evaluation's object. Below `local_count`
     /// the tainted ones are an inlined block's temporaries outside every
     /// stretch of theirs (`leftovers::with_ended_temporaries`), which the
     /// check keeps the reader from.
-    fn own(&self, register: u16) -> Option<Value<'gc>> {
-        let tainted = self.tainted.iter().any(|range| range.contains(&register));
-        (is_named_register(self.code, register) && !tainted)
-            .then(|| self.frame.register(self.heap, register))
+    fn own(&mut self, register: u16) -> Option<Value<'gc>> {
+        is_named_register(self.code, register)
+            .then(|| held::shown(self.mutator, self.frame, register))
+            .flatten()
     }
 
     /// Register `register` of the frame `hops` closures' captured frames
@@ -1449,62 +1683,80 @@ impl<'gc> Reader<'_, 'gc> {
     /// without keeping them (`Heap::frame_registers_kept`), unless the
     /// closure that hopped to it reads its registers by reference, whose
     /// creation made its activation keep them -- which also vouches for a
-    /// frame an image decoded, whose record says neither.
-    fn outer(&self, hops: u16, register: u16) -> Option<Value<'gc>> {
-        if hops == 0 {
-            return None;
-        }
-        let mut target = self.frame.captured(self.heap)?;
-        let mut hopped_from = None;
-        for _ in 1..hops {
-            hopped_from = Some(self.heap.frame_code(target)?);
-            target = self.heap.frame_captured(target)?;
-        }
-        let reach = hopped_from
-            .as_deref()
-            .map_or(self.code.outer_reach, |code| code.outer_reach);
-        if reach == 0 && !self.heap.frame_registers_kept(target) {
-            return None;
-        }
-        let code = self.heap.frame_code(target)?;
-        if !is_named_register(&code, register) {
-            return None;
-        }
-        // A running frame's registers are its activation's, read only
-        // where the leftover analysis calls them live, as the frame's own.
-        let running_at = match self.heap.frame_activation(target) {
-            Some(activation) => Some(self.heap.activation_program_counter(activation)),
-            None => self
-                .heap
-                .frame_is_suspended(target)
-                .then(|| self.heap.frame_stored_program_counter(target)),
+    /// frame an image decoded, whose record says neither, and whose nil may
+    /// stand for a variable the return dropped, since the record has no word
+    /// for one: such a nil is taken for that where the return would drop it.
+    fn outer(&mut self, hops: u16, register: u16) -> Option<Value<'gc>> {
+        let (maker, code) = self.outward(hops, register)?;
+        // A running frame's registers are read only where the leftover
+        // analysis calls them live, as the frame's own.
+        let value = match maker {
+            MadeIn::Running(scope) => held::shown(self.mutator, scope, register)?,
+            MadeIn::Returned(frame) => self.mutator.heap.frame_held(frame, register)?,
         };
-        if let Some(program_counter) = running_at {
-            let program_counter = u32::try_from(program_counter).ok()?;
-            let tainted = code
-                .tainted_before(program_counter)
+        let heap = &self.mutator.heap;
+        let decoded = !maker.keeps_registers(heap);
+        let dropped = decoded
+            && value.is_nil()
+            && heap
+                .registers_needed_no_more(&code, 0, Asked::Returned)
                 .iter()
                 .any(|range| range.contains(&register));
-            if tainted {
-                return None;
+        (!dropped).then_some(value)
+    }
+
+    /// The scope `outer` reads `register` of, with the body it runs, where that
+    /// one has the register.
+    fn outward(&self, hops: u16, register: u16) -> Option<(MadeIn<'gc>, Rc<CompiledCode>)> {
+        let heap = &self.mutator.heap;
+        let hopped = usize::from(hops).checked_sub(1)?;
+        let maker = *self.makers.get(hopped)?;
+        let mut reach = self.code.outer_reach;
+        for hopped_from in &self.makers[..hopped] {
+            reach = hopped_from.code(heap)?.outer_reach;
+        }
+        let code = maker.code(heap)?;
+        // A block's reach passes through a fallback closure's body, whose
+        // registers its making keeps for nobody (`CompiledCode::retains_for`).
+        if (reach == 0 || code.stands_in()) && !maker.keeps_registers(heap) {
+            return None;
+        }
+        is_named_register(&code, register).then_some((maker, code))
+    }
+
+    /// Whether `place` answers something, asked without the value: the code of a
+    /// frame that stands may have made no object of it.
+    fn is_available(&mut self, place: VariablePlace) -> bool {
+        match place {
+            VariablePlace::Register(register) => {
+                is_named_register(self.code, register)
+                    && self.frame.shows(&self.mutator.heap, register)
+            }
+            VariablePlace::Outer { hops, register } => {
+                let running = self
+                    .outward(hops, register)
+                    .and_then(|(maker, _)| maker.running());
+                match running {
+                    Some(running) => running.shows(&self.mutator.heap, register),
+                    None => self.outer(hops, register).is_some(),
+                }
+            }
+            VariablePlace::Maker | VariablePlace::Nowhere | VariablePlace::Vector { .. } => {
+                self.place(place).is_some()
             }
         }
-        Some(self.heap.frame_local(target, register))
     }
 
     /// The variable at `place`; `None` where it lives nowhere any more:
     /// its register, or its vector's holder, is not available, or its
     /// place is `Nowhere`. A holder that holds no vector yet answers nil.
-    fn place(&self, place: VariablePlace) -> Option<Value<'gc>> {
+    fn place(&mut self, place: VariablePlace) -> Option<Value<'gc>> {
         match place {
-            VariablePlace::Nowhere => None,
+            VariablePlace::Maker | VariablePlace::Nowhere => None,
             VariablePlace::Register(register) => self.own(register),
             VariablePlace::Outer { hops, register } => self.outer(hops, register),
             VariablePlace::Vector { vector, slot } => {
-                let vector = match vector {
-                    VectorHolder::Register(register) => self.own(register),
-                    VectorHolder::Outer { hops, register } => self.outer(hops, register),
-                }?;
+                let vector = self.vector(vector)?;
                 // A frame that has not run its `MakeVector` yet -- stopped
                 // at its push -- holds nil where the vector goes: the
                 // variable is in scope from its start, nil until written
@@ -1512,9 +1764,16 @@ impl<'gc> Reader<'_, 'gc> {
                 if vector.is_nil() {
                     return Some(Value::nil());
                 }
-                self.heap
-                    .array_element(vector.as_object()?, usize::from(slot))
+                (self.mutator.heap).array_element(vector.as_object()?, usize::from(slot))
             }
+        }
+    }
+
+    /// What the holder of a vector holds, read as a variable is.
+    fn vector(&mut self, holder: VectorHolder) -> Option<Value<'gc>> {
+        match holder {
+            VectorHolder::Register(register) => self.own(register),
+            VectorHolder::Outer { hops, register } => self.outer(hops, register),
         }
     }
 }
@@ -1530,8 +1789,8 @@ pub(crate) fn is_named_register(code: &CompiledCode, register: u16) -> bool {
 /// of a name -- the body's own come first -- read where it lives; a
 /// scratch register is never shown (decision 13).
 fn named_variables<'gc>(
-    reader: &Reader<'_, 'gc>,
-    shown: &[&VariableEntry],
+    reader: &mut Reader<'_, 'gc>,
+    shown: &[VariableEntry],
     read: &mut Vec<(String, Option<Value<'gc>>)>,
 ) {
     let mut named: HashSet<_, IdentityBuildHasher> = HashSet::default();
@@ -1547,7 +1806,10 @@ fn named_variables<'gc>(
 /// by number -- an activation's from the activation stack, a suspended
 /// one's from its frame object (`Heap::frame_local`) -- but those the
 /// leftover analysis finds tainted (`Reader::own`).
-fn numbered_variables<'gc>(reader: &Reader<'_, 'gc>, read: &mut Vec<(String, Option<Value<'gc>>)>) {
+fn numbered_variables<'gc>(
+    reader: &mut Reader<'_, 'gc>,
+    read: &mut Vec<(String, Option<Value<'gc>>)>,
+) {
     let code = reader.code;
     let locals = (code.argument_count + HEADER_REGISTERS)..code.local_count;
     for register in (0..code.argument_count).chain(locals) {
@@ -1568,10 +1830,13 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
-    use super::{MemberIndexes, member_holding_by_walk, one_line};
-    use crate::bytecode::CompiledCode;
+    use ns_syntax::Span;
+
+    use super::{Member, MemberIndexes, member_holding_by_walk, one_line};
+    use crate::Symbol;
+    use crate::bytecode::{CodeKind, CompiledCode, Instruction};
     use crate::compiler::Lowering;
-    use crate::mixin::{MethodEntry, Mixin};
+    use crate::mixin::{MethodEntry, Mixin, MixinMethod};
 
     /// Every `.ns` file under `directory`, at any depth.
     fn sources_under(directory: &Path, into: &mut Vec<PathBuf>) {
@@ -1623,13 +1888,75 @@ mod tests {
             .cloned()
             .chain(mixin.clause_codes.iter().cloned()),
         );
+        let mut seen = std::collections::HashSet::new();
         while let Some(body) = pending.pop() {
+            if !seen.insert(Rc::as_ptr(&body).addr()) {
+                continue;
+            }
             pending.extend(
                 body.body()
                     .created_blocks()
                     .map(|block| Rc::clone(block.code)),
             );
             into.push(body);
+        }
+    }
+
+    /// A body two selectors name, as an image may write it, is the member of
+    /// the first of them by text, whichever was interned first: the order a
+    /// method table's symbols are numbered in names no frame.
+    // spec: vm.compiler.boot-path-invisible
+    #[test]
+    fn a_body_two_methods_share_is_named_whatever_was_interned_first() {
+        let body = |start: u32| {
+            Rc::new(CompiledCode::new(
+                CodeKind::Method,
+                vec![Instruction::Return { register: 0 }],
+                0,
+                4,
+                0,
+                Vec::new(),
+                Span::new(start, start + 1),
+            ))
+        };
+        let (shared, earlier) = (body(20), body(10));
+        for selectors in [["bodyA", "bodyB"], ["bodyD", "bodyC"]] {
+            // Interned in this order, so numbered in it.
+            let selectors = selectors.map(Symbol::intern);
+            let mut mixin = Mixin::empty(Symbol::intern("Sharing"));
+            for (selector, code) in [
+                (selectors[0], &shared),
+                (selectors[1], &shared),
+                (Symbol::intern("last"), &earlier),
+            ] {
+                mixin.methods.insert(
+                    selector,
+                    MethodEntry::Compiled(Rc::new(MixinMethod {
+                        selector,
+                        access: ns_syntax::ast::AccessModifier::Public,
+                        argument_count: 0,
+                        declaration: None,
+                        code: Rc::clone(code),
+                        fast_path: std::cell::Cell::new(None),
+                        recognized_fast_path: None,
+                        class_accessor: None,
+                    })),
+                );
+            }
+            let mut by_text = selectors.map(Symbol::as_str);
+            by_text.sort_unstable();
+            let order: Vec<&str> = mixin
+                .methods_in_source_order()
+                .iter()
+                .map(|(selector, _)| selector.as_str())
+                .collect();
+            assert_eq!(order, ["last", by_text[0], by_text[1]]);
+            let member = MemberIndexes::default().member_holding(&Rc::new(mixin), &shared);
+            assert!(
+                matches!(&member, Some(Member::Method(selector)) if selector.as_str() == by_text[0]),
+                "{:?}",
+                by_text
+            );
         }
     }
 

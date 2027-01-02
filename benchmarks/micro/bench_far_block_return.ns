@@ -1,0 +1,31 @@
+/// Two hundred thousand returns out of a block that a method calling itself
+/// hands down forty levels: each cuts the stack back to the block's home, past
+/// some twenty machine frames, since the optimized code holds two levels in a
+/// frame, and never leaves machine code. A slowdown means that the cut pays more
+/// for a frame, or that the calls down became dearer, which
+/// `bench_shallow_recursion` shows too.
+class BenchFarBlockReturn = Object new () (
+  descend: depth do: block = (
+    depth = 0 ifTrue: [^block value: depth].
+    ^(descend: depth - 1 do: block) + 1.
+  )
+
+  find: value = (
+    descend: 40 do: [:found | ^found + value].
+    ^0.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+    |
+    [round < 200000] whileTrue: [
+      sum:: sum + (find: round).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

@@ -17,8 +17,8 @@ agent and the IDE as it is built. Stage 1, tracing, is built: typed events with
 their reasons reported to a sink the host installs (`ns_runtime::trace_events`),
 written by `ns-next run --trace=<categories>`, narrowed by `--trace-filter`,
 passed on by `debug_start` into a trace file of the MCP server's. Stage 2,
-printing code, is built: bytecode, baseline, twin, optimized and optimized twin
-machine code at install and the inlining plan, written by `--print-bytecode`,
+printing code, is built: bytecode, baseline, twin and optimized machine
+code at install and the inlining plan, written by `--print-bytecode`,
 `--print-code` and `--print-inlining`, machine code decoded by `iced-x86` and
 `yaxpeax-arm` in `ns-cli`, and a stopped frame's code through `nsNext/frameCode`
 and `debug_code`. Stage 3, the developer tool in the JetBrains plugin, is built:

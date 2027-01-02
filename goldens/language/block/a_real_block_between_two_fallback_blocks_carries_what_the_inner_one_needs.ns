@@ -1,0 +1,72 @@
+/// A real block in a fallback block, and a conditional in the real block
+/// whose own fallback block uses variables of every frame around it. The
+/// real block outlives the frames that made it, so it carries what the
+/// inner fallback block needs, though it names none of it itself
+/// (docs/design/execution.md, "Fallback blocks").
+///
+/// between: the inner block adds the method's base, 100, and the real
+/// block's own near to the outer fallback block's temporary, 2 by then, and
+/// answers it with 40 added: 144. Run again on its own, with near grown to
+/// 3: 247. The real block run again has a fresh near: 349. returning: a ^
+/// in the inner block returns from the method: 5.
+class ARealBlockBetweenTwoFallbackBlocksCarriesWhatTheInnerOneNeeds = Object new () (
+  class Keeper = Object new (
+    |
+      public last ::= nil.
+    |
+  ) (
+    public ifTrue: block = (
+      last:: block.
+      ^block value.
+    )
+  )
+
+  between: keeper base: base = (
+    |
+      held
+    |
+    keeper ifTrue: [
+      |
+        around ::= 1.
+        untouched ::= 40.
+      |
+      held:: [
+        |
+          near ::= 2.
+        |
+        keeper ifTrue: [
+          around:: around + base + near.
+          near:: near + 1.
+          around + untouched.
+        ].
+      ].
+      around:: around + 1.
+    ].
+    ^held.
+  )
+
+  returning: keeper = (
+    keeper ifTrue: [
+      [keeper ifTrue: [^5]] value.
+      ^6.
+    ].
+    ^7.
+  )
+
+  public main: platform args: arguments = (
+    |
+      keeper = Keeper new.
+      held = between: keeper base: 100.
+      transcript = platform transcript.
+    |
+    transcript
+        show: held value printString;
+        show: ' ';
+        show: keeper last value printString;
+        show: ' ';
+        show: held value printString;
+        newLine;
+        show: (returning: keeper) printString;
+        newLine.
+  )
+)

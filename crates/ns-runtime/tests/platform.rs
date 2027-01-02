@@ -302,6 +302,59 @@ fn both_facets_answer_the_kernels_weak_array() {
     });
 }
 
+/// A host's sends pass the check every other store does: `at:put:` and
+/// `key:` refuse a value it hands them, and take `nil`.
+// spec: runtime.memory.weak
+// spec: runtime.memory.ephemeron
+#[test]
+fn a_host_stores_no_value_weakly() {
+    let mut interpreter = Interpreter::bootstrap();
+    let platform = interpreter.platform();
+    let kernel = expect_ok(
+        interpreter.send(&platform, Symbol::intern("kernel"), &[]),
+        "kernel",
+    );
+    let one = interpreter.stash(Value::small_integer(1));
+    let nil = interpreter.stash(Value::nil());
+    let mut made = Vec::new();
+    for (class, selector, arguments) in [
+        ("WeakArray", "new:", std::slice::from_ref(&one)),
+        ("Ephemeron", "new", &[]),
+    ] {
+        let class = expect_ok(interpreter.send(&kernel, Symbol::intern(class), &[]), class);
+        made.push(expect_ok(
+            interpreter.send(&class, Symbol::intern(selector), arguments),
+            selector,
+        ));
+    }
+    let text = interpreter.enter(|mutator| {
+        let text = Value::object(mutator.new_string("text".to_string()));
+        mutator.stash(text)
+    });
+    for (value, printed) in [(&one, "1"), (&text, "'text'")] {
+        for (holder, selector, arguments) in [
+            (&made[0], "at:put:", vec![one.clone(), value.clone()]),
+            (&made[1], "key:", vec![value.clone()]),
+        ] {
+            match interpreter.send(holder, Symbol::intern(selector), &arguments) {
+                Err(HostSignal::Error(error)) => assert_eq!(
+                    error.message,
+                    format!("{selector} requires an object that is not a value, got {printed}")
+                ),
+                _ => panic!("{selector} took {printed}"),
+            }
+        }
+    }
+    expect_ok(
+        interpreter.send(&made[0], Symbol::intern("at:put:"), &[one, nil.clone()]),
+        "at:put:",
+    );
+    expect_ok(
+        interpreter.send(&made[1], Symbol::intern("key:"), &[nil]),
+        "key:",
+    );
+}
+
 /// `platform kernel WeakMap` and `platform collections WeakMap` are one
 /// class: a second one would be a different class with the same name, whose
 /// instances fail `isKindOf…` and identity comparisons against the other's.

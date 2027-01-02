@@ -1,3 +1,9 @@
+/// Five thousand signals, each made fifty calls above the method that handles
+/// it and returns from it: the calls down, the exception, the search for the
+/// handler over the frames between and the unwind through them. A slowdown that
+/// neither `bench_near_signal` nor `bench_recursion` shows means that the search
+/// or the unwind pays more for a frame, which `bench_far_signal`, five hundred
+/// frames deep, shows more plainly.
 class BenchSignal = Object new (
   |
     n ::= 0.

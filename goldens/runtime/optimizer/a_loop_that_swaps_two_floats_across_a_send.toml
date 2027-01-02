@@ -1,4 +1,5 @@
 rules = ["semantics.number.exact", "vm.machine.raw-area", "vm.machine.optimized-frame-is-interpreters"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 180006.5
 66.5

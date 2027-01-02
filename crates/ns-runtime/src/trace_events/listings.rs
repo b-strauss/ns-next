@@ -82,19 +82,26 @@ pub struct ListedInstruction {
 /// `root` and the blocks it makes, transitively, in the order
 /// `bytecode::disassemble` nests them, each numbered through `names`. A
 /// worklist, not recursion: an image's body chooses how deep its blocks
-/// nest.
+/// nest. A block made again after it was listed is listed there without
+/// its instructions, of which every body has one at least, as the
+/// disassembly writes it (`bytecode::listed_already_line`), so that the
+/// list grows with the `MakeClosure`s and never with the ways to a body.
 fn listed_bodies(
     mutator: &Mutator<'_>,
     names: &mut BodyNames,
     root: &Rc<CompiledCode>,
 ) -> Vec<ListedBody> {
     let mut listed = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut pending = vec![(Rc::clone(root), None)];
     while let Some((code, made_at)) = pending.pop() {
+        let first = seen.insert(Rc::as_ptr(&code).addr());
         let body = names.name(mutator, &code);
         let maker = body.number;
-        let instructions = bytecode::listed_instructions(&code)
+        let instructions = first
+            .then(|| bytecode::listed_instructions(&code))
             .into_iter()
+            .flatten()
             .map(|(index, statement, text)| ListedInstruction {
                 index,
                 statement,
@@ -109,6 +116,9 @@ fn listed_bodies(
             register_count: code.register_count,
             instructions,
         });
+        if !first {
+            continue;
+        }
         let blocks: Vec<(Rc<CompiledCode>, Option<MadeAt>)> = code
             .instructions()
             .iter()

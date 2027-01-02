@@ -1,6 +1,9 @@
-/// Loops the compiler does not inline: the condition and the body are
-/// blocks held in slots, so every `whileTrue:` and `whileFalse:` is a send
-/// to `Closure`'s method, whose own loop sends them `value`.
+/// Two loops of two hundred thousand turns the compiler does not inline: the
+/// condition and the body are blocks held in slots, so that `whileTrue:` and
+/// `whileFalse:` are sends to `Closure`'s methods, whose own loops call them.
+/// Those methods and the three blocks are optimized, each by itself, and two
+/// calls of a block are left at every turn. A slowdown that `bench_loop` does
+/// not show means that calling a block the caller does not know became dearer.
 class BenchWhile = Object new (
   |
     count ::= 0.

@@ -1,0 +1,43 @@
+/// `down:` recurses without end, and each activation sends `nil` a message it
+/// does not understand, handled at once. Near the depth limit the kernel's
+/// `doesNotUnderstand:` takes the limit's reserve, and what it calls runs on past
+/// the limit, in the end above machine code entered at `doesNotUnderstand:`
+/// itself, directly above the activation that holds the reserve. Every error is
+/// answered until `down:` itself is refused.
+class AnErrorSHandlerDeepInTheReserve = Object new () (
+  class Work usingPlatform: platform = Object new (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      answered ::= 0.
+    |
+  ) (
+    ask = (
+      [nil foo] on: kernel MessageNotUnderstood do: [:signalled |
+        answered:: answered + 1.
+        signalled return: nil.
+      ].
+    )
+
+    down: depth = (
+      ask.
+      ^(down: depth + 1) + 1.
+    )
+
+    public run = (
+      1 to: 1000 do: [:each | ask].
+      transcript
+          show: answered printString;
+          newLine.
+      [down: 1] on: Error do: [:error |
+        transcript
+            show: error printString;
+            newLine.
+      ].
+    )
+  )
+
+  public main: platform args: arguments = (
+    (Work usingPlatform: platform) run.
+  )
+)

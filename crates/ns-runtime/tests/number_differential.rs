@@ -3,8 +3,8 @@
 //! machine code computes on a number -- unboxed in a float register, kept
 //! in the raw area across a send, boxed into an `Array` or a slot, checked
 //! at a loop's entry -- is what the interpreter's leaves compute, at the
-//! bounds of every representation a number has; and a number stored into
-//! a `WeakArray` is the very object the frame goes on holding.
+//! bounds of every representation a number has; and a number handed to a
+//! `WeakArray` is refused as itself.
 //!
 //! The methods are drawn from a fixed seed, so a failure is reproducible:
 //! the assertion names the method whose lines differ and prints its
@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ns_runtime::{
-    HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol, ValueKind,
+    HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, StressMode, Symbol,
+    ValueKind,
 };
 
 /// How many methods the program holds.
@@ -29,11 +30,12 @@ const SENDS_PER_METHOD: usize = 3000;
 /// The seed every method is drawn from.
 const SEED: u64 = 0x5EED_F10A_7000_0009;
 
-/// How many methods past `METHOD_COUNT` store into a `WeakArray`, drawn
-/// from a seed of their own so that the others stay as they were.
+/// How many methods past `METHOD_COUNT` hand their numbers to a
+/// `WeakArray`, drawn from a seed of their own so that the others stay as
+/// they were.
 const WEAK_METHOD_COUNT: usize = 40;
 
-/// The seed the methods that store into a `WeakArray` are drawn from.
+/// The seed the methods that hand numbers to a `WeakArray` are drawn from.
 const WEAK_SEED: u64 = 0x5EED_F10A_7000_0010;
 
 /// How many methods the program of loop-carried floats holds
@@ -219,12 +221,11 @@ impl Generator {
         (*self.random.pick(&["0", "0.0", "a", "1.5", "b"])).to_owned()
     }
 
-    /// The body of a method that stores its loop's accumulator into the
-    /// module's `WeakArray` each turn and, past a send of a factory -- a
-    /// frame node, at which a collection may run -- answers whether the
-    /// array holds the very object the accumulator does, and the
-    /// accumulator: a number the code holds unboxed stands for one object,
-    /// which the array keeps while the frame does.
+    /// The body of a method that hands its loop's accumulator to the
+    /// module's `WeakArray` each turn, which refuses every number, and,
+    /// past a send of a factory -- a frame node, at which a collection may
+    /// run -- answers the last refusal's text, which ends in the number
+    /// the array was handed, and the accumulator.
     fn weak_body(&mut self) -> String {
         let names = &["a", "b", "c", "accumulator"];
         let start = self.start();
@@ -233,14 +234,14 @@ impl Generator {
         let operations = self.random.between(2, 6);
         let operand = self.expression(operations - 1, names);
         format!(
-            "    | accumulator ::= {start}. turn ::= 0. |\n    \
+            "    | accumulator ::= {start}. refusal ::= nil. turn ::= 0. |\n    \
              [turn < {turns}] whileTrue: [\n      \
              accumulator:: accumulator {binary} {operand}.\n      \
-             weak at: 1 put: accumulator.\n      \
+             refusal:: self storeWeakly: accumulator.\n      \
              turn:: turn + 1.\n    \
              ].\n    \
              Opaque new.\n    \
-             ^((weak at: 1) == accumulator) printString , ' ' , accumulator printString\n"
+             ^refusal , ' ' , accumulator printString\n"
         )
     }
 
@@ -485,7 +486,7 @@ impl Generator {
 }
 
 /// The generated module, and each method's source by its index, the last
-/// `WEAK_METHOD_COUNT` of them storing into a `WeakArray`. Method
+/// `WEAK_METHOD_COUNT` of them handing numbers to a `WeakArray`. Method
 /// `m<n>:with:with:` is sent by `r<n>:with:with:times:`, which appends a
 /// line whenever the printed result differs from the one before, and by
 /// `d<n>`, which runs it on a few arguments in turn: its first ones most
@@ -635,6 +636,9 @@ fn assemble(
          ) (\n  \
          class Opaque = () ()\n\n\
          {methods}  \
+         storeWeakly: number = (\n    \
+         ^[weak at: 1 put: number. 'accepted'] on: Error do: [:error | error messageText]\n  \
+         )\n\n  \
          warm = (\n    \
          | values = {{'text'. #text. 7. 18446744073709551616. 2.5. 1 / 2. true. false. nil}}. |\n    \
          1 to: 50 do: [:round | values do: [:each | each == each]].\n  \
@@ -658,12 +662,12 @@ fn expect_ok(result: HostResult, what: &str) -> Root {
 /// What the JIT did in a run that a test holds it to.
 struct Done {
     optimized_bodies: u64,
-    eden_full_exits: u64,
+    stands: u64,
 }
 
 /// The lines `source`'s `run` writes, and what the optimizing tier did
-/// meanwhile: optimized under the optimize stress mode where `optimized`
-/// says -- each body optimized at its first spend -- and otherwise
+/// meanwhile: optimized under the stress mode `OPTIMIZE_EARLY` where
+/// `optimized` says -- each body optimized at its first spend -- and otherwise
 /// interpreted. In a debug build eden asks for a scavenge past a few
 /// kilobytes, so that optimized code finds it full often and leaves by
 /// its exit for a full eden, a `Float`'s box (`Node::FloatToTagged`)
@@ -687,9 +691,12 @@ fn run_under(source: &str, optimized: bool, lowering: Lowering) -> (Vec<String>,
 enum Tier {
     /// Interpreted only.
     Interpreted,
-    /// Each body optimized at its first spend, under the optimize stress
-    /// mode.
+    /// Each body optimized at its first spend, under the stress mode
+    /// `OPTIMIZE_EARLY`.
     Forced,
+    /// The same, every safepoint taking the exit, as one that does more than
+    /// collect does.
+    ForcedExiting,
     /// The JIT as a program meets it: a body optimized once its budget
     /// runs out, with the feedback its baseline code gathered by then --
     /// or as the environment's stress modes say.
@@ -710,9 +717,10 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
     // Whatever the environment says: the stress gate runs the suite once
     // with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(optimized);
-    if tier == Tier::Forced {
-        interpreter.set_optimize_stress(true);
+    if matches!(tier, Tier::Forced | Tier::ForcedExiting) {
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
     }
+    interpreter.set_every_safepoint_exits(tier == Tier::ForcedExiting);
     if !optimized {
         // The interpreted run is the oracle: what it prints does not
         // depend on a stress mode, so that it runs plain and the stress
@@ -722,12 +730,12 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
         run_plain(&mut interpreter);
     }
     if optimized {
-        // A body the breakpoint or the step stress mode patched is
-        // neither optimized nor inlined.
+        // A body the stress mode `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched
+        // is neither optimized nor inlined.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
         #[cfg(debug_assertions)]
-        interpreter.set_stress_step(false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
     }
     #[cfg(debug_assertions)]
     interpreter.set_scavenge_threshold(SMALL_EDEN);
@@ -755,7 +763,7 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
     let statistics = interpreter.jit_statistics();
     let done = Done {
         optimized_bodies: statistics.optimized_bodies,
-        eden_full_exits: statistics.eden_full_exits,
+        stands: statistics.stands,
     };
     (lines, done)
 }
@@ -764,16 +772,16 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
 /// says.
 #[cfg(debug_assertions)]
 fn run_plain(interpreter: &mut Interpreter) {
-    interpreter.set_stress_moves(false);
-    interpreter.set_stress_collect(false);
-    interpreter.set_stress_scavenge(false);
-    interpreter.set_stress_suspend(false);
-    interpreter.set_stress_zone(false);
-    interpreter.set_stress_pause(false);
-    interpreter.set_stress_breakpoints(false);
-    interpreter.set_stress_step(false);
-    interpreter.set_stress_caches(false);
-    interpreter.set_stress_install(false);
+    interpreter.set_stress(StressMode::MoveObjects, false);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::CollectNursery, false);
+    interpreter.set_stress(StressMode::SuspendFrames, false);
+    interpreter.set_stress(StressMode::CompactCode, false);
+    interpreter.set_stress(StressMode::PauseDebugger, false);
+    interpreter.set_stress(StressMode::PatchStatements, false);
+    interpreter.set_stress(StressMode::StepDebugger, false);
+    interpreter.set_stress(StressMode::ClearCaches, false);
+    interpreter.set_stress(StressMode::VerifyCaches, false);
 }
 
 /// The bytes eden holds before an allocation asks for a scavenge, in a
@@ -784,9 +792,7 @@ const SMALL_EDEN: usize = 4096;
 /// Whether the environment turns a stress mode on: several empty eden at
 /// every safepoint, or keep code from running long enough to fill it.
 fn a_stress_mode_is_on() -> bool {
-    std::env::vars_os().any(|(name, value)| {
-        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
-    })
+    StressMode::any_is_on_in_environment()
 }
 
 /// The source of the method a line of `lines` before `position` names,
@@ -811,15 +817,21 @@ fn generated_arithmetic_prints_alike_optimized_and_interpreted() {
     let (source, sources) = program();
     let (interpreted, _) = run(&source, false);
     let (optimized, done) = run(&source, true);
-    if let Some(position) = (0..interpreted.len().max(optimized.len()))
-        .find(|position| interpreted.get(*position) != optimized.get(*position))
-    {
-        panic!(
-            "line {position} differs: interpreted {:?}, optimized {:?}\nin\n{}",
-            interpreted.get(position),
-            optimized.get(position),
-            method_at(&interpreted, position, &sources)
-        );
+    let mut runs = vec![optimized];
+    if !a_stress_mode_is_on() {
+        runs.push(run_in(&source, Tier::ForcedExiting, Lowering::Optimized).0);
+    }
+    for optimized in runs {
+        if let Some(position) = (0..interpreted.len().max(optimized.len()))
+            .find(|position| interpreted.get(*position) != optimized.get(*position))
+        {
+            panic!(
+                "line {position} differs: interpreted {:?}, optimized {:?}\nin\n{}",
+                interpreted.get(position),
+                optimized.get(position),
+                method_at(&interpreted, position, &sources)
+            );
+        }
     }
     // The comparison means something only where the methods answered,
     // and were optimized.
@@ -833,12 +845,12 @@ fn generated_arithmetic_prints_alike_optimized_and_interpreted() {
         "{} bodies optimized",
         done.optimized_bodies
     );
-    // The exit for a full eden ran, the boxes of the stored floats among
-    // the allocations that take it (`jit.rs`'s
-    // `an_optimized_float_box_with_eden_full_exits_without_a_trap` pins the
-    // box's alone).
+    // Collections found frames standing, the boxes of the stored floats
+    // among the allocations that find eden full (`jit.rs`'s
+    // `an_optimized_float_box_with_eden_full_takes_no_trap` pins the box's
+    // alone).
     if cfg!(debug_assertions) && !a_stress_mode_is_on() {
-        assert!(done.eden_full_exits >= 1, "no exit for a full eden");
+        assert!(done.stands >= 1, "no frame stood through a collection");
     }
 }
 
@@ -905,7 +917,8 @@ const PROBE_SEED: u64 = 0x5EED_F10A_7000_0012;
 /// across a frame node, a copy of a boxed `Float` into a register before
 /// a loop that converts both, more taggings live in one step than the
 /// general registers hold, and a constant tagged after an earlier block
-/// was laid again -- each failing the run with its fix taken out.
+/// was laid again --, the first and the last two failing the run with their
+/// fix taken out.
 const PROBE_MODULES: &[u64] = &[0, 95];
 
 /// The variable that sets how many probe modules a run of
@@ -1187,8 +1200,8 @@ fn generated_probes_print_alike_optimized_and_interpreted() {
 
 /// `generated_probes_print_alike_optimized_and_interpreted` over the other
 /// `PROBE_MODULES` modules, a test of its own so that the two run side by
-/// side -- each runs for minutes under the zone stress mode -- and nothing
-/// under a sweep, which the first covers.
+/// side -- each runs for minutes under the stress mode `COMPACT_CODE` -- and
+/// nothing under a sweep, which the first covers.
 // spec: semantics.number.exact
 // spec: vm.machine.float-shadow
 // spec: vm.machine.optimized-frame-is-interpreters
@@ -1330,10 +1343,8 @@ fn a_read_past_a_merge_a_fold_left_one_way_in_takes_its_binding() {
 #[test]
 fn a_float_stored_into_an_array_is_tagged_again_past_the_store() {
     // The accumulator, a `Float64` a mixed phi takes tagged, is stored
-    // into the array, whose barrier calls a leaf: its tagging, bound to
-    // no register, is made again for the back edge past the call, where
-    // it takes the shadow the first stored into the accumulator's
-    // register.
+    // into the array, whose barrier calls a leaf: the word stored is taken
+    // for the back edge too, past the call.
     prints_alike(
         indoc! {"
             | store = Array new: 3. accumulator ::= 0. turn ::= 0. |
@@ -1350,7 +1361,7 @@ fn a_float_stored_into_an_array_is_tagged_again_past_the_store() {
 
 mod support;
 
-// spec: vm.machine.float-shadow
+// spec: vm.machine.raw-area
 // spec: vm.machine.exit-writes-every-scope
 #[test]
 fn an_inlined_scope_whose_receiver_is_a_float_in_a_raw_slot_is_a_float_s_at_an_exit() {

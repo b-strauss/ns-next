@@ -82,7 +82,8 @@ a question whose answer is fixed whatever its state is answered:
 1. `Value`'s own `=` and `hash` -- the derived equality and hash --
    sent to it, `==` and `identityHash`, which answer as `=` and `hash`
    do, and the question whether it is a value -- which an `Ephemeron`'s
-   `key:` and a `WeakMap`'s `at:put:` ask of a key -- signal. A value
+   `key:` and a `WeakMap`'s `at:put:` ask of a key and a `WeakArray`'s
+   `at:put:` of an element -- signal. A value
    class that declares an `=` or a `hash` of its own decides for itself
    what that method answers, and `==` and `identityHash` answer as it
    does.

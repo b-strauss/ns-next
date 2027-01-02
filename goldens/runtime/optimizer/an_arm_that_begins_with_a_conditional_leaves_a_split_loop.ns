@@ -1,0 +1,68 @@
+/// A loop that rarely makes a block over its scope's variables, and in it an arm of
+/// a send that never comes back to the loop and begins with a conditional whose
+/// receiver was a Boolean every time. The ways that enter the arm in the turn the
+/// loop's block was made in and in a later one come together at the conditional's
+/// test, which has one place to go on at and two ways into it: what each way holds
+/// is brought to where the other has it on that way alone.
+class ArmBeginningWithConditional = Object new (
+  |
+    passing = Passing new.
+    leaver = Leaver new.
+    stayer = Stayer new.
+  |
+) (
+  class Passing = Object new () (
+    public ifTrue: action = (
+      ^action value.
+    )
+  )
+
+  class Leaver = Object new () (
+    public act: block with: condition with: first with: second = (
+      |
+        own ::= 1.
+      |
+      condition ifTrue: [own:: own + 1].
+      ^block value: first * 10 + second + own.
+    )
+  )
+
+  class Stayer = Object new () (
+    public act: block with: condition with: first with: second = (
+      ^1.
+    )
+  )
+
+  turning: start with: round = (
+    |
+      sum ::= start.
+      index ::= 0.
+      condition
+      other
+      actor
+    |
+    [index < 1000] whileTrue: [
+      index:: index + 1.
+      condition:: index + round \\ 7 = 3 ifTrue: [passing] ifFalse: [index \\ 2 = 0].
+      other:: index < 100.
+      actor:: index = 12 ifTrue: [leaver] ifFalse: [stayer].
+      condition ifTrue: [sum:: sum + 1].
+      actor act: [:answer | ^answer] with: other with: 7 with: round.
+    ].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      total ::= 0.
+    |
+    [round < 2000] whileTrue: [
+      round:: round + 1.
+      total:: total + (self turning: round \\ 10 with: round) \\ 1000003.
+    ].
+    platform transcript
+        show: total printString;
+        newLine.
+  )
+)

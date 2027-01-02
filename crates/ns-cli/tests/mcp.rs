@@ -5,6 +5,7 @@
 
 mod common;
 
+use ns_runtime::StressMode;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,27 +21,6 @@ use serde_json::{Value, json};
 
 /// The longest any single answer takes before the test fails.
 const TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The stress modes a plain server strips from its programs' environment.
-const STRESS_MODES: [&str; 17] = [
-    "MOVES",
-    "COLLECT",
-    "SCAVENGE",
-    "SUSPEND",
-    "ZONE",
-    "JIT",
-    "EXIT",
-    "OPTIMIZE",
-    "DEOPT",
-    "CACHES",
-    "INVALIDATE",
-    "WIDE",
-    "PAUSE",
-    "BREAKPOINTS",
-    "STEP",
-    "INSTALL",
-    "SWITCH",
-];
 
 /// The tools and their parameters, the required ones first.
 const TOOLS: [(&str, &[&str], &[&str]); 21] = [
@@ -168,8 +148,8 @@ impl McpServer {
             .stderr(Stdio::piped());
         if plain {
             command.env_remove("NS_NEXT_NO_JIT");
-            for mode in STRESS_MODES {
-                command.env_remove(format!("NS_NEXT_STRESS_{mode}"));
+            for mode in StressMode::ALL {
+                command.env_remove(mode.variable());
             }
         }
         let mut child = command.spawn().expect("start ns-next mcp");
@@ -1399,8 +1379,8 @@ fn compiles_bodies(path: &Path) -> bool {
     let mut direct = common::target_command(binary());
     direct.arg("run").arg(path).arg("--trace=compile");
     direct.env_remove("NS_NEXT_NO_JIT");
-    for mode in STRESS_MODES {
-        direct.env_remove(format!("NS_NEXT_STRESS_{mode}"));
+    for mode in StressMode::ALL {
+        direct.env_remove(mode.variable());
     }
     let direct = direct.output().expect("run the program");
     String::from_utf8_lossy(&direct.stderr).contains("[compile] ")

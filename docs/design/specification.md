@@ -38,8 +38,8 @@ the chapters' `spec-table` blocks); the rules the decoder
 checks on an image, numbered; the bounds of a load; and the operations
 *LoadImage* and *WriteImage*, every refusal of the writer stated with its
 text -- all normative (below, "The fourth batch's decisions"), and the
-decoder refusing a send and a method record whose argument count is not
-their selector's. The fifth: the VM invariants
+decoder refusing a send, a method record and a factory whose argument count
+is not their selector's. The fifth: the VM invariants
 (`docs/spec/vm-invariants.md`) -- 227 `vm.*` rules in eight sections, the
 heap and the collector, handles and the brand, activations and frames,
 the compiler, dispatch and the caches, machine code, the VM mirror and
@@ -231,11 +231,11 @@ Decided with the user on 2026-11-26:
 4. **What finds a breach is named, and every rule has something or says
    it has nothing.** The stress modes and the debug build's checks are
    what finds most breaches, and no `#[test]` names them, so the chapter
-   holds a table of detectors -- each stress mode, each check of a debug
-   build and each check the Rust compiler makes, with the `vm.*` rules
-   whose breach it finds -- whose stress modes a test holds to the
-   modes the stress gate runs; the book lists a rule's detectors beside
-   its tests. Every `vm.*` rule is named by a test or a detector; where
+   holds a table of detectors -- each stress mode, each stress run that
+   finds what none of its modes finds alone, each check of a debug build
+   and each check the Rust compiler makes, with the `vm.*` rules whose
+   breach it finds -- whose stress rows a test holds to the modes and the
+   runs of the stress gate; the book lists a rule's detectors beside its tests. Every `vm.*` rule is named by a test or a detector; where
    neither is possible the rule says so in a line `Undetected:` with the
    reason, and `cargo xtask spec` refuses a rule with none of the three.
    The alternatives weighed: Rust tests alone, which would list nearly

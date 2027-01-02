@@ -2,6 +2,7 @@ mod common;
 
 use common::ScratchDirectory;
 use indoc::indoc;
+use ns_runtime::StressMode;
 use std::process::Command;
 
 fn ns_next() -> Command {
@@ -234,14 +235,20 @@ fn ns_next_without_a_code_zone() -> Command {
     let mut command = ns_next();
     command
         .env("NS_NEXT_SIMULATE_UNSUPPORTED_ZONE", "1")
-        .env_remove("NS_NEXT_NO_JIT")
-        .env_remove("NS_NEXT_STRESS_JIT")
-        .env_remove("NS_NEXT_STRESS_EXIT")
-        .env_remove("NS_NEXT_STRESS_ZONE")
-        .env_remove("NS_NEXT_STRESS_OPTIMIZE")
-        .env_remove("NS_NEXT_STRESS_DEOPT")
-        .env_remove("NS_NEXT_STRESS_INVALIDATE")
-        .env_remove("NS_NEXT_STRESS_SWITCH");
+        .env_remove("NS_NEXT_NO_JIT");
+    for mode in [
+        StressMode::CompileEarly,
+        StressMode::ExitLoops,
+        StressMode::CompactCode,
+        StressMode::OptimizeEarly,
+        StressMode::ForceDeopts,
+        StressMode::DiscardOptimized,
+        StressMode::ReenterLoops,
+        StressMode::LeaveCallers,
+        StressMode::InterpretCallees,
+    ] {
+        command.env_remove(mode.variable());
+    }
     command
 }
 
@@ -467,19 +474,18 @@ fn jit_statistics_print_one_line_to_stderr() {
     assert_eq!(
         shape,
         "jit: # bodies, # twins compiled in # ms; # back-edge switches, \
-         # resumptions after a safepoint, # exits; optimizer: # requests, \
-         # bodies optimized (# customized copies, # optimized twins) in # ms, \
+         # resumptions after a safepoint, # exits, # interpreted calls; optimizer: # requests, \
+         # bodies optimized (# customized copies) in # ms, \
          # optimized exits (# forced, # traps, # for a full eden), # abandoned, \
          # made not entrant, # refused for good, # internal refusals, \
-         # invalidated copies, # invalidated optimized twins, \
-         # dispatched calls; inlining: # sites inlined, # scopes inlined, \
+         # invalidated copies, # dispatched calls; inlining: # sites inlined, # scopes inlined, \
          # type-case arms, \
          # blocks eliminated, # blocks materialized, \
          # inlined frames materialized, # budget exits \
-         (# recompilees above), # poll re-entries, \
-         # poll deoptimizations, # polls without an entry, \
-         # optimized switches (# into twins, # folding scopes, # refused), \
-         # switch-back armings"
+         (# recompilees above), # stretches left standing, \
+         # optimized switches (# of reified frames, # folding scopes, # refused), \
+         # copies replaced, \
+         # scopes left interpreted"
     );
 }
 
@@ -489,28 +495,58 @@ fn jit_statistics_print_one_line_to_stderr() {
 fn plain_run(program: &std::path::Path) -> Command {
     let mut command = ns_next();
     command.arg("run").arg(program).env_remove("NS_NEXT_NO_JIT");
-    for mode in [
-        "MOVES",
-        "COLLECT",
-        "SCAVENGE",
-        "SUSPEND",
-        "ZONE",
-        "JIT",
-        "EXIT",
-        "OPTIMIZE",
-        "DEOPT",
-        "CACHES",
-        "INVALIDATE",
-        "WIDE",
-        "PAUSE",
-        "BREAKPOINTS",
-        "STEP",
-        "INSTALL",
-        "SWITCH",
-    ] {
-        command.env_remove(format!("NS_NEXT_STRESS_{mode}"));
+    for mode in StressMode::ALL {
+        command.env_remove(mode.variable());
     }
     command
+}
+
+/// A misspelt or renamed stress variable is refused rather than ignored,
+/// whatever its value, before the program runs: a run that switched on
+/// nothing would stay green and say it had tested a mode.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stress_variable_no_mode_has_is_refused() {
+    let directory = ScratchDirectory::new("an-unknown-stress-variable");
+    let program = directory.join("Demo.ns");
+    std::fs::write(&program, A_HOT_METHOD).unwrap();
+    for value in ["1", "0", ""] {
+        let output = plain_run(&program)
+            .env("NS_NEXT_STRESS_MOVES", value)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "`{value}`: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        assert_eq!(stderr.lines().count(), 1, "one message: {stderr}");
+        assert!(stderr.contains("NS_NEXT_STRESS_MOVES"), "{stderr}");
+        for mode in StressMode::ALL.map(StressMode::name) {
+            assert!(stderr.contains(mode), "{mode} is named: {stderr}");
+        }
+    }
+}
+
+/// So is a pacing that is none and a seed that is no number: the run would be
+/// another than the one asked for.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stress_pacing_and_a_seed_that_are_none_are_refused() {
+    let directory = ScratchDirectory::new("a-stress-value-that-is-none");
+    let program = directory.join("Demo.ns");
+    std::fs::write(&program, A_HOT_METHOD).unwrap();
+    for (variable, value) in [
+        ("NS_NEXT_STRESS_PACING", "thick"),
+        ("NS_NEXT_STRESS_SEED", "seven"),
+    ] {
+        let output = plain_run(&program).env(variable, value).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{variable}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+        assert!(
+            stderr.contains(&format!("{variable} is `{value}`")),
+            "{stderr}"
+        );
+    }
 }
 
 /// The `jit: ` line's counts before each of `labels`, of a run of
@@ -589,10 +625,9 @@ const AN_ELIMINATED_BLOCK_MADE_AT_A_TRAP: &str = indoc! {"
 /// inlined, the type-case arms, the block eliminated and made, the
 /// inlined frames the exit wrote and the budget exits whose walk found
 /// the recompilee above, and answers the interpreter's sums; a loop whose
-/// inlined callees allocate through a leaf counts the polls it went back
-/// into its code at, after each scavenge; and a loop whose copy allocates
-/// inline leaves it at each full eden by an exit that is no trap, counted
-/// as an exit for a full eden, its copy never retired.
+/// inlined callees allocate through a leaf, and one whose copy allocates
+/// inline, count the scavenges that found their frames standing, with no
+/// exit for a full eden, no trap and no copy retired.
 #[test]
 fn jit_statistics_count_what_inlining_did() {
     let directory = ScratchDirectory::new("jit-statistics-inlining");
@@ -617,17 +652,17 @@ fn jit_statistics_count_what_inlining_did() {
         return;
     };
     assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
-    let reentries = plain_jit_counts(
+    let stands = plain_jit_counts(
         &common::golden("runtime/optimizer/leaf_allocating_loop"),
         "40000400000
 40
 8200040
 ",
-        &["poll re-entries", "polls without an entry"],
+        &["stretches left standing", "scopes left interpreted"],
     )
     .expect("a target with a JIT");
-    assert!(reentries[0] > 0, "{reentries:?}");
-    assert_eq!(reentries[1], 0, "{reentries:?}");
+    assert!(stands[0] > 0, "{stands:?}");
+    assert_eq!(stands[1], 0, "{stands:?}");
     let inline = plain_jit_counts(
         &common::golden("runtime/optimizer/allocating_inlined_loop"),
         "40000400000
@@ -637,16 +672,15 @@ fn jit_statistics_count_what_inlining_did() {
         &[
             "traps,",
             "made not entrant",
-            "inlined frames materialized",
             "for a full eden)",
+            "stretches left standing",
         ],
     )
     .expect("a target with a JIT");
-    assert_eq!(inline[..2], [0, 0], "{inline:?}");
-    assert!(inline[2] > 0, "{inline:?}");
+    assert_eq!(inline[..3], [0, 0, 0], "{inline:?}");
     assert!(
         inline[3] > 0,
-        "the copy left for each full eden: {inline:?}"
+        "the copy stood at each full eden: {inline:?}"
     );
 }
 
@@ -661,7 +695,10 @@ fn jit_statistics_count_what_inlining_did() {
 /// blocks they hand an Array's `do:`, which traps on no way: the one trap
 /// its run takes is `main:args:`'s, whose frame switched into its copy
 /// mid-loop, at the send past the loop that had never run when the copy
-/// was compiled.
+/// was compiled; and `a_caller_s_copy_that_refuses`'s loop, which its caller's
+/// copy inlined, gets a copy of its own at once where that one refuses its
+/// frame, the caller's never compiled again: the one switch refused is the
+/// caller's own frame's, after it.
 #[test]
 fn the_optimizer_goldens_reach_their_paths_in_a_plain_run() {
     let Some(edits) = plain_jit_counts(
@@ -733,6 +770,18 @@ nil
         "and no way of `do:` traps: {traps:?}"
     );
     assert!(handed[1] <= 1, "{handed:?}");
+    let refused = plain_jit_counts(
+        &common::golden("runtime/optimizer/a_caller_s_copy_that_refuses"),
+        "399999.5
+",
+        &["bodies optimized", "copies replaced", "refused),"],
+    )
+    .expect("a target with a JIT");
+    assert_eq!(
+        refused,
+        [3, 0, 1],
+        "the caller's copy, `stepAt:turningAt:`'s and the loop's own"
+    );
 }
 
 /// `--collector-statistics` prints the collector's counts and pauses to
@@ -747,30 +796,17 @@ nil
 /// just the reporting, had stopped working.
 #[test]
 fn benchmark_collector_statistics_reports_to_stderr() {
-    let out = ns_next()
+    let mut command = ns_next();
+    // The trigger under test is the plain run's; a stress mode collects or moves on its own schedule.
+    for mode in StressMode::ALL {
+        command.env_remove(mode.variable());
+    }
+    let out = command
         .arg("bench")
         .arg(common::repository_root().join("benchmarks/micro/bench_block.ns"))
         .arg("--iterations")
         .arg("1")
         .arg("--collector-statistics")
-        // The trigger under test is the plain run's; a stress mode collects or moves on its own schedule.
-        .env_remove("NS_NEXT_STRESS_MOVES")
-        .env_remove("NS_NEXT_STRESS_CACHES")
-        .env_remove("NS_NEXT_STRESS_COLLECT")
-        .env_remove("NS_NEXT_STRESS_SCAVENGE")
-        .env_remove("NS_NEXT_STRESS_WIDE")
-        .env_remove("NS_NEXT_STRESS_SUSPEND")
-        .env_remove("NS_NEXT_STRESS_JIT")
-        .env_remove("NS_NEXT_STRESS_EXIT")
-        .env_remove("NS_NEXT_STRESS_ZONE")
-        .env_remove("NS_NEXT_STRESS_OPTIMIZE")
-        .env_remove("NS_NEXT_STRESS_DEOPT")
-        .env_remove("NS_NEXT_STRESS_INVALIDATE")
-        .env_remove("NS_NEXT_STRESS_PAUSE")
-        .env_remove("NS_NEXT_STRESS_BREAKPOINTS")
-        .env_remove("NS_NEXT_STRESS_STEP")
-        .env_remove("NS_NEXT_STRESS_INSTALL")
-        .env_remove("NS_NEXT_STRESS_SWITCH")
         // Interpreted, so that the block `bump:` makes is allocated: the
         // optimized copy `main:args:` switches into eliminates it.
         .env("NS_NEXT_NO_JIT", "1")
@@ -1362,7 +1398,7 @@ fn a_dead_body_s_counts_reach_the_trace_file_with_its_name() {
         counted
             .iter()
             .any(|(name, way, count)| name == "[] in DyingBody/Subject>>hot"
-                && way == "push-refused:refusing"
+                && way == "call-interpreted:refusing"
                 && count.as_u64().is_some_and(|count| count > 0)),
         "{counted:?}"
     );
@@ -1949,123 +1985,119 @@ const A_CONSTANT_METHOD: &str = indoc! {"
 /// The listing of `answer`'s baseline code in a build with debug
 /// assertions, which checks every register it reads for the dead word.
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-const THE_CONSTANT_METHODS_LISTING_CHECKED: &str = r"--- code {Demo>>answer} baseline x64 base=0x… bytes=576
+const THE_CONSTANT_METHODS_LISTING_CHECKED: &str = r"--- code {Demo>>answer} baseline x64 base=0x… bytes=640
     +0x0000  mov r11,[r14+58h]
     +0x0004  mov rcx,[r11+8]
     +0x0008  cmp rcx,[r11+10h]
-    +0x000c  jae +0x00d6
-    +0x0012  mov rax,rbx
-    +0x0015  mov rdx,[r14+28h]
-    +0x0019  sub rax,rdx
-    +0x001c  add rax,70h
-    +0x0020  mov rdx,[r11+18h]
-    +0x0024  shl rdx,3
-    +0x0028  cmp rax,rdx
-    +0x002b  ja +0x00ee
-    +0x0031  add rcx,1
-    +0x0035  mov [r11+8],rcx
-    +0x0039  mov [rbx],rsi
-    +0x003c  mov [rbx+8],rdi
-    +0x0040  mov rdx,2F56AF56Eh
-    +0x004a  mov [rbx+68h],rdx
-    +0x004e  mov qword ptr [rbx+18h],2
-    +0x0056  mov r11,[r14+58h]
-    +0x005a  mov rdx,[r11+70h]
-    +0x005e  add rdx,1
-    +0x0062  and rdx,3FFFFFFFh
-    +0x0069  mov [r11+70h],rdx
-    +0x006d  shl rdx,1Fh
-    +0x0071  mov ecx,28000001h
-    +0x0076  add rdx,rcx
-    +0x0079  mov [rbx+20h],rdx
-    +0x007d  mov r11,[data+0x0010]
-    +0x0084  sub qword ptr [r11],2
-    +0x0088  jl +0x0171
-  @0  stmt 0  LoadLiteral r13, 42
-    +0x008e  mov ecx,151h
-    +0x0093  mov [rbx+68h],rcx
-  @1  stmt 0  Return r13
-    +0x0097  mov rax,[rbx+68h]
-    +0x009b  mov r11,2F56AF56Eh
-    +0x00a5  cmp rax,r11
-    +0x00a8  je +0x01d1
-    +0x00ae  mov r11,[r14+58h]
-    +0x00b2  mov rcx,[r11+8]
-    +0x00b6  add rcx,0FFFFFFFFFFFFFFFFh
-    +0x00ba  mov [r11+8],rcx
-    +0x00be  ret
+    +0x000c  jae +0x00de
+    +0x0012  lea rax,[rbx-78h]
+    +0x0016  cmp rax,[r11+18h]
+    +0x001a  jb +0x00f6
+    +0x0020  add rcx,1
+    +0x0024  mov [r11+8],rcx
+    +0x0028  lea rsp,[rbx-70h]
+    +0x002c  mov [rbx-8],rsi
+    +0x0030  mov [rbx-10h],rdi
+    +0x0034  mov rdx,2F56AF56Eh
+    +0x003e  mov [rbx-70h],rdx
+    +0x0042  mov qword ptr [rbx-20h],2
+    +0x004a  mov qword ptr [rbx-68h],9
+    +0x0052  mov r11,[r14+58h]
+    +0x0056  mov rdx,[r11+70h]
+    +0x005a  add rdx,1
+    +0x005e  and rdx,3FFFFFFFh
+    +0x0065  mov [r11+70h],rdx
+    +0x0069  shl rdx,1Fh
+    +0x006d  mov ecx,28000001h
+    +0x0072  add rdx,rcx
+    +0x0075  mov [rbx-28h],rdx
+    +0x0079  mov r11,[data+0x0010]
+    +0x0080  sub qword ptr [r11],2
+    +0x0084  jl +0x01b5
+  @0  stmt 0  LoadLiteral r14, 42
+    +0x008a  mov ecx,151h
+    +0x008f  mov [rbx-70h],rcx
+  @1  stmt 0  Return r14
+    +0x0093  mov rax,[rbx-70h]
+    +0x0097  mov r11,2F56AF56Eh
+    +0x00a1  cmp rax,r11
+    +0x00a4  je +0x0213
+    +0x00aa  mov r11,[r14+58h]
+    +0x00ae  sub qword ptr [r11+8],1
+    +0x00b3  mov r11,[rbx-20h]
+    +0x00b7  cmp r11,2
+    +0x00bb  je +0x00c3
+    +0x00c1  ud2
+    +0x00c3  lea rsp,[rbx]
+    +0x00c6  ret
   out of line
-    +0x00bf  mov r9,[data+0x0000]
-    +0x00c6  mov rcx,[data+0x0008]
-    +0x00cd  lea r10,[+0x0000]
-    +0x00d4  jmp rcx  ; stub dispatching-stub
-    +0x00d6  lea rdx,[+0x00dd]
-    +0x00dd  mov eax,3
-    +0x00e2  mov ecx,1
-    +0x00e7  mov r11,[r14+60h]
-    +0x00eb  jmp r11  ; exit push-refused @1
-    +0x00ee  push r11
-    +0x00f0  push rcx
-    +0x00f1  push rsi
-    +0x00f2  push rdi
-    +0x00f3  push r9
-    +0x00f5  push r10
-    +0x00f7  push r12
-    +0x00f9  mov [r14+70h],rsp
-    +0x00fd  and rsp,0FFFFFFFFFFFFFFF0h
-    +0x0101  lea rsp,[rsp-30h]
-    +0x0106  mov [rsp],rax
-    +0x010a  mov r8,[rsp]
-    +0x010e  mov r9d,0
-    +0x0114  mov qword ptr [rsp+20h],0
-    +0x011d  mov rcx,r14
-    +0x0120  mov edx,11h
-    +0x0125  mov r11,[r14+8]
-    +0x0129  call r11  ; leaf grow-stack
-    +0x012c  mov rsp,[r14+70h]
-    +0x0130  mov rdx,2F56AF56Eh
-    +0x013a  mov r8,2F56AF56Eh
-    +0x0144  pop r12
-    +0x0146  pop r10
-    +0x0148  pop r9
-    +0x014a  pop rdi
-    +0x014b  pop rsi
-    +0x014c  pop rcx
-    +0x014d  pop r11
-    +0x014f  cmp rax,0
-    +0x0153  je +0x0031
-    +0x0159  lea rdx,[+0x0160]
-    +0x0160  mov eax,3
-    +0x0165  mov ecx,0
-    +0x016a  mov r11,[r14+60h]
-    +0x016e  jmp r11  ; exit push-refused @0
-    +0x0171  mov [r14+70h],rsp
-    +0x0175  and rsp,0FFFFFFFFFFFFFFF0h
-    +0x0179  lea rsp,[rsp-30h]
-    +0x017e  mov [rsp],r11
-    +0x0182  mov [rsp+8],rbx
-    +0x0187  mov r8,[rsp]
-    +0x018b  mov r9,[rsp+8]
-    +0x0190  lea r11,[+0x0197]
-    +0x0197  mov [rsp+20h],r11
-    +0x019c  mov rcx,r14
-    +0x019f  mov edx,14h
-    +0x01a4  mov r11,[r14+8]
-    +0x01a8  call r11  ; leaf entry-budget
-    +0x01ab  mov rsp,[r14+70h]
-    +0x01af  cmp rax,0
-    +0x01b3  je +0x008e
-    +0x01b9  lea rdx,[+0x01c0]
-    +0x01c0  mov eax,6
-    +0x01c5  mov ecx,0
-    +0x01ca  mov r11,[r14+60h]
-    +0x01ce  jmp r11  ; exit budget-spent @0
-    +0x01d1  mov qword ptr [r14+0F0h],0Dh
-    +0x01dc  lea rdx,[+0x01e3]
-    +0x01e3  mov eax,2
-    +0x01e8  mov ecx,1
-    +0x01ed  mov r11,[r14+60h]
-    +0x01f1  jmp r11  ; exit dead-register @1
+    +0x00c7  mov r9,[data+0x0000]
+    +0x00ce  mov rcx,[data+0x0008]
+    +0x00d5  lea r10,[+0x0000]
+    +0x00dc  jmp rcx  ; stub dispatching-stub
+    +0x00de  lea rdx,[+0x00e5]
+    +0x00e5  mov eax,3
+    +0x00ea  mov ecx,1
+    +0x00ef  mov r11,[r14+60h]
+    +0x00f3  jmp r11  ; exit push-refused @1
+    +0x00f6  mov [r14+190h],r11
+    +0x00fd  mov [r14+140h],rcx
+    +0x0104  mov [r14+168h],rsi
+    +0x010b  mov [r14+170h],rdi
+    +0x0112  mov [r14+180h],r9
+    +0x0119  mov [r14+188h],r10
+    +0x0120  mov [r14+70h],rsp
+    +0x0124  mov rsp,[r14+0D0h]
+    +0x012b  mov [rsp],rax
+    +0x012f  mov r8,[rsp]
+    +0x0133  mov r9d,0
+    +0x0139  mov qword ptr [rsp+20h],0
+    +0x0142  mov rcx,r14
+    +0x0145  mov edx,11h
+    +0x014a  mov r11,[r14+8]
+    +0x014e  call r11  ; leaf grow-stack
+    +0x0151  mov rsp,[r14+70h]
+    +0x0155  mov rdx,2F56AF56Eh
+    +0x015f  mov r8,2F56AF56Eh
+    +0x0169  mov r11,[r14+190h]
+    +0x0170  mov rcx,[r14+140h]
+    +0x0177  mov rsi,[r14+168h]
+    +0x017e  mov rdi,[r14+170h]
+    +0x0185  mov r9,[r14+180h]
+    +0x018c  mov r10,[r14+188h]
+    +0x0193  cmp rax,0
+    +0x0197  je +0x0020
+    +0x019d  lea rdx,[+0x01a4]
+    +0x01a4  mov eax,3
+    +0x01a9  mov ecx,0
+    +0x01ae  mov r11,[r14+60h]
+    +0x01b2  jmp r11  ; exit push-refused @0
+    +0x01b5  mov [r14+70h],rsp
+    +0x01b9  mov rsp,[r14+0D0h]
+    +0x01c0  mov [rsp],r11
+    +0x01c4  mov [rsp+8],rbx
+    +0x01c9  mov r8,[rsp]
+    +0x01cd  mov r9,[rsp+8]
+    +0x01d2  lea r11,[+0x01d9]
+    +0x01d9  mov [rsp+20h],r11
+    +0x01de  mov rcx,r14
+    +0x01e1  mov edx,14h
+    +0x01e6  mov r11,[r14+8]
+    +0x01ea  call r11  ; leaf entry-budget
+    +0x01ed  mov rsp,[r14+70h]
+    +0x01f1  cmp rax,0
+    +0x01f5  je +0x008a
+    +0x01fb  lea rdx,[+0x0202]
+    +0x0202  mov eax,6
+    +0x0207  mov ecx,0
+    +0x020c  mov r11,[r14+60h]
+    +0x0210  jmp r11  ; exit budget-spent @0
+    +0x0213  mov qword ptr [r14+0F0h],0Eh
+    +0x021e  lea rdx,[+0x0225]
+    +0x0225  mov eax,2
+    +0x022a  mov ecx,1
+    +0x022f  mov r11,[r14+60h]
+    +0x0233  jmp r11  ; exit dead-register @1
 data:
     data+0x0000  dispatching rows
     data+0x0008  dispatching tail
@@ -2076,100 +2108,91 @@ data:
 /// The listing of `answer`'s baseline code in a build without debug
 /// assertions.
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-const THE_CONSTANT_METHODS_LISTING: &str = r"--- code {Demo>>answer} baseline x64 base=0x… bytes=448
+const THE_CONSTANT_METHODS_LISTING: &str = r"--- code {Demo>>answer} baseline x64 base=0x… bytes=512
     +0x0000  mov r11,[r14+58h]
     +0x0004  mov rcx,[r11+8]
     +0x0008  cmp rcx,[r11+10h]
-    +0x000c  jae +0x0086
-    +0x0012  mov rax,rbx
-    +0x0015  mov rdx,[r14+28h]
-    +0x0019  sub rax,rdx
-    +0x001c  add rax,70h
-    +0x0020  mov rdx,[r11+18h]
-    +0x0024  shl rdx,3
-    +0x0028  cmp rax,rdx
-    +0x002b  ja +0x009e
-    +0x0031  add rcx,1
-    +0x0035  mov [r11+8],rcx
-    +0x0039  mov [rbx],rsi
-    +0x003c  mov [rbx+8],rdi
-    +0x0040  mov r11,[data+0x0010]
-    +0x0047  sub qword ptr [r11],2
-    +0x004b  jl +0x010d
-  @0  stmt 0  LoadLiteral r13, 42
-    +0x0051  mov ecx,151h
-    +0x0056  mov [rbx+68h],rcx
-  @1  stmt 0  Return r13
-    +0x005a  mov rax,[rbx+68h]
-    +0x005e  mov r11,[r14+58h]
-    +0x0062  mov rcx,[r11+8]
-    +0x0066  add rcx,0FFFFFFFFFFFFFFFFh
-    +0x006a  mov [r11+8],rcx
-    +0x006e  ret
+    +0x000c  jae +0x0076
+    +0x0012  lea rax,[rbx-78h]
+    +0x0016  cmp rax,[r11+18h]
+    +0x001a  jb +0x008e
+    +0x0020  add rcx,1
+    +0x0024  mov [r11+8],rcx
+    +0x0028  lea rsp,[rbx-70h]
+    +0x002c  mov [rbx-8],rsi
+    +0x0030  mov [rbx-10h],rdi
+    +0x0034  mov r11,[data+0x0010]
+    +0x003b  sub qword ptr [r11],2
+    +0x003f  jl +0x0139
+  @0  stmt 0  LoadLiteral r14, 42
+    +0x0045  mov ecx,151h
+    +0x004a  mov [rbx-70h],rcx
+  @1  stmt 0  Return r14
+    +0x004e  mov rax,[rbx-70h]
+    +0x0052  mov r11,[r14+58h]
+    +0x0056  sub qword ptr [r11+8],1
+    +0x005b  lea rsp,[rbx]
+    +0x005e  ret
   out of line
-    +0x006f  mov r9,[data+0x0000]
-    +0x0076  mov rcx,[data+0x0008]
-    +0x007d  lea r10,[+0x0000]
-    +0x0084  jmp rcx  ; stub dispatching-stub
-    +0x0086  lea rdx,[+0x008d]
-    +0x008d  mov eax,3
-    +0x0092  mov ecx,1
-    +0x0097  mov r11,[r14+60h]
-    +0x009b  jmp r11  ; exit push-refused @1
-    +0x009e  push r11
-    +0x00a0  push rcx
-    +0x00a1  push rsi
-    +0x00a2  push rdi
-    +0x00a3  push r9
-    +0x00a5  push r10
-    +0x00a7  push r12
-    +0x00a9  mov [r14+70h],rsp
-    +0x00ad  and rsp,0FFFFFFFFFFFFFFF0h
-    +0x00b1  lea rsp,[rsp-30h]
-    +0x00b6  mov [rsp],rax
-    +0x00ba  mov r8,[rsp]
-    +0x00be  mov r9d,0
-    +0x00c4  mov qword ptr [rsp+20h],0
-    +0x00cd  mov rcx,r14
-    +0x00d0  mov edx,11h
-    +0x00d5  mov r11,[r14+8]
-    +0x00d9  call r11  ; leaf grow-stack
-    +0x00dc  mov rsp,[r14+70h]
-    +0x00e0  pop r12
-    +0x00e2  pop r10
-    +0x00e4  pop r9
-    +0x00e6  pop rdi
-    +0x00e7  pop rsi
-    +0x00e8  pop rcx
-    +0x00e9  pop r11
-    +0x00eb  cmp rax,0
-    +0x00ef  je +0x0031
-    +0x00f5  lea rdx,[+0x00fc]
-    +0x00fc  mov eax,3
-    +0x0101  mov ecx,0
-    +0x0106  mov r11,[r14+60h]
-    +0x010a  jmp r11  ; exit push-refused @0
-    +0x010d  mov [r14+70h],rsp
-    +0x0111  and rsp,0FFFFFFFFFFFFFFF0h
-    +0x0115  lea rsp,[rsp-30h]
-    +0x011a  mov [rsp],r11
-    +0x011e  mov [rsp+8],rbx
-    +0x0123  mov r8,[rsp]
-    +0x0127  mov r9,[rsp+8]
-    +0x012c  lea r11,[+0x0133]
-    +0x0133  mov [rsp+20h],r11
-    +0x0138  mov rcx,r14
-    +0x013b  mov edx,14h
-    +0x0140  mov r11,[r14+8]
-    +0x0144  call r11  ; leaf entry-budget
-    +0x0147  mov rsp,[r14+70h]
-    +0x014b  cmp rax,0
-    +0x014f  je +0x0051
-    +0x0155  lea rdx,[+0x015c]
-    +0x015c  mov eax,6
-    +0x0161  mov ecx,0
-    +0x0166  mov r11,[r14+60h]
-    +0x016a  jmp r11  ; exit budget-spent @0
+    +0x005f  mov r9,[data+0x0000]
+    +0x0066  mov rcx,[data+0x0008]
+    +0x006d  lea r10,[+0x0000]
+    +0x0074  jmp rcx  ; stub dispatching-stub
+    +0x0076  lea rdx,[+0x007d]
+    +0x007d  mov eax,3
+    +0x0082  mov ecx,1
+    +0x0087  mov r11,[r14+60h]
+    +0x008b  jmp r11  ; exit push-refused @1
+    +0x008e  mov [r14+190h],r11
+    +0x0095  mov [r14+140h],rcx
+    +0x009c  mov [r14+168h],rsi
+    +0x00a3  mov [r14+170h],rdi
+    +0x00aa  mov [r14+180h],r9
+    +0x00b1  mov [r14+188h],r10
+    +0x00b8  mov [r14+70h],rsp
+    +0x00bc  mov rsp,[r14+0D0h]
+    +0x00c3  mov [rsp],rax
+    +0x00c7  mov r8,[rsp]
+    +0x00cb  mov r9d,0
+    +0x00d1  mov qword ptr [rsp+20h],0
+    +0x00da  mov rcx,r14
+    +0x00dd  mov edx,11h
+    +0x00e2  mov r11,[r14+8]
+    +0x00e6  call r11  ; leaf grow-stack
+    +0x00e9  mov rsp,[r14+70h]
+    +0x00ed  mov r11,[r14+190h]
+    +0x00f4  mov rcx,[r14+140h]
+    +0x00fb  mov rsi,[r14+168h]
+    +0x0102  mov rdi,[r14+170h]
+    +0x0109  mov r9,[r14+180h]
+    +0x0110  mov r10,[r14+188h]
+    +0x0117  cmp rax,0
+    +0x011b  je +0x0020
+    +0x0121  lea rdx,[+0x0128]
+    +0x0128  mov eax,3
+    +0x012d  mov ecx,0
+    +0x0132  mov r11,[r14+60h]
+    +0x0136  jmp r11  ; exit push-refused @0
+    +0x0139  mov [r14+70h],rsp
+    +0x013d  mov rsp,[r14+0D0h]
+    +0x0144  mov [rsp],r11
+    +0x0148  mov [rsp+8],rbx
+    +0x014d  mov r8,[rsp]
+    +0x0151  mov r9,[rsp+8]
+    +0x0156  lea r11,[+0x015d]
+    +0x015d  mov [rsp+20h],r11
+    +0x0162  mov rcx,r14
+    +0x0165  mov edx,14h
+    +0x016a  mov r11,[r14+8]
+    +0x016e  call r11  ; leaf entry-budget
+    +0x0171  mov rsp,[r14+70h]
+    +0x0175  cmp rax,0
+    +0x0179  je +0x0045
+    +0x017f  lea rdx,[+0x0186]
+    +0x0186  mov eax,6
+    +0x018b  mov ecx,0
+    +0x0190  mov r11,[r14+60h]
+    +0x0194  jmp r11  ; exit budget-spent @0
 data:
     data+0x0000  dispatching rows
     data+0x0008  dispatching tail

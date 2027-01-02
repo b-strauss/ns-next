@@ -27,7 +27,7 @@ mod remote;
 pub(crate) mod stack;
 pub(crate) mod stepping;
 mod unwinding;
-mod values;
+pub(crate) mod values;
 
 pub use metadata::breakable::BreakableStatement;
 pub use remote::{
@@ -41,6 +41,8 @@ pub use remote::{
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use self::stack::{RunFrames, StackFrame, StoppedAt};
+use crate::heap::walk::StackPosition;
 use crate::heap::{DEBUGGER_BITS, DEBUGGER_COMMANDS, DEBUGGER_PAUSE, DEBUGGER_STEP, DEBUGGER_STOP};
 use crate::interpreter::{Interpreter, Mutator, Signal};
 use crate::types::NewspeakError;
@@ -77,8 +79,8 @@ pub(crate) const TERMINATING: &str = "the program is terminating";
 const NO_SUCH_TARGET: &str = "no such target";
 
 /// Why a stop refuses `Evaluate` when nothing keeps it while the
-/// evaluation runs: only an attached debugger's stop and the pause stress
-/// mode's are kept (`Debugger::stop`, `Interpreter::stress_stop`).
+/// evaluation runs: only an attached debugger's stop and `PAUSE_DEBUGGER`'s are
+/// kept (`Debugger::stop`, `Stress::kept_stop`).
 const NOT_KEPT: &str = "only a debugger's stop evaluates";
 
 /// Why a stop refuses `Children`, `ForceReturn`, `Mark` or `Referrers` for
@@ -146,6 +148,33 @@ pub(crate) struct Debugger {
     /// The unwind a stop started to restart a frame or force it to return,
     /// held until the run loop raises it (`Served::Unwind`).
     started: Option<unwinding::StartedUnwind>,
+    /// A command taken off the queue that was not served, the first the next
+    /// safepoint takes (`serve_commands_under_standing_frames`,
+    /// `take_back_served_commands_bit`).
+    put_back: Option<Command>,
+}
+
+impl Debugger {
+    /// The next command queued, without waiting for one.
+    fn next_command(&mut self) -> Result<Command, TryRecvError> {
+        match self.put_back.take() {
+            Some(command) => Ok(command),
+            None => self.commands.try_recv(),
+        }
+    }
+}
+
+/// What serves the commands queued while the program runs
+/// (`Interpreter::serve_queued_commands`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ServedAt {
+    /// The run loop's safepoint, at which the topmost frame is the
+    /// interpreter's.
+    Safepoint,
+    /// That safepoint while an expression the debugger evaluates runs.
+    Evaluation,
+    /// The safepoint compiled frames stand through.
+    StandingFrames,
 }
 
 /// A stop, as the commands it serves read it: what `stop_standing` decided
@@ -162,15 +191,15 @@ pub(crate) struct Stop {
     caught: bool,
     /// See `Standing::at_header`.
     at_header: bool,
-    /// The run's base (`stack.rs`).
-    floor: usize,
     source: CommandSource,
     values: StopValues,
-    /// The run's frames, walked at the first command that reads them --
-    /// nothing pushes or pops while the program is stopped -- and walked
-    /// again after an evaluation, which may have moved them (the suspend
-    /// stress mode suspends every activation at a safepoint).
-    frames: Option<Vec<stack::StackFrame>>,
+    /// The run's frames, as far down as a command read them, walked again
+    /// after an evaluation that moved them (`Stop::evaluation_ran`).
+    frames: RunFrames,
+    /// The run's base (`stack.rs`).
+    floor: StackPosition,
+    /// Where the program stood when the evaluation that runs was begun.
+    stood: Option<StoppedAt>,
     /// What the stop owes once the program goes on.
     after: AfterStop,
     /// Whether an evaluation ran at the stop.
@@ -190,10 +219,28 @@ pub(crate) struct Stop {
 }
 
 impl Stop {
-    /// The run's frames, walked now if no command read them yet.
-    pub(crate) fn frames(&mut self, mutator: &Mutator<'_>) -> &[stack::StackFrame] {
-        self.frames
-            .get_or_insert_with(|| stack::frames(mutator, self.floor))
+    /// The run's frame at `index`, read where it stands; `None` past the last.
+    pub(crate) fn frame(&mut self, mutator: &mut Mutator<'_>, index: usize) -> Option<&StackFrame> {
+        self.frames.get(mutator, index)
+    }
+
+    /// An evaluation begun at the stop runs: one is about to, which may move the
+    /// frames and may install, changing the layouts and names.
+    fn evaluation_begun(&mut self, mutator: &Mutator<'_>) {
+        self.stood = Some(StoppedAt::now(mutator));
+        self.values.forget_cached();
+    }
+
+    /// The evaluation ran, and whatever it installed shows from here on. The
+    /// frames known keep their names unless it moved one, so that one deep in the
+    /// stack is not walked to at each evaluation in it.
+    fn evaluation_ran(&mut self, mutator: &Mutator<'_>) {
+        self.values.forget_cached();
+        if let Some(stood) = self.stood.take()
+            && !self.frames.stand_as(mutator, stood)
+        {
+            self.frames = RunFrames::above(self.floor);
+        }
     }
 
     /// The index among the run's frames of the frame a step from this
@@ -202,12 +249,9 @@ impl Stop {
     /// user sees it, never the machinery above it the debugger chose to
     /// stop in; a caught one's steps in the handler it stands in, which
     /// it shows first.
-    fn shown_below(&mut self, mutator: &Mutator<'_>) -> Option<usize> {
+    fn shown_below(&mut self, mutator: &mut Mutator<'_>) -> Option<usize> {
         let shows_below = self.exceptional && !self.caught;
-        shows_below.then(|| {
-            let frames = self.frames(mutator);
-            exceptions::first_shown(mutator, frames)
-        })
+        shows_below.then(|| exceptions::first_shown(mutator, &mut self.frames))
     }
 
     /// The targets of a smart step into from the frame a step from this
@@ -220,7 +264,7 @@ impl Stop {
                 Vec::new()
             } else {
                 let index = self.shown_below(mutator).unwrap_or(0);
-                match self.frames(mutator).get(index) {
+                match self.frame(mutator, index) {
                     Some(frame) => stepping::targets(mutator, frame, index > 0),
                     None => Vec::new(),
                 }
@@ -245,7 +289,8 @@ struct AfterStop {
 /// The lock under which the poll is armed and the debugger's bits are
 /// cleared, one per `Interpreter`, shared by every remote it ever handed
 /// out. Held by the agent across its two writes that arm the poll -- the
-/// request bit's `fetch_or` and the store of 0 into the depth limit --
+/// request bit's `fetch_or` and the store of 0 into the depth limit --,
+/// and across the queueing of the command it arms the poll for,
 /// and by the VM across its clearing of a debugger bit, which
 /// resynchronizes the limit. Without it the VM could serve and clear the
 /// bit between the agent's two writes, and the agent's late 0 would leave
@@ -280,28 +325,28 @@ impl Attachments {
 }
 
 /// Where a stop takes its commands from and sends its answers to: the
-/// attached debugger's channels, or, in a debug build, the pause stress
-/// mode's reader or the step stress mode's, which need no debugger.
+/// attached debugger's channels, or, in a debug build, `PAUSE_DEBUGGER`'s
+/// reader or `STEP_DEBUGGER`'s, which need no debugger.
 pub(crate) enum CommandSource {
     /// The attached debugger's remote.
     Remote,
-    /// The pause stress mode's reader.
+    /// `PAUSE_DEBUGGER`'s reader.
     #[cfg(debug_assertions)]
     Reader(StressReader),
-    /// The step stress mode's reader.
+    /// `STEP_DEBUGGER`'s reader.
     #[cfg(debug_assertions)]
     Stepper(StepReader),
 }
 
-/// The pause stress mode's agent (`Interpreter::stop_for_stress`): it asks
-/// for the stack, the variables of every frame and the first children of
-/// every value those answered, evaluates the named variables of the top
-/// frame, then continues, so that every program the mode runs proves that
-/// reading a stopped stack -- every frame, every register the leftover
-/// analysis calls live, every value one level deep -- changes nothing and
-/// reads no dead register, which a debug build refuses, and that an
-/// evaluation in the stopped frame answers the very value the variables
-/// view showed (`docs/design/debugger.md`, "The pause stress mode").
+/// `PAUSE_DEBUGGER`'s agent (`Interpreter::stop_for_stress`): it asks for the
+/// stack, the variables of every frame and the first children of every value
+/// those answered, evaluates the named variables of the top frame, then
+/// continues, so that every program the mode runs proves that reading a stopped
+/// stack -- every frame, every register the leftover analysis calls live, every
+/// value one level deep -- changes nothing and reads no dead register, which a
+/// debug build refuses, and that an evaluation in the stopped frame answers the
+/// very value the variables view showed (`docs/design/debugger.md`, "The stress
+/// mode `PAUSE_DEBUGGER`").
 #[cfg(debug_assertions)]
 pub(crate) struct StressReader {
     /// The stress mode the reader reads for, which a refusal names.
@@ -313,10 +358,10 @@ pub(crate) struct StressReader {
     /// Whether the command last issued asks for a value's children, whose
     /// answer is one level deep and calls for nothing more.
     reading_children: bool,
-    /// Whether the reader evaluates the top frame's variables: only the
-    /// pause stress mode's does, and only at a stop made while no
-    /// evaluation runs and no step is in progress, since evaluations do
-    /// not nest and an evaluation's push would be a step's to report.
+    /// Whether the reader evaluates the top frame's variables: only
+    /// `PAUSE_DEBUGGER`'s does, and only at a stop made while no evaluation
+    /// runs and no step is in progress, since evaluations do not nest and an
+    /// evaluation's push would be a step's to report.
     evaluates: bool,
     /// The top frame's name, which a mismatch names, once the stack trace
     /// answered and the frame is no shipped one: `None` for a stop whose
@@ -428,7 +473,7 @@ impl StressReader {
             self.pending.pop_front().unwrap_or(Command::Continue)
         } else {
             self.started = true;
-            Command::StackTrace
+            Command::WHOLE_STACK
         };
         self.reading_children = matches!(command, Command::Children { .. });
         command
@@ -437,7 +482,7 @@ impl StressReader {
     /// Takes the stop's answer to the command last issued.
     fn take(&mut self, event: Event) {
         match event {
-            Event::StackTrace(frames) => {
+            Event::StackTrace { frames, .. } => {
                 // The targets of a smart step into too, which read the
                 // top frame's metadata at every stop the mode makes.
                 self.pending.push_back(Command::StepInTargets);
@@ -468,6 +513,13 @@ impl StressReader {
                         let evaluated: Vec<(String, Option<ValueDescription>)> = variables
                             .iter()
                             .filter_map(|variable| match &variable.value {
+                                // An evaluation of it would compute it,
+                                // before the program does.
+                                VariableValue::Shown(value)
+                                    if value.class_name == "FutureImplementation" =>
+                                {
+                                    None
+                                }
                                 VariableValue::Shown(value) => {
                                     Some((variable.name.clone(), Some(value.clone())))
                                 }
@@ -518,14 +570,13 @@ impl StressReader {
     }
 }
 
-/// The step stress mode's agent (`Interpreter::step_for_stress` and the
-/// stops its steps make): it sets the step filters the burst's
-/// rotation calls for, reads the stack as the pause stress mode's reader
-/// does, and goes on with the step, or `Continue` once the burst is over
-/// (`docs/design/debugger.md`, "The step stress mode"). The stop refuses
-/// no step command -- a step with no frame to step in goes on as a
-/// `Continue` does (`stepping::begin`) -- so every refusal is the stop
-/// misreading its own stack, and panics.
+/// `STEP_DEBUGGER`'s agent (`Interpreter::step_for_stress` and the stops its
+/// steps make): it sets the step filters the burst's rotation calls for, reads
+/// the stack as `PAUSE_DEBUGGER`'s reader does, and goes on with the step, or
+/// `Continue` once the burst is over (`docs/design/debugger.md`, "The stress
+/// mode `STEP_DEBUGGER`"). The stop refuses no step command -- a step with no
+/// frame to step in goes on as a `Continue` does (`stepping::begin`) -- so
+/// every refusal is the stop misreading its own stack, and panics.
 #[cfg(debug_assertions)]
 pub(crate) struct StepReader {
     reader: StressReader,
@@ -555,46 +606,43 @@ impl StepReader {
     }
 }
 
-/// How many steps a burst of the step stress mode takes from each stop
-/// its schedule picks. Stepping every instruction of a program to its end
+/// How many steps a burst of the stress mode `STEP_DEBUGGER` takes from each
+/// stop its schedule picks. Stepping every instruction of a program to its end
 /// would make the `stress` gate's run far too slow; a burst steps through
 /// a callee's first statements, out of it and over its sends, with and
 /// without the shipped filter, each action meeting both filters within a
 /// burst, while the schedule spreads the bursts over the whole run.
 #[cfg(debug_assertions)]
-pub(crate) const STEP_STRESS_BURST: usize = 16;
+pub(crate) const STEP_DEBUGGER_BURST: usize = 16;
 
-/// How many times the step stress mode's schedule may fall due while a
-/// step is in progress before the mode ends the step itself, and how many
-/// safepoints the step must have run through first. A step that
-/// legitimately outlasts both is a step out of a long loop -- a shipped
-/// `to:do:` stopped in with the shipped filter off -- or of the run's
-/// first frame, which returns to the host; four periods let most steps
-/// over a call stop, while a long one costs the mode few bursts. The
-/// floor of safepoints keeps the grace from shrinking with the heap: the
-/// schedule's period is paced by the traced size, which the collect and
-/// scavenge stress modes keep small by reclaiming at their safepoints, so
-/// that four dues alone came in under half the safepoints there, and a
-/// step was ended about one time in three rather than one in five.
+/// How many times `STEP_DEBUGGER`'s schedule may fall due while a step is in
+/// progress before the mode ends the step itself, and how many safepoints the
+/// step must have run through first. A step that legitimately outlasts both is
+/// a step out of a long loop -- a shipped `to:do:` stopped in with the shipped
+/// filter off -- or of the run's first frame, which returns to the host; four
+/// periods let most steps over a call stop, while a long one costs the mode few
+/// bursts. The floor of safepoints keeps the grace from shrinking with the
+/// heap: the schedule's period is paced by the traced size, which the stress
+/// modes `COLLECT_HEAP` and `COLLECT_NURSERY` keep small by reclaiming at their
+/// safepoints, so that four dues alone came in under half the safepoints there,
+/// and a step was ended about one time in three rather than one in five.
 #[cfg(debug_assertions)]
-const STEP_STRESS_GRACE: usize = 4;
+const STEP_DEBUGGER_GRACE: usize = 4;
 
-/// The safepoints a step runs through before the step stress mode may end
-/// it (`STEP_STRESS_GRACE`).
+/// The safepoints a step runs through before the stress mode `STEP_DEBUGGER`
+/// may end it (`STEP_DEBUGGER_GRACE`).
 #[cfg(debug_assertions)]
-const STEP_STRESS_GRACE_SAFEPOINTS: usize = 64;
+const STEP_DEBUGGER_GRACE_SAFEPOINTS: usize = 64;
 
-/// The step stress mode's state (`NS_NEXT_STRESS_STEP`, or
-/// `Interpreter::set_stress_step`): its schedule, the burst under way and
-/// the rotation of its steps.
+/// `STEP_DEBUGGER`'s state (`crate::stress::Stress`): its schedule, the burst
+/// under way and the rotation of its steps.
 #[cfg(debug_assertions)]
-#[derive(Default)]
-pub(crate) struct StepStress {
+pub(crate) struct StepDebuggerStress {
     /// Picks the safepoints a burst begins at, paced by the traced size
-    /// and the stack as the pause stress mode is, the stack counted once
-    /// more for each step of a burst rather than the pause's eight times
+    /// and the stack as the stress mode `PAUSE_DEBUGGER` is, the stack counted
+    /// once more for each step of a burst rather than the pause's eight times
     /// (`Interpreter::step_for_stress`).
-    schedule: crate::interpreter::safepoint::StressSchedule,
+    schedule: crate::stress::schedule::StressSchedule,
     /// The steps the burst under way has still to take.
     left: usize,
     /// The steps begun since the mode was switched on, which picks the
@@ -603,23 +651,45 @@ pub(crate) struct StepStress {
     /// The steps that stopped since the mode was switched on.
     pub(crate) stopped: usize,
     /// The steps the mode ended itself since it was switched on, still in
-    /// progress when the schedule fell due `STEP_STRESS_GRACE` times more.
+    /// progress when the schedule fell due `STEP_DEBUGGER_GRACE` times more.
     pub(crate) ended: usize,
     /// How many times the schedule fell due while the step in progress
-    /// ran; at `STEP_STRESS_GRACE` the mode ends it.
+    /// ran; at `STEP_DEBUGGER_GRACE` the mode ends it.
     overdue: usize,
     /// The safepoints the step in progress has run through.
     safepoints_in_step: usize,
 }
 
 #[cfg(debug_assertions)]
-impl StepStress {
-    /// Whether `NS_NEXT_STRESS_STEP` asks for the mode: set, and neither
-    /// empty nor `0`.
-    pub(crate) fn from_env() -> Option<StepStress> {
-        let requested = std::env::var_os("NS_NEXT_STRESS_STEP")
-            .is_some_and(|value| !value.is_empty() && value != "0");
-        requested.then(StepStress::default)
+impl StepDebuggerStress {
+    /// The mode's state as it is switched on, its bursts begun by `schedule`.
+    pub(crate) fn new(schedule: crate::stress::schedule::StressSchedule) -> StepDebuggerStress {
+        StepDebuggerStress {
+            schedule,
+            left: 0,
+            begun: 0,
+            stopped: 0,
+            ended: 0,
+            overdue: 0,
+            safepoints_in_step: 0,
+        }
+    }
+
+    /// Starts afresh, as if the mode had just been switched on.
+    pub(crate) fn restart(&mut self) {
+        let StepDebuggerStress {
+            schedule,
+            left,
+            begun,
+            stopped,
+            ended,
+            overdue,
+            safepoints_in_step,
+        } = self;
+        schedule.restart();
+        for count in [left, begun, stopped, ended, overdue, safepoints_in_step] {
+            *count = 0;
+        }
     }
 
     /// The reader of the mode's next stop: a step's, when `stepped`, or
@@ -632,7 +702,7 @@ impl StepStress {
         if stepped {
             self.stopped += 1;
         } else {
-            self.left = STEP_STRESS_BURST;
+            self.left = STEP_DEBUGGER_BURST;
         }
         let reader = StressReader::for_mode("step", false);
         if self.left == 0 {
@@ -738,7 +808,14 @@ impl Interpreter {
     /// cleared, so that the new remote meets no stop it never asked for.
     /// A pause the remote asks while no run executes stops the next run's
     /// first activation at its first statement start.
+    ///
+    /// From here to the end of the run in which the debugger goes, no
+    /// variable is dropped after its last read
+    /// (`Heap::keeps_every_variable`;
+    /// `r[runtime.memory.variable-lifetime]`), so that every one can be
+    /// shown.
     pub fn attach_debugger(&mut self) -> DebugRemote {
+        self.keep_every_variable(true);
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, event_receiver) = mpsc::channel();
         let words = self.enter(|mutator| mutator.heap.machine_words_handle());
@@ -768,6 +845,7 @@ impl Interpreter {
             stop: None,
             deciding: None,
             started: None,
+            put_back: None,
         });
         DebugRemote::new(
             command_sender,
@@ -776,6 +854,39 @@ impl Interpreter {
             attachments,
             attachment,
         )
+    }
+
+    /// Keeps every variable to its method's end from here on, or each to its
+    /// last read again. The optimized code there is follows the other rule
+    /// -- what it calls dead it may have written back nowhere, and what it
+    /// needs a collection may drop -- so that it goes first, and so do the
+    /// sets every body kept.
+    fn keep_every_variable(&mut self, keeps: bool) {
+        self.enter(|mutator| {
+            if mutator.heap.keeps_every_variable() == keeps {
+                return;
+            }
+            crate::jit::invalidate_all_optimized(
+                mutator,
+                crate::trace_events::InvalidationCause::Debugger,
+            );
+            mutator.heap.set_keeps_every_variable(keeps);
+            // Its events, recorded between runs, are delivered now rather
+            // than wait for a run that may never come.
+            if mutator.jit.tracer.flush_due() {
+                crate::trace_events::flush(mutator);
+            }
+        });
+    }
+
+    /// A host's run is over: once its debugger is gone, nothing keeps every
+    /// variable any more. Not before, since a block an evaluation made may
+    /// read a frame of that run by reference
+    /// (`docs/design/debugger.md`, "Evaluation").
+    pub(crate) fn end_keeping_every_variable(&mut self) {
+        if self.debugger.is_none() {
+            self.keep_every_variable(false);
+        }
     }
 
     /// Serves the debugger's bits at the run loop's safepoint, before
@@ -787,7 +898,7 @@ impl Interpreter {
     /// since the step that reports it began (`stepping::method_left`),
     /// whatever made the stop (`Hits::reason`). A remote that is gone
     /// detaches the debugger, and the program runs on.
-    pub(crate) fn serve_debugger(&mut self, floor: usize) -> Served {
+    pub(crate) fn serve_debugger(&mut self, floor: StackPosition) -> Served {
         if let Some(served) = self.serve_evaluation(floor) {
             return served;
         }
@@ -807,7 +918,7 @@ impl Interpreter {
         if self.debugger.is_none() {
             // A remote that set a bit and was dropped before this
             // safepoint, whose debugger a former one detached: nobody is
-            // left to stop for -- but for the step stress mode's steps,
+            // left to stop for -- but for `STEP_DEBUGGER`'s steps,
             // whose held request stays.
             let stale = if self.has_agent() {
                 bits & !DEBUGGER_STEP
@@ -822,7 +933,7 @@ impl Interpreter {
             }
         }
         if bits & DEBUGGER_COMMANDS != 0 {
-            if self.serve_queued_commands(false) == Served::Terminate {
+            if self.serve_queued_commands(ServedAt::Safepoint) == Served::Terminate {
                 return self.terminate();
             }
             // A `SetBreakpoints` just served may have removed a breakpoint
@@ -995,9 +1106,9 @@ impl Interpreter {
     /// program run on (`Served::Abort`). `None` when no stop is kept: the
     /// answer of an evaluation whose debugger is gone waits for nobody,
     /// and goes with the run (`evaluation::run_ended`).
-    fn serve_evaluation(&mut self, floor: usize) -> Option<Served> {
+    fn serve_evaluation(&mut self, floor: StackPosition) -> Option<Served> {
         #[cfg(debug_assertions)]
-        if self.stress_stop.is_some() {
+        if self.stress().kept_stop.is_some() {
             return Some(self.serve_stress_evaluation());
         }
         let (kept, deciding) = self.debugger.as_ref().map_or((false, false), |debugger| {
@@ -1014,7 +1125,7 @@ impl Interpreter {
         if !self.enter(|mutator| evaluation::has_ended(mutator)) {
             let bits = self.enter(|mutator| mutator.heap.debugger_bits());
             let served = if bits & DEBUGGER_COMMANDS != 0 {
-                self.serve_queued_commands(true)
+                self.serve_queued_commands(ServedAt::Evaluation)
             } else {
                 Served::GoOn
             };
@@ -1076,15 +1187,9 @@ impl Interpreter {
     /// it not begin, the stop answers the reason and serves on.
     fn evaluate_again(&mut self, mut stop: Stop, command: &Command) -> Served {
         self.enter(|mutator| drop(evaluation::take_outcome(mutator)));
-        // The first run may have moved the frames its begin walked: walked
-        // again for the second.
-        stop.frames = None;
-        stop.values.forget_cached();
+        self.enter(|mutator| stop.evaluation_ran(mutator));
         match self.begin_evaluation(&mut stop, command) {
             Ok(()) => {
-                // As after the first begin: the second run may move them too.
-                stop.frames = None;
-                stop.values.forget_cached();
                 if let Some(debugger) = &mut self.debugger {
                     debugger.stop = Some(stop);
                 }
@@ -1100,9 +1205,7 @@ impl Interpreter {
     /// What `stop`, kept for an evaluation that ended, answers its agent:
     /// the evaluation's answer, or the variable it set as it now stands.
     fn evaluation_answer(&mut self, stop: &mut Stop) -> Event {
-        // The evaluation ran: whatever it installed shows from its answer
-        // on.
-        stop.values.forget_cached();
+        self.enter(|mutator| stop.evaluation_ran(mutator));
         let setting = stop.setting.take();
         self.enter(|mutator| {
             let outcome = evaluation::take_outcome(mutator)
@@ -1147,15 +1250,10 @@ impl Interpreter {
     /// Goes on deciding the conditions of a breakpoint's slot
     /// (`conditions::Deciding`): the next condition or log expression's
     /// evaluation begun, the decision kept for the safepoint its end asks
-    /// for (`Served::Evaluate`) -- a frame of optimized code its poll left
-    /// going on in baseline code first, as before a stop -- or, all of
-    /// them decided, the stop made or the slot gone past
-    /// (`decided`).
+    /// for (`Served::Evaluate`), or, all of them decided, the stop made or the
+    /// slot gone past (`decided`).
     fn decide(&mut self, mut deciding: conditions::Deciding) -> Served {
-        let begun = self.enter(|mutator| {
-            crate::jit::deoptimize_stopped_at_poll(mutator);
-            deciding.advance(mutator)
-        });
+        let begun = self.enter(|mutator| deciding.advance(mutator));
         if begun {
             if let Some(debugger) = &mut self.debugger {
                 debugger.deciding = Some(deciding);
@@ -1177,7 +1275,7 @@ impl Interpreter {
     /// have removed the breakpoints it would be for: then it is not made, and
     /// the frame's fetch of the slot again decides nothing this reach decided
     /// (`PendingStop::decided_standing`).
-    fn decided(&mut self, decision: conditions::Decision, floor: usize) -> Served {
+    fn decided(&mut self, decision: conditions::Decision, floor: StackPosition) -> Served {
         let conditions::Decision {
             stop,
             failed,
@@ -1218,7 +1316,7 @@ impl Interpreter {
     fn serve_breakpoint(
         &mut self,
         breakpoint: breakpoints::PendingStop,
-        floor: usize,
+        floor: StackPosition,
         decided: Option<Decided>,
         pushed: Option<bool>,
     ) -> Option<Served> {
@@ -1290,33 +1388,29 @@ impl Interpreter {
     }
 
     /// Aborts the running evaluation (`evaluation::abort`): the run loop
-    /// unwinds with the termination's signal from the top activation, a
-    /// frame of optimized code its poll left going on in baseline code
-    /// first, as for a termination (`terminate`).
+    /// unwinds with the termination's signal from the top activation.
     fn abort_evaluation(&mut self) -> Served {
-        self.enter(|mutator| {
-            evaluation::abort(mutator);
-            crate::jit::deoptimize_stopped_at_poll(mutator);
-        });
+        self.enter(evaluation::abort);
         Served::Abort
     }
 
-    /// Stops the program as a pause does, for the pause stress mode, with
-    /// its reader as the agent; the program goes on, or the reader began
+    /// Stops the program as a pause does, for the stress mode `PAUSE_DEBUGGER`,
+    /// with its reader as the agent; the program goes on, or the reader began
     /// an evaluation, which the answer says: the stop is kept for it
-    /// (`Interpreter::stress_stop`) and the run loop reads the
-    /// evaluation's frame, now on top. The reader evaluates only where no
-    /// evaluation runs or waits for its stop, no step is in progress and
-    /// no breakpoint's token waits for its frame
+    /// (`Stress::kept_stop`) and the run loop reads the evaluation's frame, now
+    /// on top. The reader evaluates only where `may_evaluate` says that no
+    /// collection is asked for, where no evaluation runs or waits for its stop,
+    /// no step is in progress and no breakpoint's token waits for its frame
     /// (`Breakpoints::waits_for_a_fetch`).
     #[cfg(debug_assertions)]
-    pub(crate) fn stop_for_stress(&mut self, floor: usize) -> bool {
-        let evaluates = self.enter(|mutator| {
-            !mutator.breakpoints.evaluating()
-                && !evaluation::has_ended(mutator)
-                && mutator.stepping.is_none()
-                && !mutator.breakpoints.waits_for_a_fetch()
-        });
+    pub(crate) fn stop_for_stress(&mut self, floor: StackPosition, may_evaluate: bool) -> bool {
+        let evaluates = may_evaluate
+            && self.enter(|mutator| {
+                !mutator.breakpoints.evaluating()
+                    && !evaluation::has_ended(mutator)
+                    && mutator.stepping.is_none()
+                    && !mutator.breakpoints.waits_for_a_fetch()
+            });
         let served = self.stop(
             StopReason::Pause,
             None,
@@ -1325,12 +1419,12 @@ impl Interpreter {
         );
         debug_assert!(
             matches!(served, Served::GoOn | Served::Evaluate),
-            "internal: the pause stress mode's reader never terminates"
+            "internal: PAUSE_DEBUGGER's reader never terminates"
         );
         served == Served::Evaluate
     }
 
-    /// Holds the pause stress mode's last evaluation to having answered
+    /// Holds `PAUSE_DEBUGGER`'s last evaluation to having answered
     /// the very value the variables view showed -- the same object, or the
     /// same immediate value -- reading both from `stop`'s values, which the
     /// reader cannot (`StressReader::identity`).
@@ -1363,19 +1457,19 @@ impl Interpreter {
         );
     }
 
-    /// Serves the safepoints of an evaluation the pause stress mode's stop
-    /// began, which the stop is kept for (`Interpreter::stress_stop`): once
-    /// it ended, the kept stop takes its answer and its reader goes on; while
-    /// it runs, a safepoint serves the commands an attached debugger queued
-    /// meanwhile, as at any safepoint while the program runs, and leaves a
-    /// pause for a later one -- the debugger never sees the stress stop, so
-    /// its pause is not the evaluation's to take.
+    /// Serves the safepoints of an evaluation `PAUSE_DEBUGGER`'s stop began,
+    /// which the stop is kept for (`Stress::kept_stop`): once it ended, the
+    /// kept stop takes its answer and its reader goes on; while it runs, a
+    /// safepoint serves the commands an attached debugger queued meanwhile, as
+    /// at any safepoint while the program runs, and leaves a pause for a later
+    /// one -- the debugger never sees the stress stop, so its pause is not the
+    /// evaluation's to take.
     #[cfg(debug_assertions)]
     fn serve_stress_evaluation(&mut self) -> Served {
         if !self.enter(|mutator| evaluation::has_ended(mutator)) {
             let bits = self.enter(|mutator| mutator.heap.debugger_bits());
             if bits & DEBUGGER_COMMANDS != 0
-                && self.serve_queued_commands(false) == Served::Terminate
+                && self.serve_queued_commands(ServedAt::Safepoint) == Served::Terminate
             {
                 return self.terminate();
             }
@@ -1383,32 +1477,30 @@ impl Interpreter {
         }
         self.clear_debugger_bits(DEBUGGER_STOP);
         let mut stop = self
-            .stress_stop
-            .take()
+            .enter(|mutator| mutator.stress.kept_stop.take())
             .expect("internal: the stress stop is kept");
         let answer = self.evaluation_answer(&mut stop);
         self.answer(&mut stop.source, answer);
         self.serve_stop(stop)
     }
 
-    /// The step stress mode at a safepoint: when its schedule says a burst is
-    /// due, the program stops as a pause does, with the mode's reader as the
-    /// agent, which begins the burst's first step. The schedule is fed the
-    /// traced size with the stack counted once more for each step of a burst,
-    /// since every stop of a burst reads the whole stack
-    /// (`safepoint::size_with_stack`): a deep stack's bursts come as much
-    /// rarer as they cost more, and a shallow program's are paced about as
-    /// the pause stress mode's stops. A step still in progress -- a step out
-    /// of the run's first frame, which returns to the host, or a step over a
-    /// long call -- is given `STEP_STRESS_GRACE` periods of the schedule
-    /// more, and at least `STEP_STRESS_GRACE_SAFEPOINTS` safepoints, then
-    /// ended as a debugger's pause ends it, so that no step keeps the mode
-    /// from its next burst; its frame must still be there then, or it left
-    /// without the step learning of it, which a debug build refuses. The mode
-    /// stands aside while a debugger is attached, so that it never steps in
-    /// the debugger's place.
+    /// The stress mode `STEP_DEBUGGER` at a safepoint: when its schedule says a
+    /// burst is due, the program stops as a pause does, with the mode's reader
+    /// as the agent, which begins the burst's first step. The schedule is fed
+    /// the traced size with the stack counted once more for each step of a
+    /// burst, since every stop of a burst reads the whole stack
+    /// (`stress::schedule::size_with_stack`): a deep stack's bursts come as
+    /// much rarer as they cost more, and a shallow program's are paced about as
+    /// `PAUSE_DEBUGGER`'s stops. A step still in progress -- a step out of the
+    /// run's first frame, which returns to the host, or a step over a long call
+    /// -- is given `STEP_DEBUGGER_GRACE` periods of the schedule more, and at
+    /// least `STEP_DEBUGGER_GRACE_SAFEPOINTS` safepoints, then ended as a
+    /// debugger's pause ends it, so that no step keeps the mode from its next
+    /// burst; its frame must still be there then, or it left without the step
+    /// learning of it, which a debug build refuses. The mode stands aside while
+    /// a debugger is attached, so that it never steps in the debugger's place.
     #[cfg(debug_assertions)]
-    pub(crate) fn step_for_stress(&mut self, floor: usize, traced_size: usize) {
+    pub(crate) fn step_for_stress(&mut self, floor: StackPosition, traced_size: usize) {
         if self.debugger.is_some() {
             return;
         }
@@ -1416,27 +1508,24 @@ impl Interpreter {
             (
                 mutator.stepping.is_some(),
                 stepping::at_return_point(mutator),
-                mutator.heap.activation_stack_top(),
+                mutator.heap.activation_stack_words(),
             )
         });
-        let Some(stress) = &mut self.stress_step else {
+        let Some(stress) = &mut self.stress_mut().step_debugger else {
             return;
         };
         if stepping {
             stress.safepoints_in_step += 1;
         }
-        let paced_size = crate::interpreter::safepoint::size_with_stack(
-            traced_size,
-            stack_words,
-            STEP_STRESS_BURST,
-        );
+        let paced_size =
+            crate::stress::schedule::size_with_stack(traced_size, stack_words, STEP_DEBUGGER_BURST);
         if !stress.schedule.due(paced_size) {
             return;
         }
         // A step whose frame has just returned stops at its caller's next
         // fetch: it is left to make that stop, its grace still running.
-        let in_grace = stress.overdue < STEP_STRESS_GRACE
-            || stress.safepoints_in_step < STEP_STRESS_GRACE_SAFEPOINTS;
+        let in_grace = stress.overdue < STEP_DEBUGGER_GRACE
+            || stress.safepoints_in_step < STEP_DEBUGGER_GRACE_SAFEPOINTS;
         if stepping && (in_grace || about_to_stop) {
             stress.overdue += 1;
             return;
@@ -1452,11 +1541,11 @@ impl Interpreter {
             // would hide.
             debug_assert!(
                 stepping::frame_still_there(mutator),
-                "internal: the step stress mode ended a step whose frame left unreported"
+                "internal: the stress mode STEP_DEBUGGER ended a step whose frame left unreported"
             );
             debug_assert!(
                 stepping::still_waiting_for_a_handler(mutator),
-                "internal: the step stress mode ended a step that waits for a \
+                "internal: the stress mode STEP_DEBUGGER ended a step that waits for a \
                  handler report that never came"
             );
             stepping::take_exits(mutator);
@@ -1465,26 +1554,28 @@ impl Interpreter {
         let served = self.stop(StopReason::Pause, None, floor, source);
         debug_assert!(
             served == Served::GoOn,
-            "internal: the step stress mode's reader never terminates"
+            "internal: STEP_DEBUGGER's reader never terminates"
         );
     }
 
     /// Whether anything takes a step's stop: an attached debugger, or, in
-    /// a debug build, the step stress mode.
+    /// a debug build, the stress mode `STEP_DEBUGGER`.
     pub(crate) fn has_agent(&self) -> bool {
         #[cfg(debug_assertions)]
-        if self.stress_step.is_some() {
+        if self.stress().step_debugger.is_some() {
             return true;
         }
         self.debugger.is_some()
     }
 
-    /// The agent a step's stop serves: the attached debugger, else the
-    /// step stress mode's reader. The mode stands aside while a debugger
+    /// The agent a step's stop serves: the attached debugger, else
+    /// `STEP_DEBUGGER`'s reader. The mode stands aside while a debugger
     /// is attached, so that it never steps in the debugger's place.
     fn step_agent(&mut self) -> CommandSource {
         #[cfg(debug_assertions)]
-        if let (None, Some(stress)) = (&self.debugger, &mut self.stress_step) {
+        if self.debugger.is_none()
+            && let Some(stress) = &mut self.stress_mut().step_debugger
+        {
             return CommandSource::Stepper(stress.reader(true));
         }
         CommandSource::Remote
@@ -1497,17 +1588,18 @@ impl Interpreter {
     /// `Terminate` ends the run, and the commands queued after it go with
     /// the run (`serve_between_runs`), never to the next; a configuration
     /// command among them is served all the same. An `AbortEvaluation`
-    /// is taken where `evaluating` says the debugger's evaluation runs,
+    /// is taken where `served_at` says the debugger's evaluation runs,
     /// which the answer then says (`Served::Abort`) once the rest of the
-    /// queue is drained, and is moot otherwise.
-    fn serve_queued_commands(&mut self, evaluating: bool) -> Served {
+    /// queue is drained, and is moot otherwise. Under standing frames a
+    /// `Terminate` is put back, with whatever was queued after it.
+    fn serve_queued_commands(&mut self, served_at: ServedAt) -> Served {
         self.clear_debugger_bits(DEBUGGER_COMMANDS);
         let mut served = Served::GoOn;
         loop {
-            let Some(debugger) = &self.debugger else {
+            let Some(debugger) = &mut self.debugger else {
                 return served;
             };
-            let command = match debugger.commands.try_recv() {
+            let command = match debugger.next_command() {
                 Ok(command) => command,
                 Err(TryRecvError::Empty) => return served,
                 Err(TryRecvError::Disconnected) => {
@@ -1516,11 +1608,17 @@ impl Interpreter {
                 }
             };
             match command {
+                Command::Terminate if served_at == ServedAt::StandingFrames => {
+                    debugger.put_back = Some(command);
+                    return Served::Terminate;
+                }
                 Command::Terminate => {
                     self.serve_between_runs();
                     return Served::Terminate;
                 }
-                Command::AbortEvaluation if evaluating && served != Served::Abort => {
+                Command::AbortEvaluation
+                    if served_at == ServedAt::Evaluation && served != Served::Abort =>
+                {
                     served = Served::Abort;
                     self.answer(&mut CommandSource::Remote, Event::AbortTaken);
                 }
@@ -1539,7 +1637,7 @@ impl Interpreter {
                 | Command::StepInto
                 | Command::StepOut
                 | Command::RunToPosition { .. }
-                | Command::StackTrace
+                | Command::StackTrace { .. }
                 | Command::ModuleText { .. }
                 | Command::Variables { .. }
                 | Command::FrameCode { .. }
@@ -1557,6 +1655,34 @@ impl Interpreter {
                     self.refuse(&mut CommandSource::Remote, &command, RUNNING);
                 }
             }
+        }
+    }
+
+    /// Serves the commands queued while compiled frames run, at the safepoint
+    /// they stand through: one that stops nothing changes what they or later
+    /// frames meet, never a frame, and what it gives up a frame leaves as any
+    /// code given up (`breakpoints::settle`, `jit::standing::leave`). The
+    /// topmost leaves its code for a `Terminate`, whose unwind starts at the
+    /// interpreter's frame: it is put back, first in the queue, for the
+    /// safepoint that frame then takes. Never while an expression
+    /// is evaluated, whose requests all wait for that safepoint
+    /// (`serve_evaluation`).
+    #[cfg(ns_jit)]
+    pub(crate) fn serve_commands_under_standing_frames(&mut self) {
+        debug_assert!(
+            !self.enter(|mutator| mutator.breakpoints.evaluating()),
+            "internal: an evaluation's requests wait for the interpreter's frames"
+        );
+        if self.debugger.is_none() {
+            // A remote that armed the bit and was dropped meanwhile.
+            self.clear_debugger_bits(DEBUGGER_COMMANDS);
+            return;
+        }
+        if self.serve_queued_commands(ServedAt::StandingFrames) == Served::Terminate {
+            self.enter(|mutator| {
+                mutator.heap.request_debugger_commands();
+                crate::jit::standing::have_the_topmost_leave(mutator);
+            });
         }
     }
 
@@ -1628,7 +1754,7 @@ impl Interpreter {
             | Command::StepOut
             | Command::RunToPosition { .. }
             | Command::Terminate
-            | Command::StackTrace
+            | Command::StackTrace { .. }
             | Command::ModuleText { .. }
             | Command::Variables { .. }
             | Command::FrameCode { .. }
@@ -1651,12 +1777,11 @@ impl Interpreter {
 
     /// Stops the program for `reason`: tells the agent, then serves the
     /// commands `source` gives until it continues or terminates the
-    /// program, answering to `source`. A frame of
-    /// optimized code that its poll left goes on in baseline code first,
-    /// its eliminated blocks made, so that every frame the agent reads is
-    /// the interpreter's word for word (`docs/design/debugger.md`,
-    /// "The stop"). The values the stop hands out are
-    /// held in its table, `floor` the run's base (`stack.rs`), and go
+    /// program, answering to `source`. The topmost frame is the interpreter's;
+    /// the compiled ones below it stand, and each is read where it stands once a
+    /// command asks for it (`docs/design/debugger.md`, "The stop"), `floor` the
+    /// run's base (`stack.rs`). The values the stop hands out are held in its
+    /// table and go
     /// with it when the program goes on; `returned`, the value of the
     /// last call a step recorded, is the first of them. A step command
     /// begins its step (`stepping::begin`), and a run to cursor sets its
@@ -1667,7 +1792,7 @@ impl Interpreter {
         &mut self,
         reason: StopReason,
         returned: Option<Returned>,
-        floor: usize,
+        floor: StackPosition,
         source: CommandSource,
     ) -> Served {
         self.stop_standing(reason, returned, floor, source, Standing::ON_TOP)
@@ -1678,7 +1803,7 @@ impl Interpreter {
         &mut self,
         reason: StopReason,
         returned: Option<Returned>,
-        floor: usize,
+        floor: StackPosition,
         source: CommandSource,
         standing: Standing,
     ) -> Served {
@@ -1697,7 +1822,7 @@ impl Interpreter {
         &mut self,
         reason: StopReason,
         returned: Option<Returned>,
-        floor: usize,
+        floor: StackPosition,
         source: CommandSource,
         standing: Standing,
         after: AfterStop,
@@ -1717,7 +1842,6 @@ impl Interpreter {
         } else {
             reason
         };
-        self.enter(crate::jit::deoptimize_stopped_at_poll);
         let first_value_id = self
             .debugger
             .as_ref()
@@ -1757,10 +1881,11 @@ impl Interpreter {
             exceptional,
             caught,
             at_header,
-            floor,
             source,
             values,
-            frames: None,
+            frames: RunFrames::above(floor),
+            floor,
+            stood: None,
             after,
             evaluated: false,
             setting: None,
@@ -1790,11 +1915,15 @@ impl Interpreter {
             self.check_stress_identity(&mut stop);
             let command = match &mut stop.source {
                 CommandSource::Remote => {
-                    let Some(debugger) = &self.debugger else {
+                    let Some(debugger) = &mut self.debugger else {
                         // The remote is gone: as a `Continue`.
                         break Served::GoOn;
                     };
-                    let Ok(command) = debugger.commands.recv() else {
+                    let command = match debugger.put_back.take() {
+                        Some(command) => Ok(command),
+                        None => debugger.commands.recv(),
+                    };
+                    let Ok(command) = command else {
                         self.detach_debugger();
                         break Served::GoOn;
                     };
@@ -1819,7 +1948,7 @@ impl Interpreter {
                     let at_header = stop.at_header;
                     self.enter(|mutator| {
                         let shown = match stop.shown_below(mutator) {
-                            Some(index) => stop.frames(mutator).get(index),
+                            Some(index) => stop.frame(mutator, index),
                             None => None,
                         };
                         if at_header {
@@ -1858,7 +1987,7 @@ impl Interpreter {
                             return false;
                         };
                         let shown = match stop.shown_below(mutator) {
-                            Some(index) => stop.frames(mutator).get(index),
+                            Some(index) => stop.frame(mutator, index),
                             None => None,
                         };
                         stepping::begin_smart(mutator, aim, &statement, shown);
@@ -1885,25 +2014,28 @@ impl Interpreter {
                     }
                 }
                 Command::Terminate => break self.terminate(),
-                Command::StackTrace => {
+                Command::StackTrace { start, count } => {
                     let (exceptional, caught, at_header) =
                         (stop.exceptional, stop.caught, stop.at_header);
-                    let descriptions = self.enter(|mutator| {
-                        let Stop {
-                            frames,
-                            values,
-                            floor,
-                            ..
-                        } = &mut stop;
-                        let frames = frames.get_or_insert_with(|| stack::frames(mutator, *floor));
+                    let event = self.enter(|mutator| {
+                        let Stop { frames, values, .. } = &mut stop;
                         let hidden = if exceptional {
                             exceptions::hidden(mutator, frames, caught)
                         } else {
                             0..0
                         };
-                        stack::stack_trace(mutator, frames, hidden, at_header, values)
+                        let shown = if hidden.contains(&0) { hidden.end } else { 0 };
+                        let page = (start, count);
+                        let described =
+                            stack::stack_trace(mutator, frames, page, hidden, at_header, values);
+                        Event::StackTrace {
+                            frames: described,
+                            start,
+                            total: frames.count(mutator),
+                            shown,
+                        }
                     });
-                    self.answer(&mut stop.source, Event::StackTrace(descriptions));
+                    self.answer(&mut stop.source, event);
                 }
                 Command::ModuleText {
                     module,
@@ -1927,14 +2059,9 @@ impl Interpreter {
                 }
                 Command::Variables { frame } => {
                     match self.enter(|mutator| {
-                        let Stop {
-                            frames,
-                            values,
-                            floor,
-                            ..
-                        } = &mut stop;
-                        let frames = frames.get_or_insert_with(|| stack::frames(mutator, *floor));
-                        stack::variables(mutator, frames, frame, values)
+                        let Stop { frames, values, .. } = &mut stop;
+                        let stack_frame = frames.get(mutator, frame)?;
+                        Some(stack::variables(mutator, stack_frame, values))
                     }) {
                         Some(variables) => {
                             self.answer(&mut stop.source, Event::Variables(variables));
@@ -1944,9 +2071,8 @@ impl Interpreter {
                 }
                 Command::FrameCode { frame } => {
                     match self.enter(|mutator| {
-                        let Stop { frames, floor, .. } = &mut stop;
-                        let frames = frames.get_or_insert_with(|| stack::frames(mutator, *floor));
-                        stack::frame_code(mutator, frames, frame)
+                        let stack_frame = stop.frame(mutator, frame)?;
+                        Some(stack::frame_code(mutator, stack_frame))
                     }) {
                         Some(event) => self.answer(&mut stop.source, event),
                         None => self.refuse(&mut stop.source, &command, NO_SUCH_FRAME),
@@ -1997,13 +2123,7 @@ impl Interpreter {
                     count,
                 } => match self.enter(|mutator| {
                     let target = stop.values.root(value)?;
-                    let Stop {
-                        frames,
-                        values,
-                        floor,
-                        ..
-                    } = &mut stop;
-                    let frames = frames.get_or_insert_with(|| stack::frames(mutator, *floor));
+                    let Stop { frames, values, .. } = &mut stop;
                     Some(memory::referrers(
                         mutator, frames, values, &target, start, count,
                     ))
@@ -2014,12 +2134,7 @@ impl Interpreter {
                 command @ (Command::Evaluate { .. } | Command::SetVariable { .. }) => {
                     match self.begin_evaluation(&mut stop, &command) {
                         Ok(()) => {
-                            // Kept for the evaluation, whose run may move
-                            // the frames before the stop serves again, and
-                            // may install, changing the layouts and names.
                             stop.evaluated = true;
-                            stop.frames = None;
-                            stop.values.forget_cached();
                             stop.again = matches!(command, Command::Evaluate { checked: true, .. })
                                 .then(|| command.clone());
                             stop.setting = match command {
@@ -2028,7 +2143,7 @@ impl Interpreter {
                             };
                             #[cfg(debug_assertions)]
                             if !matches!(stop.source, CommandSource::Remote) {
-                                self.stress_stop = Some(stop);
+                                self.stress_mut().kept_stop = Some(stop);
                                 return Served::Evaluate;
                             }
                             if let Some(debugger) = &mut self.debugger {
@@ -2069,22 +2184,23 @@ impl Interpreter {
         if let Some(debugger) = &mut self.debugger {
             debugger.next_value_id = stop.values.next_first();
         }
+        self.take_back_served_commands_bit();
         if served != Served::GoOn {
             return served;
         }
         let AfterStop { past, rebuilt } = stop.after;
-        if let Some(mut past) = past {
-            let evaluated = stop.evaluated;
-            self.enter(|mutator| {
-                // The frame the stop stands in is the top one, which an
-                // evaluation leaves on top, but may have moved: the
-                // suspend stress mode resumes it elsewhere.
-                if evaluated && let Some(top) = mutator.heap.top_activation() {
-                    past.activation = top;
-                }
+        let evaluated = stop.evaluated;
+        self.enter(|mutator| {
+            if let Some(past) = past {
                 mutator.breakpoints.go_past_once(past);
-            });
-        }
+            }
+            // The frame the stop stands in is the top one, which an
+            // evaluation leaves on top, but may have moved: the
+            // stress mode `SUSPEND_FRAMES` resumes it elsewhere.
+            if evaluated && let Some(top) = mutator.heap.top_activation() {
+                mutator.breakpoints.stopped_frame_is(top);
+            }
+        });
         if rebuilt { Served::Rebuilt } else { served }
     }
 
@@ -2092,8 +2208,8 @@ impl Interpreter {
     /// evaluates in the frame it names of `stop`'s stack and pushes it
     /// (`evaluation::compile`, `evaluation::compile_assignment`,
     /// `evaluation::begin`); the refusal's reason otherwise. Only a stop
-    /// the attached debugger serves, and in a debug build the pause stress
-    /// mode's, can be kept for an evaluation.
+    /// the attached debugger serves, and in a debug build `PAUSE_DEBUGGER`'s,
+    /// can be kept for an evaluation.
     fn begin_evaluation(&mut self, stop: &mut Stop, command: &Command) -> Result<(), String> {
         let kept = match stop.source {
             CommandSource::Remote => self.debugger.is_some(),
@@ -2109,7 +2225,7 @@ impl Interpreter {
             return Err(String::from(TERMINATING));
         }
         #[cfg(debug_assertions)]
-        let mut compilations = std::mem::take(&mut self.stress_compilations);
+        let mut compilations = std::mem::take(&mut self.stress_mut().compilations);
         let compiled = self.enter(|mutator| match command {
             Command::Evaluate {
                 frame,
@@ -2140,7 +2256,7 @@ impl Interpreter {
         });
         #[cfg(debug_assertions)]
         {
-            self.stress_compilations = compilations;
+            self.stress_mut().compilations = compilations;
         }
         let (frame, checked, compiled) = compiled?;
         // A checked evaluation's marks mean nothing past a collection, which
@@ -2160,6 +2276,7 @@ impl Interpreter {
                 .map(|root| mutator.heap.fetch(root))
                 .collect();
             evaluation::begin(mutator, stop, frame, compiled.code, &marked, checked)
+                .map(|()| stop.evaluation_begun(mutator))
         })
         .map_err(String::from)
     }
@@ -2201,9 +2318,7 @@ impl Interpreter {
             .expect("internal: a stop that started an unwind holds it")
     }
 
-    /// The run ends: a pause still pending is moot, so its bit goes, and
-    /// a frame of optimized code its poll left goes on in baseline code,
-    /// its eliminated blocks made, before the unwind pops it.
+    /// The run ends: a pause still pending is moot, so its bit goes.
     fn terminate(&mut self) -> Served {
         // So is an exception's stop not served yet, whose frame the
         // termination pops.
@@ -2214,6 +2329,8 @@ impl Interpreter {
         self.enter(|mutator| {
             mutator.breakpoints.take_pending_exception();
             mutator.breakpoints.set_terminating(true);
+            // The unwind pops the frame that was to fetch its slot again.
+            mutator.breakpoints.forget_the_stopped_fetch();
         });
         // A step in progress ends with the run: its request would lower
         // the depth limit for the `ensure:` blocks the unwind runs, and
@@ -2223,21 +2340,20 @@ impl Interpreter {
         // its way to the floor, and the stop kept for it; the depth limit
         // keeps the evaluation's raise until the run ended.
         self.enter(evaluation::terminated);
-        // So does a decision of conditions an evaluation ran for, and the
-        // pause stress mode's stop kept for its evaluation.
+        // So does a decision of conditions an evaluation ran for, and
+        // `PAUSE_DEBUGGER`'s stop kept for its evaluation.
         if let Some(debugger) = &mut self.debugger {
             debugger.deciding = None;
         }
         #[cfg(debug_assertions)]
         {
-            self.stress_stop = None;
+            self.stress_mut().kept_stop = None;
         }
         if let Some(debugger) = &mut self.debugger
             && let Some(stop) = debugger.stop.take()
         {
             debugger.next_value_id = stop.values.next_first();
         }
-        self.enter(crate::jit::deoptimize_stopped_at_poll);
         Served::Terminate
     }
 
@@ -2363,10 +2479,10 @@ impl Interpreter {
         }
         self.clear_debugger_bits(DEBUGGER_COMMANDS);
         loop {
-            let Some(debugger) = &self.debugger else {
+            let Some(debugger) = &mut self.debugger else {
                 return;
             };
-            match debugger.commands.try_recv() {
+            match debugger.next_command() {
                 Ok(
                     command @ (Command::SetBreakpoints { .. }
                     | Command::SetMethodBreakpoints(_)
@@ -2383,7 +2499,7 @@ impl Interpreter {
                     | Command::StepOut
                     | Command::RunToPosition { .. }
                     | Command::Terminate
-                    | Command::StackTrace
+                    | Command::StackTrace { .. }
                     | Command::ModuleText { .. }
                     | Command::Variables { .. }
                     | Command::FrameCode { .. }
@@ -2440,6 +2556,28 @@ impl Interpreter {
         self.debugger = None;
     }
 
+    /// Clears the commands bit where the stop just served left nothing queued.
+    /// A stop takes its commands off the queue whatever their bit says, which
+    /// would otherwise have the program take a safepoint with nothing to serve,
+    /// at whichever poll it reached by the time the agent had set the bit. Under
+    /// the lock the agent queues and arms under, so that no command queued
+    /// meanwhile loses its bit; one found is kept for that safepoint, and a
+    /// queue closed leaves the bit to the departure it stands for.
+    fn take_back_served_commands_bit(&mut self) {
+        let attachments = Arc::clone(&self.debugger_arming.attachments);
+        let _armed = attachments.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(debugger) = &mut self.debugger else {
+            return;
+        };
+        match debugger.next_command() {
+            Ok(command) => debugger.put_back = Some(command),
+            Err(TryRecvError::Empty) => {
+                self.enter(|mutator| mutator.heap.clear_debugger_bits(DEBUGGER_COMMANDS));
+            }
+            Err(TryRecvError::Disconnected) => {}
+        }
+    }
+
     /// Clears the debugger's `bits` under the arming lock, which keeps the
     /// clearing's resynchronization of the depth limit from falling
     /// between the agent's two writes (`Arming`).
@@ -2448,6 +2586,20 @@ impl Interpreter {
         let _armed = attachments.lock().unwrap_or_else(PoisonError::into_inner);
         self.enter(|mutator| mutator.heap.clear_debugger_bits(bits));
     }
+}
+
+/// Whether what a debugger asked for needs the topmost frame to be the
+/// interpreter's: any of its request bits but the commands' -- a pause, a
+/// step's held request, an exception's or a breakpoint's stop --, and the
+/// commands' too while an expression is evaluated. Asked at a safepoint, where
+/// the interpreter returns into frames that stand (`held::returned_into`), so
+/// that a stop is made at the same place there, and where a frame would go back
+/// into machine code once a safepoint is served (`vm::after_safepoint`): a held
+/// request waits for the next push, and a callee a copy inlined is entered by
+/// none (`r[vm.machine.switch-is-safepoint]`).
+pub(crate) fn needs_the_interpreters_frames(mutator: &Mutator<'_>) -> bool {
+    let debugger = mutator.heap.debugger_bits();
+    debugger & !DEBUGGER_COMMANDS != 0 || debugger != 0 && mutator.breakpoints.evaluating()
 }
 
 /// The signal a termination by the debugger unwinds with, raised in the

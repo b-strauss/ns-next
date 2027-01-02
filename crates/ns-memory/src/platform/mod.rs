@@ -4,9 +4,12 @@
 //! the same functions.
 
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(windows)]
 pub(crate) use windows::*;
+
+#[cfg(windows)]
+pub(crate) mod policy_child;
 
 #[cfg(unix)]
 mod posix;

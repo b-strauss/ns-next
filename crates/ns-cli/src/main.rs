@@ -27,6 +27,7 @@ mod listing;
 mod mcp;
 mod program;
 mod project;
+mod scratch;
 mod target_runner;
 mod trace;
 mod trace_file;
@@ -107,6 +108,11 @@ enum Command {
         /// leaves uncounted, which changes the code: time without it.
         #[arg(long)]
         jit_statistics: bool,
+        /// Print to stderr after the run how often each stress mode the
+        /// environment switches on acted; only a build with debug
+        /// assertions has them.
+        #[arg(long, hide = true)]
+        stress_statistics: bool,
         /// Write a line on stderr for every event of the categories
         /// named, separated by commas: `compile`, `osr`, `optimize`,
         /// `inlining`, `deoptimize`, `code-zone`, `caches`, `profile`, or
@@ -297,6 +303,12 @@ fn main() -> ExitCode {
         return ExitCode::from(1);
     }
     let command = Cli::parse().command;
+    // A debug build's own refusal, made here so that it is one message and
+    // the command line's status rather than an interpreter's panic.
+    if let Some(refusal) = ns_runtime::stress_variables_refusal() {
+        report_line!("error: {refusal}");
+        return ExitCode::from(2);
+    }
     // The whole command runs on the interpreter's thread, not only its sends:
     // the symbol interner is thread-local, so every symbol a command interns
     // has to be interned where it is used.
@@ -322,6 +334,7 @@ fn execute(command: Command) -> ExitCode {
             cache_statistics,
             collector_statistics,
             jit_statistics,
+            stress_statistics,
             trace,
             trace_filter,
             print_bytecode,
@@ -339,6 +352,7 @@ fn execute(command: Command) -> ExitCode {
             cache_statistics,
             collector_statistics,
             jit_statistics,
+            stress_statistics,
             commands::run::TraceOptions {
                 categories: trace.as_deref(),
                 filter: trace_filter.iter().map(String::as_str).collect(),

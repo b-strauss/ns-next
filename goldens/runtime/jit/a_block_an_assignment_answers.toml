@@ -1,0 +1,10 @@
+rules = ["runtime.send", "vm.machine.eliminated-block-made-once", "vm.compiler.argument-slots-top-live-registers"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''
+20000
+0
+40000
+80000
+240000
+140000
+'''

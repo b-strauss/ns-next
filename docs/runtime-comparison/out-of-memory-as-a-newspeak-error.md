@@ -97,8 +97,8 @@ exception is the stronger of the two answers it allows.
    that allocation between safepoints never fails stays, stated with
    its bound. Goldens: a program that allocates until the error and
    recovers, an `ensure:` block that runs on the way, under the
-   collect and scavenge stress modes; a test-only small reservation
-   makes them fast.
+   stress modes `COLLECT_HEAP` and `COLLECT_NURSERY`; a test-only small
+   reservation makes them fast.
 
 Machine code's inline allocation is untouched: it bumps to a limit and
 leaves for the cold path, which is where the decision lives. An image

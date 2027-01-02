@@ -15,7 +15,7 @@ related: [51]
 frame register's value kept in a machine register across instructions and merges
 is built in the first stage, a linear scan between interrupt points
 ([execution.md](../design/execution.md), "The optimizing tier's foundation",
-"The allocation and the write-back"), its registers `Roles::allocatable`, `r13`
+"The allocation and the slots"), its registers `Roles::allocatable`, `r13`
 and `x22` among them. Open: a `SmallInteger` comparison fused with the branch
 that tests it ([execution.md](../design/execution.md), "The register cache",
 "What a register cache would move"). An immediate literal as an operand is
@@ -28,5 +28,5 @@ Such a comparison runs at most 0.08 times per instruction.
 ### Where
 
 - `crates/ns-runtime/src/jit/optimizing/emit.rs`
-- [execution.md](../design/execution.md), "The allocation and the write-back",
+- [execution.md](../design/execution.md), "The allocation and the slots",
   "The register cache", "What a register cache would move"

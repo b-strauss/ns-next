@@ -1,0 +1,28 @@
+rules = ["runtime.memory.weak", "semantics.value.identity", "runtime.value.is-value"]
+stdout = '''
+true at:put: requires an object that is not a value, got 42
+true at:put: requires an object that is not a value, got 1180591620717411303424
+true at:put: requires an object that is not a value, got 1.5
+true at:put: requires an object that is not a value, got 2e+300
+true at:put: requires an object that is not a value, got (1/3)
+true at:put: requires an object that is not a value, got true
+true at:put: requires an object that is not a value, got false
+true at:put: requires an object that is not a value, got 'literal'
+true at:put: requires an object that is not a value, got 'made at run time'
+true at:put: requires an object that is not a value, got #literal
+true at:put: requires an object that is not a value, got #madeAtRunTime
+true at:put: requires an object that is not a value, got a Point
+true at:put: requires an object that is not a value, got WeakArray
+true at:put: requires an object that is not a value, got Point
+true at:put: requires an object that is not a value, got AWeakArrayRefusesAValue
+true at:put: requires an object that is not a value, got 7
+true index 3 out of range: valid indices are 1..2 (size 2)
+true at:put: requires an Integer index, got the String "one"
+true true true
+true true true
+true true true
+true true true
+true true true
+true true true
+true true true
+'''

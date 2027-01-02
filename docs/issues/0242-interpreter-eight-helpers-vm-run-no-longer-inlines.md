@@ -29,9 +29,9 @@ none of the eight.
 
 What would settle it: a final measurement under `NS_NEXT_NO_JIT=1`, and if
 `bench_block.ns`'s cost holds, the test compiled out where the JIT is
-(`cfg!(ns_jit)`, always false on a target without one, today Windows on ARM) and
-`#[inline(always)]` on the helpers -- worth taking up when interpreted speed is
-measured on such a target.
+(`cfg!(ns_jit)`, always false on a target without one, today Windows on ARM and
+macOS on x86_64) and `#[inline(always)]` on the helpers -- worth taking up when
+interpreted speed is measured on such a target.
 
 ### Where
 

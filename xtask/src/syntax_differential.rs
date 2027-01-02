@@ -180,7 +180,7 @@ mod tests {
             .map(|path| lexer_differential::relative_name(&directory, path))
             .collect();
         files.sort();
-        let index = std::fs::read_to_string(directory.join("README.md")).expect("the index");
+        let index = crate::checkout::text(directory.join("README.md"));
         let listed: Vec<String> = index
             .lines()
             .filter_map(|line| line.strip_prefix("- `"))

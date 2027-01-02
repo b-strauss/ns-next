@@ -23,7 +23,7 @@
 
 use crate::{
     BranchForm, BranchKind, Condition, Encoder, FloatArithmetic, FloatRegister, LabelReference,
-    Memory, Operation, Register, Rounding, Width,
+    Memory, Operation, Register, Rewritable, Rounding, Width,
 };
 
 /// `rax`: register number 0, as ModRM, SIB and opcode fields name it.
@@ -679,6 +679,28 @@ const INDIRECT_JUMP_EXTENSION: u8 = 4;
 /// Intel SDM Vol. 2B, PUSH—Push Word, Doubleword, or Quadword Onto the Stack.
 const PUSH_REGISTER_BASE: u8 = 0x50;
 
+/// `POP r/m64` (`8F /0`) — into memory, whose base register the pop of the
+/// stack pointer has not changed.
+///
+/// Intel SDM Vol. 2B, POP—Pop a Value From the Stack.
+const POP_MEMORY: u8 = 0x8F;
+
+/// The `/0` extension of [`POP_MEMORY`].
+///
+/// Intel SDM Vol. 2B, POP—Pop a Value From the Stack.
+const POP_MEMORY_EXTENSION: u8 = 0;
+
+/// `CALL rel32` (`E8 cd`) — near, relative to the next instruction.
+///
+/// Intel SDM Vol. 2A, CALL—Call Procedure.
+const CALL_NEAR: u8 = 0xE8;
+
+/// How far `CallUnentered`'s `call` calls: past the short `jmp` after it,
+/// where the callee returns to, an opcode and a byte's distance.
+///
+/// Intel SDM Vol. 2A, JMP—Jump.
+const JUMP_SHORT_BYTES: i32 = 2;
+
 /// `POP r64` (`58+rd`) — the opcode whose low three bits are the register.
 ///
 /// Intel SDM Vol. 2B, POP—Pop a Value From the Stack.
@@ -930,6 +952,58 @@ fn scalar_double(
     );
 }
 
+/// `lea target, source`: an address, computed without touching the flags.
+fn load_address(code: &mut Vec<u8>, target: Register, source: Memory) {
+    register_memory(
+        code,
+        true,
+        false,
+        &LOAD_EFFECTIVE_ADDRESS,
+        number(target),
+        source,
+    );
+}
+
+/// Where the number of the `rewritable` operation `code` starts with lies in
+/// it: the 32-bit displacement of a `lea` whose ModRM mode is the
+/// doubleword one whatever the displacement, or the immediate of a `mov` to
+/// a doubleword register. `None` for any other instruction.
+fn rewritable_number(rewritable: Rewritable, code: &[u8]) -> Option<std::ops::Range<usize>> {
+    let mut bytes = code.iter().copied().enumerate();
+    let mut next = || bytes.next();
+    let (_, first) = next()?;
+    let extensions = REX_REG_EXTENSION | REX_RM_EXTENSION;
+    let last = match rewritable {
+        Rewritable::Add => {
+            let (_, opcode) = next()?;
+            let (position, modrm) = next()?;
+            if first & !extensions != REX_BASE | REX_WIDE
+                || [opcode] != LOAD_EFFECTIVE_ADDRESS
+                || modrm >> MODRM_MODE_SHIFT != MODRM_MODE_DOUBLEWORD_DISPLACEMENT
+            {
+                return None;
+            }
+            if modrm & LOW_BITS == SIB_FOLLOWS {
+                let (position, index) = next()?;
+                (index == SIB_BASE_ONLY).then_some(position)?
+            } else {
+                position
+            }
+        }
+        Rewritable::Move => {
+            let (position, opcode) = if first == REX_BASE | REX_RM_EXTENSION {
+                next()?
+            } else {
+                (0, first)
+            };
+            (opcode & !LOW_BITS == MOVE_IMMEDIATE_TO_REGISTER_BASE).then_some(position)?
+        }
+    };
+    let start = last + 1;
+    let range = start..start + size_of::<u32>();
+    (range.end <= code.len()).then_some(range)
+}
+
 /// `opcode` with a register or opcode extension `reg_field` and a memory
 /// operand.
 fn register_memory(
@@ -1059,6 +1133,23 @@ impl Encoder for X64 {
     fn instruction_alignment(&self) -> u32 {
         // Instructions have any address.
         1
+    }
+
+    fn rewritable_value(&self, rewritable: Rewritable, code: &[u8]) -> Option<u32> {
+        let number = rewritable_number(rewritable, code)?;
+        Some(u32::from_le_bytes(code[number].try_into().ok()?))
+    }
+
+    fn rewrite(&self, rewritable: Rewritable, code: &mut [u8], value: u32) -> bool {
+        // A displacement is sign-extended to the address's 64 bits.
+        if rewritable == Rewritable::Add && i32::try_from(value).is_err() {
+            return false;
+        }
+        let Some(number) = rewritable_number(rewritable, code) else {
+            return false;
+        };
+        code[number].copy_from_slice(&value.to_le_bytes());
+        true
     }
 
     fn fill_with_stops(&self, length: usize, code: &mut Vec<u8>) {
@@ -1426,19 +1517,55 @@ impl Encoder for X64 {
                 code.push(modrm(MODRM_MODE_REGISTER, TEST_IMMEDIATE_EXTENSION, left));
                 code.extend_from_slice(&right.to_le_bytes());
             }
-            // `call` pushes the return address where `EnterCalled` finds it,
-            // whatever the callee begins with.
-            Operation::CallRegister { target } | Operation::CallUnentered { target } => {
+            Operation::CallRegister { target } => {
                 indirect_branch(code, INDIRECT_CALL_EXTENSION, target);
+            }
+            // The `call` pushes below where the stack pointer stands and the
+            // `pop` takes the word off again, into its place: the place may
+            // lie above words the callee has already, which no stack pointer
+            // may be above for an instant, while a `call` all the same has
+            // the processor's return-address predictor see what the callee's
+            // `ret` returns from; that `ret` lands on the `jmp`, which skips
+            // the `pop` and the jump to the callee.
+            Operation::CallUnentered { target, place } => {
+                assert!(
+                    target != RSP && target != place.base,
+                    "a call's target is no part of its return address's place"
+                );
+                assert!(
+                    place.base != RSP,
+                    "the place is found while the return address is on the stack"
+                );
+                let mut entered = Vec::new();
+                register_memory(
+                    &mut entered,
+                    false,
+                    false,
+                    &[POP_MEMORY],
+                    POP_MEMORY_EXTENSION,
+                    place,
+                );
+                indirect_branch(&mut entered, INDIRECT_JUMP_EXTENSION, target);
+                let skipped = i8::try_from(entered.len()).expect("two instructions are short");
+                code.push(CALL_NEAR);
+                code.extend_from_slice(&JUMP_SHORT_BYTES.to_le_bytes());
+                code.push(JUMP_SHORT);
+                code.extend_from_slice(&skipped.to_le_bytes());
+                code.extend_from_slice(&entered);
             }
             Operation::JumpRegister { target } => {
                 indirect_branch(code, INDIRECT_JUMP_EXTENSION, target);
             }
-            // `call` pushes the return address, which `ret` pops: nothing to
-            // save, and a jump past nothing is a plain jump.
-            Operation::EnterCalled => {}
-            Operation::JumpIntoCalled { target } => {
-                indirect_branch(code, INDIRECT_JUMP_EXTENSION, target);
+            // `call` wrote the return address into its word, where `ret`
+            // finds it: nothing to keep.
+            Operation::EnterCalled { .. } => {}
+            Operation::RestoreReturnAddress { place } => load_address(code, RSP, place),
+            Operation::LoadReturnAddress { target } => {
+                let top = Memory {
+                    base: RSP,
+                    displacement: 0,
+                };
+                register_memory(code, true, false, &MOVE_RM_TO_REGISTER, number(target), top);
             }
             Operation::Push { source } => opcode_register(code, PUSH_REGISTER_BASE, source),
             Operation::Pop { target } => opcode_register(code, POP_REGISTER_BASE, target),
@@ -1449,14 +1576,35 @@ impl Encoder for X64 {
                     base: RSP,
                     displacement: amount,
                 };
-                register_memory(
-                    code,
-                    true,
-                    false,
-                    &LOAD_EFFECTIVE_ADDRESS,
-                    number(RSP),
-                    stack,
+                load_address(code, RSP, stack);
+            }
+            Operation::LoadAddress { target, source } => load_address(code, target, source),
+            Operation::AddRewritable {
+                target,
+                base,
+                offset,
+            } => {
+                assert!(
+                    i32::try_from(offset).is_ok(),
+                    "a rewritable offset fits a doubleword displacement: {offset}"
                 );
+                // The doubleword form whatever the offset, so that every
+                // other one takes its place.
+                let (target, base) = (number(target), number(base));
+                rex(code, true, target, base, false);
+                code.extend_from_slice(&LOAD_EFFECTIVE_ADDRESS);
+                code.push(modrm(MODRM_MODE_DOUBLEWORD_DISPLACEMENT, target, base));
+                if base & LOW_BITS == SIB_FOLLOWS {
+                    code.push(SIB_BASE_ONLY);
+                }
+                code.extend_from_slice(&offset.to_le_bytes());
+            }
+            Operation::MoveRewritable { target, value } => {
+                // A write of a doubleword register clears the upper half.
+                let target = number(target);
+                rex(code, false, 0, target, false);
+                code.push(MOVE_IMMEDIATE_TO_REGISTER_BASE + (target & LOW_BITS));
+                code.extend_from_slice(&value.to_le_bytes());
             }
             Operation::LoadCodeAddress { target } => {
                 // `lea target, [rip + 0]`: the displacement counts from the

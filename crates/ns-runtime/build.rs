@@ -49,9 +49,11 @@ fn main() {
     // `ns_jit`: this target has a JIT back end, so the JIT's machinery
     // and the heap's accessors for machine code are compiled; elsewhere
     // every body stays interpreted (`jit::available`). x64 has one on
-    // every system, AArch64 on Linux and Apple's platforms; Windows on
-    // ARM stays interpreted, its calling convention and unwinding being
-    // ones no stub crosses. It says nothing about which encoder: the
+    // every system but macOS, AArch64 on Linux and Apple's platforms.
+    // Windows on ARM stays interpreted, its calling convention and
+    // unwinding being ones no stub crosses, and so does macOS on x86_64,
+    // where no gate runs (docs/design/execution.md, "Standing optimized
+    // frames", "Conditions"). It says nothing about which encoder: the
     // encoders are named only in the macro assembler, whose ABI decides
     // the roles and calling conventions, and by the tests that write an
     // architecture's registers by name, which keep a `target_arch` gate
@@ -60,11 +62,16 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(ns_jit)");
     let architecture = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let system = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let has_a_back_end = architecture == "x86_64"
+    let has_a_back_end = (architecture == "x86_64" && system != "macos")
         || (architecture == "aarch64" && (system == "linux" || system == "macos"));
     if has_a_back_end {
         println!("cargo::rustc-cfg=ns_jit");
     }
+
+    // The target's triple, by which a test starts its own binary again
+    // through the target's runner (`ns-cli`'s `src/target_runner.rs`).
+    let target = std::env::var("TARGET").expect("cargo sets TARGET for a build script");
+    println!("cargo:rustc-env=NS_NEXT_TARGET={target}");
 
     // Directories, not the artifact itself: Cargo reruns a script whose
     // named file is missing on every build, and a directory's scan sees the

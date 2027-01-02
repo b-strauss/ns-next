@@ -1,0 +1,67 @@
+/// A loop that rarely makes a block over its scope's variables, with a send of two
+/// inlined arms in it. One arm never comes back to the loop, since it runs the
+/// block that returns from the body, and rarely makes a block of its own: the ways
+/// that enter it in the turn the loop's block was made in and in a later turn come
+/// together within it, and are laid out as one from there.
+class ArmLeavingSplitLoop = Object new (
+  |
+    passing = Passing new.
+    leaver = Leaver new.
+    stayer = Stayer new.
+  |
+) (
+  class Passing = Object new () (
+    public ifTrue: action = (
+      ^action value.
+    )
+  )
+
+  class Leaver = Object new () (
+    public act: block with: condition = (
+      |
+        own ::= 1.
+      |
+      condition ifTrue: [own:: own + 1].
+      ^block value.
+    )
+  )
+
+  class Stayer = Object new () (
+    public act: block with: condition = (
+      ^1.
+    )
+  )
+
+  turning: start with: round = (
+    |
+      sum ::= start.
+      index ::= 0.
+      condition
+      other
+      actor
+    |
+    [index < 1000] whileTrue: [
+      index:: index + 1.
+      condition:: index + round \\ 7 = 3 ifTrue: [passing] ifFalse: [index \\ 2 = 0].
+      other:: round \\ 5 = 2 ifTrue: [passing] ifFalse: [round \\ 2 = 0].
+      actor:: index = 12 ifTrue: [leaver] ifFalse: [stayer].
+      condition ifTrue: [sum:: sum + 1].
+      actor act: [^index] with: other.
+    ].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      total ::= 0.
+    |
+    [round < 2000] whileTrue: [
+      round:: round + 1.
+      total:: total + (self turning: round \\ 10 with: round).
+    ].
+    platform transcript
+        show: total printString;
+        newLine.
+  )
+)

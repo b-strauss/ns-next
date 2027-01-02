@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.scope-resumes-at-boundary"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 150000
 400000

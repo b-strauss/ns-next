@@ -17,9 +17,10 @@ use ns_runtime::trace_events::{
 };
 use ns_runtime::{
     Command, DebugRemote, HostResult, HostSignal, Interpreter, LineBreakpoint, ModuleName,
-    Printing, Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent,
+    Printing, Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory, TraceEvent,
     TraceEventKind, TraceFilter, TraceSettings, TraceSink,
 };
+use unattended::attach_unattended;
 
 /// A sink that keeps every event it receives where the test reads it.
 struct Collector(Rc<RefCell<Vec<TraceEvent>>>);
@@ -105,12 +106,13 @@ fn run_source_made_by(
     // JIT's, and the stress gate runs the suite once with
     // `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(true);
-    // Off whatever the environment says: a body the breakpoint or step
-    // stress mode patched loses its machine code at every statement.
+    // Off whatever the environment says: a body the stress mode
+    // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code at
+    // every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress(StressMode::PatchStatements, false);
     #[cfg(debug_assertions)]
-    interpreter.set_stress_step(false);
+    interpreter.set_stress(StressMode::StepDebugger, false);
     prepare(&mut interpreter);
     let class = interpreter.load_module(&resolved);
     let instance = match factory {
@@ -160,9 +162,9 @@ fn no_sink_no_events_and_no_cost() {
 }
 
 /// The events of `categories` that `source`'s `run` delivers through
-/// `filter`, after `prepare` was given the interpreter. The JIT and the
-/// optimize stress modes are off whatever the environment says: the
-/// first compiles every body at its first entry and abandons none, the
+/// `filter`, after `prepare` was given the interpreter. The stress modes
+/// `COMPILE_EARLY` and `OPTIMIZE_EARLY` are off whatever the environment says:
+/// the first compiles every body at its first entry and abandons none, the
 /// second optimizes every body at once, and these pin what the baseline
 /// tier's thresholds decide.
 fn traced(
@@ -205,8 +207,8 @@ fn traced_spending_using_platform(
 }
 
 /// The events of `categories` that `source`'s `run` delivers through
-/// `filter`, the JIT and optimize stress modes off, after `prepare` was
-/// given the interpreter.
+/// `filter`, the stress modes `COMPILE_EARLY` and `OPTIMIZE_EARLY` off, after
+/// `prepare` was given the interpreter.
 fn traced_under(
     source: &str,
     categories: &[TraceCategory],
@@ -239,8 +241,8 @@ fn traced_made_by(
         source,
         factory,
         |interpreter| {
-            interpreter.set_jit_stress(false);
-            interpreter.set_optimize_stress(false);
+            interpreter.set_stress(StressMode::CompileEarly, false);
+            interpreter.set_stress(StressMode::OptimizeEarly, false);
             interpreter.set_trace(tracing(categories, filter), sink);
             prepare(interpreter);
         },
@@ -259,13 +261,15 @@ fn about<'events>(events: &'events [TraceEvent], body: &str) -> Vec<&'events Tra
 
 /// A body is compiled at its second entry, an interpreted push: the event
 /// names it as the debugger names its frame, says what triggered the
-/// compile and how many bytes it took.
+/// compile and how many bytes it took. A compile the boot asked for under a
+/// stress mode that optimizes early is served at the run's first push, which
+/// counts no entry then, hence a third send.
 #[test]
 fn a_body_is_traced_compiled_at_its_second_entry() {
     let source = indoc! {"
         class Test = Object new () (
           public run = (
-            ^self twice + self twice.
+            ^self twice + self twice + self twice.
           )
 
           twice = (
@@ -326,7 +330,7 @@ fn a_loop_is_traced_switching_into_and_refused_its_optimized_copy() {
         |interpreter| {
             interpreter.set_optimization_budget(5_000);
             #[cfg(debug_assertions)]
-            interpreter.set_stress_suspend(false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
         },
     );
     let run = about(&events, "Test>>run");
@@ -406,9 +410,16 @@ fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
         source,
         &[TraceCategory::Osr, TraceCategory::Optimize],
         // The stress switch exists in a debug build only.
-        |#[cfg_attr(not(debug_assertions), expect(unused_variables))] interpreter| {
+        |#[cfg_attr(
+            not(debug_assertions),
+            expect(
+                unused_variables,
+                reason = "the stress mode it switches off exists in a debug build only"
+            )
+        )]
+         interpreter| {
             #[cfg(debug_assertions)]
-            interpreter.set_stress_suspend(false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
         },
     );
     if a_stress_mode_changes_the_switch() {
@@ -434,30 +445,205 @@ fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
     );
 }
 
+/// `keep:turns:in:whileAway:` makes a block that names `object` by reference,
+/// for `keeper`, no Boolean, and loops. `run` has its copy inline the one
+/// `ifTrue:` it has seen, and so eliminate the block. Its last send runs a
+/// frame of that copy which leaves it at a branch that never ran, below
+/// which `away` brings five more classes of keeper, so that the copy is
+/// retired and the next one sends `ifTrue:`, making the block itself.
+/// `object` is read by nothing but the block, which no one holds, so that the
+/// frame, which asks a weak array before it returns, no longer has it.
+const A_BLOCK_OF_A_RETIRED_COPY: &str = indoc! {"
+    class Test usingPlatform: platform = Object new (
+      |
+        kernel = platform kernel.
+        unread = kernel WeakArray new: 1.
+        first = First new.
+      |
+    ) (
+      class First = Object new () (
+        public ifTrue: block = (
+          ^nil.
+        )
+      )
+      class Second = First new () ()
+      class Third = First new () ()
+      class Fourth = First new () ()
+      class Fifth = First new () ()
+      class Sixth = First new () ()
+
+      keep: keeper turns: turns in: weak whileAway: isAway = (
+        |
+          object ::= {nil}.
+          index ::= 0.
+        |
+        weak at: 1 put: object.
+        keeper ifTrue: [object:: object].
+        [index < turns] whileTrue: [
+          index:: index + 1.
+          index = 20 ifTrue: [isAway ifTrue: [away]].
+        ].
+        isAway ifTrue: [kernel garbageCollect].
+        ^(weak at: 1) isNil.
+      )
+
+      away = (
+        | keepers = {Second new. Third new. Fourth new. Fifth new. Sixth new}. |
+        1 to: 4000 do: [:turn |
+          self keep: (keepers at: turn \\\\ 5 + 1) turns: 40 in: unread whileAway: false.
+        ].
+      )
+
+      public run = (
+        1 to: 4000 do: [:turn | self keep: first turns: 40 in: unread whileAway: false].
+        (self keep: first turns: 1000000 in: (kernel WeakArray new: 1) whileAway: true)
+          ifFalse: [self theFrameKeepsWhatNoBlockIsLeftToRead].
+        ^nil.
+      )
+    )
+"};
+
+/// `keep:turns:` makes a block that names `count` by reference, for a
+/// `keeper` that is no Boolean, in the interpreter, which reifies its
+/// frame, and loops long enough to be optimized within that one call. The
+/// keeper stores the block, so that no copy eliminates it.
+const A_BLOCK_OF_A_REIFIED_FRAME: &str = indoc! {"
+    class Test = Object new () (
+      class Keeper = Object new (
+        |
+          kept ::= nil.
+        |
+      ) (
+        public ifTrue: block = (
+          kept:: block.
+          ^nil.
+        )
+      )
+
+      keep: keeper turns: turns = (
+        |
+          count ::= 1.
+          index ::= 0.
+        |
+        keeper ifTrue: [count:: count + 1].
+        [index < turns] whileTrue: [index:: index + 1].
+        ^index.
+      )
+
+      public run = (
+        ^self keep: Keeper new turns: 1000000.
+      )
+    )
+"};
+
+/// The reasons the frames of `body`, a method of `source`'s, were refused
+/// an optimized copy for while `run` ran, how often one entered a copy, and
+/// how many reified frames of any body entered theirs.
+fn optimized_switches_of(
+    body: &str,
+    source: &str,
+    factory: Factory,
+) -> (Vec<OptimizedSwitchRefusal>, usize, u64) {
+    let mut reified = 0;
+    let events = traced_made_by(
+        source,
+        factory,
+        &[TraceCategory::Osr],
+        TraceFilter::everything(),
+        |#[cfg_attr(
+            not(debug_assertions),
+            expect(
+                unused_variables,
+                reason = "the stress mode it switches off exists in a debug build only"
+            )
+        )]
+         interpreter| {
+            #[cfg(debug_assertions)]
+            interpreter.set_stress(StressMode::SuspendFrames, false);
+        },
+        |interpreter| {
+            reified = interpreter.jit_statistics().optimized_switches_reified;
+            false
+        },
+    );
+    let refused = about(&events, body)
+        .iter()
+        .filter_map(|event| match event.kind {
+            TraceEventKind::OsrOptimizedRefused { reason, .. } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    let entered = about(&events, body)
+        .iter()
+        .filter(|event| matches!(event.kind, TraceEventKind::OsrOptimizedEntered { .. }))
+        .count();
+    (refused, entered, reified)
+}
+
+/// A frame that made a block naming its registers by reference in a copy
+/// that eliminated it, and so is marked but not reified, enters the next
+/// copy, whose own `MakeClosure` decides the mark, and is refused by none
+/// for it. The variable the block reads goes with the block, not the frame.
+// spec: vm.machine.switch-into-optimized-code
+// spec: runtime.memory.variable-lifetime
+#[test]
+fn a_marked_frame_enters_the_copy_that_makes_its_blocks() {
+    let (refused, entered, _) = optimized_switches_of(
+        "Test>>keep:turns:in:whileAway:",
+        A_BLOCK_OF_A_RETIRED_COPY,
+        Factory::UsingPlatform,
+    );
+    if a_stress_mode_changes_the_switch() {
+        return;
+    }
+    assert!(
+        !refused.contains(&OptimizedSwitchRefusal::RegistersRetained),
+        "for its mark: {refused:?}"
+    );
+    assert!(entered >= 1, "the marked frame switches into the new copy");
+}
+
+/// A frame that made the block in the interpreter is reified, and enters
+/// its copy marked as it is: the copy's own `MakeClosure` decides the mark
+/// and shares with the block the registers it names.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_marked_reified_frame_enters_its_copy() {
+    let (refused, _, reified) = optimized_switches_of(
+        "Test>>keep:turns:",
+        A_BLOCK_OF_A_REIFIED_FRAME,
+        Factory::Plain,
+    );
+    if a_stress_mode_changes_the_switch() {
+        return;
+    }
+    assert_eq!(refused, []);
+    assert!(reified >= 1, "the reified frame enters the copy");
+}
+
 /// Whether a stress mode changes which copy a frame at a backward jump
 /// finds, or whether it finds one: by freeing, retiring or compiling
 /// copies at its own moments.
 fn a_stress_mode_changes_the_switch() -> bool {
     [
-        "MOVES",
-        "COLLECT",
-        "SCAVENGE",
-        "SUSPEND",
-        "ZONE",
-        "JIT",
-        "EXIT",
-        "OPTIMIZE",
-        "DEOPT",
-        "CACHES",
-        "INVALIDATE",
-        "PAUSE",
-        "SWITCH",
+        StressMode::MoveObjects,
+        StressMode::CollectHeap,
+        StressMode::CollectNursery,
+        StressMode::SuspendFrames,
+        StressMode::CompactCode,
+        StressMode::CompileEarly,
+        StressMode::ExitLoops,
+        StressMode::OptimizeEarly,
+        StressMode::ForceDeopts,
+        StressMode::ClearCaches,
+        StressMode::DiscardOptimized,
+        StressMode::LeaveCallers,
+        StressMode::InterpretCallees,
+        StressMode::PauseDebugger,
+        StressMode::ReenterLoops,
     ]
-    .iter()
-    .any(|mode| {
-        std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
-            .is_some_and(|value| !value.is_empty() && value != "0")
-    })
+    .into_iter()
+    .any(StressMode::is_on_in_environment)
 }
 
 /// A loop sent once is compiled at a backward jump and its frame switched
@@ -484,12 +670,12 @@ fn a_loop_is_traced_entering_by_osr() {
         source,
         &[TraceCategory::Compile, TraceCategory::Osr],
         TraceFilter::everything(),
-        // The suspend stress mode serves a safepoint at the loop's
+        // The stress mode `SUSPEND_FRAMES` serves a safepoint at the loop's
         // backward jumps, rebuilding the stack, and no jump reaches the
         // count that compiles.
         |interpreter| {
             #[cfg(debug_assertions)]
-            interpreter.set_stress_suspend(false);
+            interpreter.set_stress(StressMode::SuspendFrames, false);
             #[cfg(not(debug_assertions))]
             let _ = interpreter;
         },
@@ -552,10 +738,12 @@ fn a_body_entered_while_the_jit_is_off_is_traced_refused() {
     );
 }
 
-/// `step:` sends `one`, which its class answers in its own
-/// `doesNotUnderstand:`: its machine code leaves at every call.
+/// `step:` sends `one`, which its class answers by the setter of its slot
+/// `doesNotUnderstand`: its machine code leaves at every call.
 const ABANDONING: &str = indoc! {"
-    class Test = Object new () (
+    class Test = Object new (
+      | public doesNotUnderstand ::= nil. |
+    ) (
       twice: value = (
         ^value + value
       )
@@ -563,10 +751,8 @@ const ABANDONING: &str = indoc! {"
         |
           doubled = self twice: value.
         |
-        ^doubled + self one.
-      )
-      public doesNotUnderstand: message = (
-        ^1
+        self one.
+        ^doubled + 1.
       )
       public run = (
         |
@@ -582,24 +768,24 @@ const ABANDONING: &str = indoc! {"
     ) : ()
 "};
 
-/// Off whatever the environment says: the zone stress mode frees
-/// `ABANDONING`'s `step:` and compiles it again, its exits counted from
-/// none, and the scavenge and collect stress modes halve its exits at
+/// Off whatever the environment says: the stress mode `COMPACT_CODE` frees
+/// `ABANDONING`'s `step:` and compiles it again, its exits counted from none,
+/// and the stress modes `COLLECT_NURSERY` and `COLLECT_HEAP` halve its exits at
 /// every collection they force: under them a thousand calls need not
 /// spend its budget.
 fn abandoning_stress_off(interpreter: &mut Interpreter) {
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_zone(false);
-        interpreter.set_stress_scavenge(false);
-        interpreter.set_stress_collect(false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::CollectNursery, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
     }
     #[cfg(not(debug_assertions))]
     let _ = interpreter;
 }
 
-/// A body whose send its class answers in its own `doesNotUnderstand:`
-/// leaves its machine code at every call, and is abandoned once it has
+/// A body whose send its class answers by the setter of its slot
+/// `doesNotUnderstand` leaves its machine code at every call, and is abandoned once it has
 /// spent its exit budget, as in `tests/jit.rs`'s
 /// `a_body_that_keeps_leaving_is_abandoned`.
 #[test]
@@ -705,15 +891,15 @@ fn a_body_first_compiled_at_a_compiled_call_is_traced_call() {
         source,
         &[TraceCategory::Compile],
         TraceFilter::everything(),
-        // The suspend stress mode keeps the loop from being compiled, and
-        // the pause stress mode's stops send the loop's frame back to the
+        // The stress mode `SUSPEND_FRAMES` keeps the loop from being compiled,
+        // and `PAUSE_DEBUGGER`'s stops send the loop's frame back to the
         // interpreter, so that under either the callee's second entry
         // may be an interpreted push.
         |interpreter| {
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_suspend(false);
-                interpreter.set_stress_pause(false);
+                interpreter.set_stress(StressMode::SuspendFrames, false);
+                interpreter.set_stress(StressMode::PauseDebugger, false);
             }
             #[cfg(not(debug_assertions))]
             let _ = interpreter;
@@ -768,14 +954,14 @@ const HOT_LOOP: &str = indoc! {"
     )
 "};
 
-/// Off whatever the environment says: the suspend stress mode serves a
-/// safepoint at the loop's backward jumps, rebuilding the stack, so that
-/// the loop is never compiled and its method spends no budget. The deopt
-/// and invalidate stress modes went off with the optimize stress mode
-/// (`traced_under`).
+/// Off whatever the environment says: the stress mode `SUSPEND_FRAMES` serves a
+/// safepoint at the loop's backward jumps, rebuilding the stack, so that the
+/// loop is never compiled and its method spends no budget. The stress modes
+/// `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` went off with the stress mode
+/// `OPTIMIZE_EARLY` (`traced_under`).
 fn hot_loop_stress_off(interpreter: &mut Interpreter) {
     #[cfg(debug_assertions)]
-    interpreter.set_stress_suspend(false);
+    interpreter.set_stress(StressMode::SuspendFrames, false);
     #[cfg(not(debug_assertions))]
     let _ = interpreter;
 }
@@ -812,6 +998,376 @@ fn a_hot_loop_is_traced_requested_and_optimized() {
                         if in_body.name == "Test>>run" && callee.name == "Test>>step:"
                 )),
         "{events:?}"
+    );
+}
+
+/// The requests `source`'s `run` makes of the optimizing tier, each the body
+/// asked for, the one whose budget ran out and why the walk between them ended,
+/// every body's budget five thousand instructions; none where the environment
+/// turns a stress mode on, each of which changes which copy of a body runs when
+/// or which frames stand: the run then holds only that the walk ends.
+fn requests_of(source: &str) -> Option<Vec<(String, String, RecompileWalkEnd)>> {
+    let events = traced_spending(source, &[TraceCategory::Optimize], |interpreter| {
+        interpreter.set_optimization_budget(5_000);
+    });
+    let requests = events.iter().filter_map(|event| match &event.kind {
+        TraceEventKind::OptimizationRequested {
+            spent_by, walk_end, ..
+        } => Some((
+            event.body.as_ref()?.name.clone(),
+            spent_by.name.clone(),
+            *walk_end,
+        )),
+        _ => None,
+    });
+    #[cfg(debug_assertions)]
+    if StressMode::any_is_on_in_environment() {
+        return None;
+    }
+    Some(requests.collect())
+}
+
+/// Whether one of `requests` is for `body`, from the budget of one other than
+/// it.
+fn asked_from_above(requests: &[(String, String, RecompileWalkEnd)], body: &str) -> bool {
+    (requests.iter()).any(|(asked, spent_by, _)| asked == body && spent_by != body)
+}
+
+/// A home is found under a loop method that stands in optimized code: `each:`
+/// gets its copy for `first:`'s block, and `second:`'s block runs its budget
+/// out in baseline code, called from that copy. The walk goes on past the copy
+/// to `second:`, which is called often and whose plan inlines both.
+// spec: vm.machine.standing-frames
+#[test]
+fn a_home_is_found_below_a_loop_method_in_optimized_code() {
+    let Some(requests) = requests_of(indoc! {"
+        class Test = Object new () (
+          each: block upTo: count = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < count] whileTrue: [
+              sum:: sum + (block value: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          first: count = (
+            ^self each: [:value | value + 1] upTo: count
+          )
+
+          second: count = (
+            ^self each: [:value | (value * 3) + (value * 5) + (value * 7) - (value * 14)] upTo: count
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            sum:: (self first: 1) + (self second: 1).
+            sum:: sum + (self first: 1) + (self second: 1).
+            sum:: sum + (self first: 2000).
+            [index < 40] whileTrue: [
+              sum:: sum + (self second: 30).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "}) else {
+        return;
+    };
+    assert!(
+        (requests.iter()).any(|(asked, ..)| asked == "Test>>each:upTo:"),
+        "the loop method has its copy first: {requests:?}"
+    );
+    assert!(asked_from_above(&requests, "Test>>second:"), "{requests:?}");
+}
+
+/// A home with a breakpoint in it is not asked for, since no copy of it would
+/// stop there: the walk ends below it, and the block that ran its budget out
+/// gets its copy at once. The breakpoint stands on a statement no call reaches.
+// spec: vm.machine.standing-frames
+#[test]
+fn a_home_with_a_breakpoint_leaves_its_block_its_copy() {
+    let source = indoc! {"
+        class Test = Object new () (
+          each: block upTo: count = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < count] whileTrue: [
+              sum:: sum + (block value: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          home: count = (
+            count < 0 ifTrue: [^0].
+            ^self each: [:value | (value * 3) + (value * 5) - (value * 7)] upTo: count
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 400] whileTrue: [
+              sum:: sum + (self home: 30).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "};
+    let mut remote: Option<DebugRemote> = None;
+    let events = traced_spending(source, &[TraceCategory::Optimize], |interpreter| {
+        interpreter.set_optimization_budget(5_000);
+        let attached = attach_unattended(interpreter);
+        let offset = source.find("^0].").expect("the statement no call reaches");
+        attached.send(Command::SetBreakpoints {
+            module: ModuleName::named("Test"),
+            breakpoints: vec![LineBreakpoint::at_offset(
+                u32::try_from(offset).expect("a small source"),
+            )],
+        });
+        remote = Some(attached);
+    });
+    drop(remote);
+    #[cfg(debug_assertions)]
+    if StressMode::any_is_on_in_environment() {
+        return;
+    }
+    let home = about(&events, "Test>>home:");
+    assert!(
+        !(home.iter()).any(|event| matches!(
+            &event.kind,
+            TraceEventKind::OptimizationRequested { spent_by, .. }
+                if spent_by.name != "Test>>home:"
+        )),
+        "{events:?}"
+    );
+    let block = about(&events, "[] in Test>>home:");
+    assert!(
+        (block.iter()).any(|event| matches!(event.kind, TraceEventKind::Optimized { .. })),
+        "{events:?}"
+    );
+}
+
+/// The caller of two loops in one another is found: `table:` hands
+/// `each:upTo:` a block that hands it another, whose run-out goes up past
+/// `each:`, standing in its copy, to `table:`, and on to `run`, whose plan
+/// inlines them all.
+// spec: vm.machine.standing-frames
+#[test]
+fn the_caller_of_loops_in_one_another_is_found() {
+    let Some(requests) = requests_of(indoc! {"
+        class Test = Object new () (
+          each: block upTo: count = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < count] whileTrue: [
+              sum:: sum + (block value: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          table: size = (
+            ^self each: [:row | self each: [:column | (row * column) + (column * 3) - (row * 5) + column] upTo: size] upTo: size
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 400] whileTrue: [
+              sum:: sum + (self table: 12).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "}) else {
+        return;
+    };
+    assert!(asked_from_above(&requests, "Test>>run"), "{requests:?}");
+}
+
+/// The walk ends at a scope that a standing frame of optimized code inlined:
+/// `weigh:`, which no copy inlines at a site of five receivers, runs its budget
+/// out under `apply:`, which `run`'s copy inlined, and is asked for itself. A
+/// copy of `apply:` would never be entered from there.
+// spec: vm.machine.standing-frames
+#[test]
+fn the_walk_ends_at_a_scope_a_standing_frame_inlined() {
+    let Some(requests) = requests_of(indoc! {"
+        class Test = Object new (
+          |
+            receivers = Array new: 5.
+          |
+        ) (
+          class Base = Object new () (
+            public weigh: value = (
+              ^value + 1
+            )
+          )
+          class S1 = Base new () ()
+          class S2 = Base new () ()
+          class S3 = Base new () ()
+          class S4 = Base new () ()
+          class S5 = Base new () ()
+
+          apply: value = (
+            ^((receivers at: (value \\\\ 5) + 1) weigh: value) + value
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            receivers at: 1 put: S1 new.
+            receivers at: 2 put: S2 new.
+            receivers at: 3 put: S3 new.
+            receivers at: 4 put: S4 new.
+            receivers at: 5 put: S5 new.
+            [index < 20000] whileTrue: [
+              sum:: sum + (self apply: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "}) else {
+        return;
+    };
+    let weigh = "Test/Base>>weigh:";
+    let ended =
+        (requests.iter()).filter(|(asked, spent_by, _)| asked == weigh && spent_by == weigh);
+    let ends: Vec<RecompileWalkEnd> = ended.map(|(.., walk_end)| *walk_end).collect();
+    assert!(
+        ends.contains(&RecompileWalkEnd::InlinedIntoACopyBelow),
+        "{requests:?}"
+    );
+    assert!(!asked_from_above(&requests, "Test>>apply:"), "{requests:?}");
+}
+
+/// A scope inlined by a copy that was given up while its frame stands ends the
+/// walk too: `turn:`'s next version inlines `apply:` again. The last receiver's
+/// own `weigh:` hands `turn:` a `Float`, at which its copy traps twice at one
+/// site above the frame that stands in it, and then runs its budget out in a
+/// loop.
+// spec: vm.machine.standing-frames
+#[test]
+fn the_walk_ends_at_a_scope_inlined_by_a_copy_given_up() {
+    let source = indoc! {"
+        class Test = Object new (
+          |
+            receivers = Array new: 5.
+          |
+        ) (
+          class Base = Object new () (
+            public weigh: value = (
+              ^value + 1
+            )
+          )
+          class S1 = Base new () ()
+          class S2 = Base new () ()
+          class S3 = Base new () ()
+          class S4 = Base new () ()
+          class S5 = Base new () ()
+          class Last = Base new () (
+            public weigh: value = (
+              |
+                sum ::= 0.
+                index ::= 0.
+              |
+              wear.
+              [index < 3000] whileTrue: [
+                sum:: sum + index.
+                index:: index + 1.
+              ].
+              ^sum
+            )
+          )
+
+          apply: value = (
+            ^((receivers at: (value \\\\ 5) + 1) weigh: value) + value
+          )
+
+          turn: count = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < count] whileTrue: [
+              sum:: sum + (self apply: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          wear = (
+            1 to: 6 do: [:each | self turn: -0.5].
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+            |
+            receivers at: 1 put: S1 new.
+            receivers at: 2 put: S2 new.
+            receivers at: 3 put: S3 new.
+            receivers at: 4 put: S4 new.
+            receivers at: 5 put: S5 new.
+            sum:: (self turn: 4000) + (self turn: 4000).
+            receivers at: 1 put: Last new.
+            ^sum + (self turn: 1)
+          )
+        )
+    "};
+    let categories = [TraceCategory::Optimize, TraceCategory::Deoptimize];
+    let events = traced_spending(source, &categories, |interpreter| {
+        interpreter.set_optimization_budget(5_000);
+    });
+    #[cfg(debug_assertions)]
+    if StressMode::any_is_on_in_environment() {
+        return;
+    }
+    let of_turn = |event: &TraceEvent| {
+        let body = event.body.as_ref();
+        body.is_some_and(|body| body.name == "Test>>turn:")
+    };
+    let given_up = (events.iter())
+        .position(|event| of_turn(event) && matches!(event.kind, TraceEventKind::Retired { .. }))
+        .unwrap_or_else(|| panic!("the copy is given up: {events:?}"));
+    let asked = (events.iter())
+        .position(|event| {
+            let body = event.body.as_ref();
+            body.is_some_and(|body| body.name == "Test/Last>>weigh:")
+                && matches!(
+                    event.kind,
+                    TraceEventKind::OptimizationRequested {
+                        walk_end: RecompileWalkEnd::InlinedIntoACopyBelow,
+                        ..
+                    }
+                )
+        })
+        .unwrap_or_else(|| panic!("the walk ends at `apply:`: {events:?}"));
+    assert!(given_up < asked, "{events:?}");
+    assert!(
+        !(events[given_up..asked].iter())
+            .any(|event| of_turn(event) && matches!(event.kind, TraceEventKind::Optimized { .. })),
+        "no other copy came meanwhile: {events:?}"
     );
 }
 
@@ -864,14 +1420,14 @@ fn declines_of_no_body_are_folded_per_copy() {
         &[TraceCategory::Optimize, TraceCategory::Inlining],
         |interpreter| {
             hot_loop_stress_off(interpreter);
-            // Off whatever the environment says: the cache stress mode
+            // Off whatever the environment says: the stress mode `CLEAR_CACHES`
             // vacates every cache at each safepoint, leaving the plan no
-            // receiver to inline `==` for, and the zone stress mode frees
-            // the code whose budget would request the copy.
+            // receiver to inline `==` for, and the stress mode `COMPACT_CODE`
+            // frees the code whose budget would request the copy.
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_caches(false);
-                interpreter.set_stress_zone(false);
+                interpreter.set_stress(StressMode::ClearCaches, false);
+                interpreter.set_stress(StressMode::CompactCode, false);
             }
         },
     );
@@ -943,7 +1499,7 @@ fn a_patched_body_is_traced_deferred() {
     let mut remote: Option<DebugRemote> = None;
     let events = traced_spending(HOT_LOOP, &[TraceCategory::Optimize], |interpreter| {
         hot_loop_stress_off(interpreter);
-        let attached = interpreter.attach_debugger();
+        let attached = attach_unattended(interpreter);
         let offset = HOT_LOOP
             .find("^0].")
             .expect("the statement no turn reaches");
@@ -968,18 +1524,24 @@ fn a_patched_body_is_traced_deferred() {
     );
 }
 
-/// Under the optimize stress mode a body's first spend requests its own
+/// Under the stress mode `OPTIMIZE_EARLY` a body's first spend requests its own
 /// copy, with no walk up the stack: the request is traced as not walked,
 /// so that every body optimized has its request.
 #[test]
-fn the_optimize_stress_mode_s_requests_are_traced_not_walked() {
+fn the_stress_mode_optimize_early_s_requests_are_traced_not_walked() {
     let events = traced_spending(HOT_LOOP, &[TraceCategory::Optimize], |interpreter| {
         hot_loop_stress_off(interpreter);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
     });
+    // Of the program's own bodies: one the boot asked for is compiled in this
+    // run too, its request untraced.
     let optimized: Vec<&TraceEvent> = events
         .iter()
         .filter(|event| matches!(event.kind, TraceEventKind::Optimized { .. }))
+        .filter(|event| {
+            let body = event.body.as_ref();
+            body.is_some_and(|body| body.name.starts_with("Test>>"))
+        })
         .collect();
     assert!(!optimized.is_empty(), "{events:?}");
     for event in optimized {
@@ -1034,13 +1596,13 @@ const TRAPPING: &str = indoc! {"
     )
 "};
 
-/// Off whatever the environment says, beside `hot_loop_stress_off`'s: the
-/// zone stress mode's compactions free `TRAPPING`'s copy between its
+/// Off whatever the environment says, beside `hot_loop_stress_off`'s:
+/// `COMPACT_CODE`'s compactions free `TRAPPING`'s copy between its
 /// traps, so that no copy traps twice.
 fn trapping_stress_off(interpreter: &mut Interpreter) {
     hot_loop_stress_off(interpreter);
     #[cfg(debug_assertions)]
-    interpreter.set_stress_zone(false);
+    interpreter.set_stress(StressMode::CompactCode, false);
 }
 
 /// `TRAPPING`'s copy is retired for its traps.
@@ -1199,11 +1761,13 @@ fn a_compaction_is_traced() {
         TraceFilter::everything(),
         |interpreter| {
             // The room past the stubs, not the zone's size, is what the
-            // test fixes, since the stubs' size is the architecture's.
+            // test fixes, since the stubs' size is the architecture's: two
+            // of the program's methods, 704 bytes each on x64 with debug
+            // assertions, so that one can be freed while the other is kept.
             interpreter.set_jit_zone_bytes(1 << 20);
             let stubs = interpreter.table_sizes().zone_used_bytes;
-            interpreter.set_jit_zone_bytes(stubs + 1_344);
-            interpreter.set_jit_stress(true);
+            interpreter.set_jit_zone_bytes(stubs + 1_472);
+            interpreter.set_stress(StressMode::CompileEarly, true);
         },
     );
     assert!(
@@ -1236,8 +1800,7 @@ fn a_compaction_is_traced() {
 
 /// A retired copy's free is its `Retired` event alone: with both
 /// categories on, no `Freed` event of optimized code stands beside it.
-/// Nothing else frees a copy of `TRAPPING`'s once the collect stress mode,
-/// whose collections free copies by their feedback bases, is off too.
+/// Nothing else frees a copy of `TRAPPING`'s, a collection neither.
 #[test]
 fn a_retired_copy_is_one_event() {
     let events = traced_spending(
@@ -1245,8 +1808,6 @@ fn a_retired_copy_is_one_event() {
         &[TraceCategory::Deoptimize, TraceCategory::CodeZone],
         |interpreter| {
             trapping_stress_off(interpreter);
-            #[cfg(debug_assertions)]
-            interpreter.set_stress_collect(false);
         },
     );
     assert!(
@@ -1267,8 +1828,8 @@ fn a_retired_copy_is_one_event() {
     );
 }
 
-/// `step:at:` sends `probe:` to a `Stranger`, which answers it in its own
-/// `doesNotUnderstand:`, whose handler machine code leaves to the
+/// `step:at:` sends `probe:` to a `Stranger`, which answers it by the setter
+/// of its slot `doesNotUnderstand`, which machine code leaves to the
 /// interpreter: its optimized code exits at every call, spends its exit
 /// budget and is retired for its exits, as in `tests/jit.rs`'s
 /// `a_copy_abandoned_past_its_last_version_stays_in_baseline_code`.
@@ -1278,14 +1839,13 @@ fn an_exiting_copy_is_traced_retired_for_its_exits() {
         class Test = Object new (
           | stranger = Stranger new. |
         ) (
-          class Stranger = () (
-            public doesNotUnderstand: message = (
-              ^1
-            )
-          )
+          class Stranger = (
+            | public doesNotUnderstand ::= nil. |
+          ) ()
 
           step: target at: value = (
-            ^target probe: value
+            target probe: value.
+            ^1 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0
           )
 
           public run = (
@@ -1305,18 +1865,19 @@ fn an_exiting_copy_is_traced_retired_for_its_exits() {
         hot_loop_stress_off(interpreter);
         interpreter.set_optimization_budget(100);
         interpreter.set_jit_revival_entries(64);
-        // The zone stress mode frees the copy and compiles it again, its
-        // exits counted from none, and the scavenge and collect stress
-        // modes halve its exits at every collection they force: under
-        // them the copy need not spend its budget; nor under the cache
-        // stress mode, which holds the safepoint request and vacates the
-        // caches at every poll, changing which copy runs when.
+        // The stress mode `COMPACT_CODE` frees the copy and compiles it again,
+        // its exits counted from none, and the stress modes `COLLECT_NURSERY`
+        // and `COLLECT_HEAP` halve its exits at every collection they force:
+        // under them the copy need not spend its budget; nor under the stress
+        // mode `CLEAR_CACHES`, which holds the safepoint request and vacates
+        // the caches at every poll, changing which copy runs when.
         #[cfg(debug_assertions)]
         {
-            interpreter.set_stress_zone(false);
-            interpreter.set_stress_scavenge(false);
-            interpreter.set_stress_collect(false);
-            interpreter.set_stress_caches(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
+            interpreter.set_stress(StressMode::CollectNursery, false);
+            interpreter.set_stress(StressMode::CollectHeap, false);
+            interpreter.set_stress(StressMode::ClearCaches, false);
+            interpreter.set_stress(StressMode::InterpretCallees, false);
         }
     });
     assert!(
@@ -1350,7 +1911,7 @@ fn a_breakpoint_on_a_compiled_body_is_traced_freeing_it() {
             interpreter.set_optimization_budget(i64::MAX);
         },
         |interpreter| {
-            let attached = interpreter.attach_debugger();
+            let attached = attach_unattended(interpreter);
             let offset = HOT_LOOP
                 .find("^0].")
                 .expect("the statement no turn reaches");
@@ -1425,10 +1986,10 @@ fn a_dead_body_is_traced_freed_by_a_full_collection() {
         TraceFilter::everything(),
         |interpreter| {
             interpreter.set_optimization_budget(i64::MAX);
-            // The zone stress mode's compactions free the old body before
+            // `COMPACT_CODE`'s compactions free the old body before
             // the collection does.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
             #[cfg(not(debug_assertions))]
             let _ = interpreter;
         },
@@ -1457,11 +2018,11 @@ fn a_zone_replaced_is_traced() {
         Factory::Plain,
         &[TraceCategory::CodeZone],
         TraceFilter::everything(),
-        // The zone stress mode's compactions free every body no
-        // activation runs, so that none is left for the replacement.
+        // `COMPACT_CODE`'s compactions free every body no activation runs, so
+        // that none is left for the replacement.
         |interpreter| {
             #[cfg(debug_assertions)]
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
             #[cfg(not(debug_assertions))]
             let _ = interpreter;
         },
@@ -1537,11 +2098,11 @@ const SIX_RECEIVERS: &str = indoc! {"
     )
 "};
 
-/// The cache stress mode vacates every site at every safepoint, so that
-/// a site starts afresh where these pin how it moves on.
-fn caches_stress_off(interpreter: &mut Interpreter) {
+/// The stress mode `CLEAR_CACHES` vacates every site at every safepoint, so
+/// that a site starts afresh where these pin how it moves on.
+fn clear_caches_off(interpreter: &mut Interpreter) {
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
+    interpreter.set_stress(StressMode::ClearCaches, false);
     #[cfg(not(debug_assertions))]
     let _ = interpreter;
 }
@@ -1556,7 +2117,7 @@ fn a_site_is_traced_through_its_states() {
         SIX_RECEIVERS,
         &[TraceCategory::Caches],
         TraceFilter::everything(),
-        caches_stress_off,
+        clear_caches_off,
     );
     let transitions: Vec<(SiteState, SiteState, String, String, u32)> =
         about(&events, "Test>>send:")
@@ -1659,10 +2220,10 @@ fn a_transition_the_miss_leaf_makes_is_traced() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = Box::new(Collector(Rc::clone(&events)));
     let interpreter = run_source(source, |interpreter| {
-        interpreter.set_jit_stress(false);
-        interpreter.set_optimize_stress(false);
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         interpreter.set_optimization_budget(i64::MAX);
-        caches_stress_off(interpreter);
+        clear_caches_off(interpreter);
         interpreter.set_trace(
             tracing(
                 TraceCategories::default()
@@ -1731,10 +2292,10 @@ fn the_queue_is_empty_after_a_run() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = Box::new(Collector(Rc::clone(&events)));
     let mut interpreter = run_source(source, |interpreter| {
-        interpreter.set_jit_stress(false);
-        interpreter.set_optimize_stress(false);
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
         interpreter.set_optimization_budget(i64::MAX);
-        caches_stress_off(interpreter);
+        clear_caches_off(interpreter);
         interpreter.set_trace(
             tracing(
                 TraceCategories::default().with(TraceCategory::Caches),
@@ -1759,7 +2320,8 @@ fn the_queue_is_empty_after_a_run() {
 
 /// `tests/jit.rs`'s program of the same name: `Cell`, applied once over
 /// `Narrow` and once over `Wide`, its lazy getter `step` customized per
-/// receiver application under the optimize stress mode; and `collect`,
+/// receiver application under the stress mode `OPTIMIZE_EARLY`, but for the
+/// loop that sends it, which is a method of `Cell` here; and `collect`,
 /// the program's own full collection, which a build without debug
 /// assertions has no host's for.
 const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
@@ -1783,6 +2345,18 @@ const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
       ) (
         public class Cell = base new () (
           lazy public step = 2.
+
+          public steps = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 100] whileTrue: [
+              sum:: sum + step.
+              index:: index + 1.
+            ].
+            ^sum.
+          )
         )
       )
 
@@ -1792,18 +2366,6 @@ const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
 
       public narrow = (
         ^(Box on: Narrow) Cell new.
-      )
-
-      public sumOf: cell = (
-        |
-          sum ::= 0.
-          index ::= 0.
-        |
-        [index < 100] whileTrue: [
-          sum:: sum + cell step.
-          index:: index + 1.
-        ].
-        ^sum.
       )
 
       public collect = (
@@ -1816,7 +2378,10 @@ const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
 /// frees the copies keyed on its dispatch id, and the invalidation names
 /// the key's class as it was before the id was freed -- never `#<id>`,
 /// which the flush after the collection would find for an id no
-/// application holds.
+/// application holds. The loop that heats `Cell`'s methods is one of them, so
+/// that every copy that relied on `Cell`'s application is keyed on it: a copy
+/// keyed on a class that lives would keep the application, and its id, for as
+/// long as the copy stands, and how long that is the stress modes decide.
 #[test]
 fn a_reclaimed_id_s_invalidation_names_its_class() {
     let module = ns_syntax::parse(ONE_MIXIN_OVER_TWO_BASES).expect("parse");
@@ -1829,18 +2394,18 @@ fn a_reclaimed_id_s_invalidation_names_its_class() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut interpreter = Interpreter::bootstrap();
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(true);
-    interpreter.set_optimize_stress(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
     // Each would free the copies, or reclaim the id, before the
     // collection this test makes; a build without debug assertions has
     // none of them.
     #[cfg(debug_assertions)]
     {
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_stress_zone(false);
-        interpreter.set_stress_collect(false);
-        interpreter.set_stress_suspend(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
+        interpreter.set_stress(StressMode::SuspendFrames, false);
     }
     interpreter.set_trace(
         tracing(
@@ -1865,8 +2430,8 @@ fn a_reclaimed_id_s_invalidation_names_its_class() {
             "narrow",
         );
         expect_ok(
-            interpreter.send(&subject, Symbol::intern("sumOf:"), &[cell]),
-            "sumOf:",
+            interpreter.send(&cell, Symbol::intern("steps"), &[]),
+            "steps",
         );
     }
     // Served at the safepoint of `collect`'s return.
@@ -2002,11 +2567,11 @@ fn a_compile_the_exhausted_zone_holds_is_traced_once() {
             interpreter.set_jit_zone_bytes(1 << 20);
             let stubs = interpreter.table_sizes().zone_used_bytes;
             interpreter.set_jit_zone_bytes(stubs + 4_544);
-            interpreter.set_jit_stress(true);
-            // The zone stress mode's compactions make room at every
-            // safepoint, so that nothing need be held.
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            // `COMPACT_CODE`'s compactions make room at every safepoint, so
+            // that nothing need be held.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
         },
     );
     assert!(
@@ -2045,7 +2610,7 @@ fn a_compile_the_exhausted_zone_holds_is_traced_once() {
 /// optimizing tier's lines do.
 #[test]
 fn a_freed_copy_is_traced_with_its_key() {
-    let mut remote: Option<DebugRemote> = None;
+    let remote: RefCell<Option<DebugRemote>> = RefCell::new(None);
     let events = traced_made_by(
         HOT_LOOP,
         Factory::Plain,
@@ -2053,23 +2618,25 @@ fn a_freed_copy_is_traced_with_its_key() {
         TraceFilter::everything(),
         |interpreter| {
             hot_loop_stress_off(interpreter);
-            // The zone stress mode's compactions free the copy before
-            // the breakpoint does.
+            // `COMPACT_CODE`'s compactions free the copy before the breakpoint
+            // does.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
+            // Before the run: attaching frees every copy there is.
+            remote.replace(Some(attach_unattended(interpreter)));
         },
-        |interpreter| {
-            let attached = interpreter.attach_debugger();
+        |_| {
             let offset = HOT_LOOP
                 .find("^0].")
                 .expect("the statement no turn reaches");
+            let remote = remote.borrow();
+            let attached = remote.as_ref().expect("attached before the run");
             attached.send(Command::SetBreakpoints {
                 module: ModuleName::named("Test"),
                 breakpoints: vec![LineBreakpoint::at_offset(
                     u32::try_from(offset).expect("a small source"),
                 )],
             });
-            remote = Some(attached);
             true
         },
     );
@@ -2096,82 +2663,39 @@ fn a_freed_copy_is_traced_with_its_key() {
     );
 }
 
-/// `run` makes a block every turn of its loop, which reifies its frame,
-/// so that the frame switches into its copy's optimized twin; the
-/// statement no turn reaches is where a breakpoint frees the copy.
-const HOT_LOOP_MAKING_BLOCKS: &str = indoc! {"
-    class Test = Object new () (
-      public run = (
-        |
-          sum ::= 0.
-          index ::= 0.
-          block
-        |
-        sum < 0 ifTrue: [
-          ^0].
-        [index < 1000000] whileTrue: [
-          block:: [sum:: sum + index].
-          block value.
-          index:: index + 1.
-        ].
-        ^sum.
-      )
-    )
-"};
-
-/// A copy freed with its optimized twin is traced freed once: the twin,
-/// which goes with its copy, has no line of its own.
-// spec: vm.machine.reify-only-in-twin
+/// Attaching a debugger frees every optimized copy, whose frames would
+/// not keep what a debugger shows, and says so.
+// spec: runtime.memory.variable-lifetime
 #[test]
-fn a_copy_freed_with_its_optimized_twin_is_traced_once() {
+fn a_copy_a_debugger_s_attachment_frees_is_traced_with_the_cause() {
     let mut remote: Option<DebugRemote> = None;
-    let mut twins = 0;
     let events = traced_made_by(
-        HOT_LOOP_MAKING_BLOCKS,
+        HOT_LOOP,
         Factory::Plain,
-        &[TraceCategory::CodeZone],
+        &[TraceCategory::Deoptimize],
         TraceFilter::everything(),
         |interpreter| {
             hot_loop_stress_off(interpreter);
             #[cfg(debug_assertions)]
-            interpreter.set_stress_zone(false);
+            interpreter.set_stress(StressMode::CompactCode, false);
         },
         |interpreter| {
-            twins = interpreter.jit_statistics().optimized_twins;
-            let attached = interpreter.attach_debugger();
-            let offset = HOT_LOOP_MAKING_BLOCKS
-                .find("^0].")
-                .expect("the statement no turn reaches");
-            attached.send(Command::SetBreakpoints {
-                module: ModuleName::named("Test"),
-                breakpoints: vec![LineBreakpoint::at_offset(
-                    u32::try_from(offset).expect("a small source"),
-                )],
-            });
-            remote = Some(attached);
-            true
+            remote = Some(attach_unattended(interpreter));
+            false
         },
     );
     drop(remote);
-    if twins == 0 && a_stress_mode_changes_the_switch() {
-        return;
-    }
-    assert!(twins >= 1, "the frame switched into a twin");
-    let freed = about(&events, "Test>>run")
-        .into_iter()
-        .filter(|event| {
-            matches!(
-                &event.kind,
-                TraceEventKind::Freed {
-                    key: Some(key),
-                    tier: CodeTier::Optimized,
-                    cause: FreeCause::Breakpoint,
-                    ..
-                } if key == "Test"
-            )
-        })
-        .count();
-    assert_eq!(freed, 1, "{events:?}");
+    assert!(
+        about(&events, "Test>>run").iter().any(|event| matches!(
+            &event.kind,
+            TraceEventKind::Invalidated {
+                key: Some(key),
+                cause: InvalidationCause::Debugger,
+                ..
+            } if key == "Test"
+        )),
+        "{events:?}"
+    );
 }
 
 /// `maker:` makes four closures, each its frame's, once it is told to:
@@ -2237,6 +2761,13 @@ fn a_body_whose_twin_no_zone_holds_is_traced_refused_for_its_twin() {
         &[TraceCategory::Compile, TraceCategory::CodeZone],
         TraceFilter::everything(),
         |interpreter| {
+            // A compaction of the stress mode `COMPACT_CODE` frees `maker:`'s
+            // code between two of its entries, while no frame runs it, and
+            // `call:` is compiled into its room: `maker:` is refused for want
+            // of room at its next entry, and none of its code is left to be
+            // refused for its twin.
+            #[cfg(debug_assertions)]
+            interpreter.set_stress(StressMode::CompactCode, false);
             interpreter.set_jit_zone_bytes(1 << 20);
             let stubs = interpreter.table_sizes().zone_used_bytes;
             interpreter.set_jit_zone_bytes(stubs + (lean + twin) / 2);
@@ -2338,16 +2869,15 @@ fn a_twin_the_exhausted_zone_holds_is_traced_held_and_refusing_osr() {
             // recursion that leave none for the twin, which an empty
             // zone would hold.
             interpreter.set_jit_zone_bytes(stubs + lean + twin);
-            interpreter.set_jit_stress(true);
-            // The zone stress mode's compactions make room at every
-            // safepoint, so that nothing need be held, and the suspend
-            // stress mode serves a safepoint at the loop's backward
-            // jumps, rebuilding the stack, after which the jump tries no
-            // switch.
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            // `COMPACT_CODE`'s compactions make room at every safepoint, so
+            // that nothing need be held, and the stress mode `SUSPEND_FRAMES`
+            // serves a safepoint at the loop's backward jumps, rebuilding the
+            // stack, after which the jump tries no switch.
             #[cfg(debug_assertions)]
             {
-                interpreter.set_stress_zone(false);
-                interpreter.set_stress_suspend(false);
+                interpreter.set_stress(StressMode::CompactCode, false);
+                interpreter.set_stress(StressMode::SuspendFrames, false);
             }
         },
     );
@@ -2431,18 +2961,18 @@ fn a_request_a_reclaimed_id_drops_is_traced_dropped() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let mut interpreter = Interpreter::bootstrap();
     interpreter.set_jit_enabled(true);
-    interpreter.set_jit_stress(false);
-    // The optimize stress mode's leaf requests at a spend in machine
-    // code, whose poll takes the safepoint at once.
-    interpreter.set_optimize_stress(false);
+    interpreter.set_stress(StressMode::CompileEarly, false);
+    // `OPTIMIZE_EARLY`'s leaf requests at a spend in machine code, whose poll
+    // takes the safepoint at once.
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
     interpreter.set_optimization_budget(1);
     // Each serves a safepoint, or frees the code or the key, before the
     // collection this test makes.
-    interpreter.set_stress_breakpoints(false);
-    interpreter.set_stress_step(false);
-    interpreter.set_stress_zone(false);
-    interpreter.set_stress_collect(false);
-    interpreter.set_stress_suspend(false);
+    interpreter.set_stress(StressMode::PatchStatements, false);
+    interpreter.set_stress(StressMode::StepDebugger, false);
+    interpreter.set_stress(StressMode::CompactCode, false);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::SuspendFrames, false);
     interpreter.set_trace(
         tracing(
             TraceCategories::default().with(TraceCategory::Optimize),
@@ -2515,7 +3045,7 @@ impl TraceSink for Describing {
 
 /// What `source`'s `run` delivers to a describing sink, the events of
 /// `categories`, the bodies described when `describe_bodies` says so, the
-/// JIT and optimize stress modes off as `traced` has them.
+/// stress modes `COMPILE_EARLY` and `OPTIMIZE_EARLY` off as `traced` has them.
 fn received(source: &str, categories: &[TraceCategory], describe_bodies: bool) -> Vec<Received> {
     received_made_by(source, Factory::Plain, categories, describe_bodies)
 }
@@ -2538,8 +3068,8 @@ fn received_made_by(
         source,
         factory,
         |interpreter| {
-            interpreter.set_jit_stress(false);
-            interpreter.set_optimize_stress(false);
+            interpreter.set_stress(StressMode::CompileEarly, false);
+            interpreter.set_stress(StressMode::OptimizeEarly, false);
             interpreter.set_optimization_budget(i64::MAX);
             interpreter.set_trace(
                 TraceSettings {
@@ -3368,8 +3898,8 @@ fn received_listing_bytecode(source: &str) -> Vec<Received> {
         source,
         Factory::Plain,
         |interpreter| {
-            interpreter.set_jit_stress(false);
-            interpreter.set_optimize_stress(false);
+            interpreter.set_stress(StressMode::CompileEarly, false);
+            interpreter.set_stress(StressMode::OptimizeEarly, false);
             interpreter.set_trace(
                 TraceSettings {
                     printing: Printing {
@@ -3452,3 +3982,5 @@ fn every_factory_body_is_described() {
 }
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;

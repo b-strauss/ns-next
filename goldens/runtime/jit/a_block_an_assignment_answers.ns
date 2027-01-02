@@ -1,0 +1,88 @@
+/// The value of an assignment through a setter of the program's own is
+/// what was assigned, a block here, though the setter only evaluates the
+/// block and an optimized caller inlines both: the block outlives the send
+/// of the setter, whose argument it was. `answered` answers the block,
+/// `valued` sends it `value`, `handed` hands it on to `evaluate:`, and
+/// `chosenFor:` takes it from one of two arms. Each of them runs 20,000
+/// times: the blocks answered evaluate to 1, those valued to 2, those
+/// handed on to 4, and those chosen to 8 and 16 in turn, so that the sums
+/// are 20000, 40000, 80000 and 240000, and no block answered is `nil`.
+/// `added` hands a block on and adds past the send, where a debugger's
+/// frame still holds the block in the send's slot; its sum is 140000.
+class ABlockAnAssignmentAnswers = Object new (
+  |
+    kept ::= 0.
+  |
+) (
+  keep: block = (
+    kept:: block value.
+  )
+
+  evaluate: block = (
+    ^block value.
+  )
+
+  one = (
+    ^1.
+  )
+
+  answered = (
+    ^keep:: [1].
+  )
+
+  valued = (
+    ^(keep:: [2]) value.
+  )
+
+  handed = (
+    ^evaluate: (keep:: [4]).
+  )
+
+  chosenFor: first = (
+    ^(first ifTrue: [keep:: [8]] ifFalse: [keep:: [16]]) value.
+  )
+
+  added = (
+    ^(evaluate: [6]) + one.
+  )
+
+  sum: count of: block = (
+    |
+      sum ::= 0.
+      index ::= 0.
+    |
+    [index < count] whileTrue: [
+      sum:: sum + (block value: index).
+      index:: index + 1.
+    ].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      missing ::= 0.
+      show = [:number |
+        transcript
+            show: number printString;
+            newLine.
+      ].
+    |
+    show value: (sum: 20000 of: [:index |
+      |
+        block = answered.
+      |
+      block isNil ifTrue: [
+        missing:: missing + 1.
+        0.
+      ] ifFalse: [
+        block value.
+      ].
+    ]).
+    show value: missing.
+    show value: (sum: 20000 of: [:index | valued]).
+    show value: (sum: 20000 of: [:index | handed]).
+    show value: (sum: 20000 of: [:index | chosenFor: index \\ 2 = 0]).
+    show value: (sum: 20000 of: [:index | added]).
+  )
+)

@@ -4,13 +4,13 @@
 //! (`docs/design/execution.md`, "On-stack replacement into optimized
 //! code").
 //!
-//! A row may stand armed at 0 for the switch back of a frame a
-//! collection's exit threw out of optimized code
-//! (`SwitchArming::Collection`), the body's own wait kept beside it. The
-//! budget is one per body, so that whoever arms or parks it for another
-//! frame, another key or a compile knows nothing of that frame: every
+//! A row may stand armed at 0 for the switch of a frame into a copy, by an
+//! install's arming that another frame, held out of its copy, withheld and
+//! that was made again (`SwitchArming::MadeAgain`), the body's own wait kept
+//! beside it. The budget is one per body, so that whoever arms or parks it for
+//! another frame, another key or a compile knows nothing of that frame: every
 //! write here therefore leaves the row armed for the switch and changes
-//! the kept wait alone. A pending switch back ends in two ways only: the
+//! the kept wait alone. A pending switch ends in two ways only: the
 //! row's run-out takes it (`run_out`) -- but one by a frame held out of
 //! its copy, which may not switch and leaves it pending
 //! (`BudgetSlot::withhold`, `end_withholding`) --, or a caller says that it
@@ -32,7 +32,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::bytecode::CompiledCode;
-use crate::heap::{Heap, OPTIMIZATION_BUDGET_PARKED};
+use crate::heap::{CodeId, Heap, OPTIMIZATION_BUDGET_PARKED};
 use crate::interpreter::Mutator;
 
 /// The leave to write a budget row, which only this module gives
@@ -51,12 +51,12 @@ pub(super) enum SwitchArming {
     /// by the switch for a frame the copy is for, and by the plain wait
     /// for any other, which asks for nothing (`super::budget_spent`).
     Install,
-    /// A collection's exit, which threw a frame out of a copy that has the
-    /// body's loop (`super::arm_for_switch_back`). `wait` is what was left
-    /// in the row, which the run-out puts back: the budget is one per
-    /// body, so that forgetting it would let frequent collections put off
-    /// the copy of another key for ever.
-    Collection { wait: i64 },
+    /// An arming a frame held out of its copy withheld, made again once that
+    /// frame ran the body's baseline code no longer (`end_withholding`).
+    /// `wait` is what was left in the row, which the run-out puts back: the
+    /// budget is one per body, so that forgetting it would let a held frame
+    /// put off the copy of another key for ever.
+    MadeAgain { wait: i64 },
 }
 
 /// A budget row's last arming afresh: what it was armed with, and the
@@ -106,8 +106,8 @@ impl BudgetSlot {
         self.withheld.set(false);
     }
 
-    /// Whether a collection's exit or an install armed the row to run out
-    /// at once, an arming withheld from the row included.
+    /// Whether the row is armed to run out at once, an arming withheld from it
+    /// included.
     #[cfg(all(test, debug_assertions))]
     pub(super) fn is_armed_for_a_switch(&self) -> bool {
         self.armed_for_switch.get() != SwitchArming::None || self.withheld.get()
@@ -131,26 +131,25 @@ impl BudgetSlot {
         self.withheld.set(true);
     }
 
-    /// The wait a collection's arming replaced, while a switch back is
-    /// pending.
+    /// The wait an arming made again replaced, while it is pending.
     pub(super) fn replaced_wait(&self) -> Option<i64> {
         match self.armed_for_switch.get() {
-            SwitchArming::Collection { wait } => Some(wait),
+            SwitchArming::MadeAgain { wait } => Some(wait),
             SwitchArming::None | SwitchArming::Install => None,
         }
     }
 
-    /// Raises the wait a collection's arming replaced to `at_least`, as a
+    /// Raises the wait an arming made again replaced to `at_least`, as a
     /// cache fill raises the row otherwise (`raise_running`), so that the
     /// fill holds back the next copy and not the switch the row is armed
-    /// for. Answers whether a switch back is pending.
+    /// for. Answers whether such an arming is pending.
     pub(super) fn raise_replaced_wait(&self, at_least: i64) -> bool {
         let Some(wait) = self.replaced_wait() else {
             return false;
         };
         if wait < at_least {
             self.armed_for_switch
-                .set(SwitchArming::Collection { wait: at_least });
+                .set(SwitchArming::MadeAgain { wait: at_least });
             self.record_raise(at_least - wait);
         }
         true
@@ -180,13 +179,13 @@ impl BudgetSlot {
 }
 
 /// Writes `wait`, what the body of `code` may still run before its next
-/// copy, where it belongs: into the row, or beside it while a switch back
-/// is pending, whose 0 the row keeps. An install's arming ends. Answers
+/// copy, where it belongs: into the row, or beside it while an arming made
+/// again is pending, whose 0 the row keeps. An install's arming ends. Answers
 /// what the row holds.
 fn write_wait(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>, wait: i64) -> i64 {
     let slot = &code.jit.budget;
     let held = if slot.replaced_wait().is_some() {
-        slot.armed_for_switch.set(SwitchArming::Collection { wait });
+        slot.armed_for_switch.set(SwitchArming::MadeAgain { wait });
         0
     } else {
         slot.armed_for_switch.set(SwitchArming::None);
@@ -207,7 +206,7 @@ fn write_row(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>, held: i64) {
 /// Arms the budget of `code` afresh at the wait `armed`, the plain budget
 /// being `plain`: for a compile that is not to come, or not yet, a copy
 /// retired or freed, a run-out answered otherwise. Answers what the row
-/// holds, 0 while a switch back is pending.
+/// holds, 0 while an arming made again is pending.
 pub(super) fn arm_wait(
     mutator: &mut Mutator<'_>,
     code: &Rc<CompiledCode>,
@@ -232,7 +231,7 @@ pub(super) fn put_back(
 }
 
 /// Parks the budget of `code` for a requested compile no run-out of its
-/// own asked for: only the wait is parked while a switch back is pending,
+/// own asked for: only the wait is parked while an arming made again is pending,
 /// since the compile, for another key or put off or refused, may not be
 /// what the frame thrown out waits for. A row not armed, and the sink,
 /// are left as they are.
@@ -274,7 +273,7 @@ pub(super) fn run_out(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) -> Run
 /// at once: a frame still running its baseline code -- the one whose
 /// run-out asked for the copy, mid-loop -- leaves it at its next spend,
 /// and the interpreter's next backward jump switches it into the copy,
-/// rather than wait for its next push. A pending switch back has the row
+/// rather than wait for its next push. A pending arming made again has the row
 /// run out at once already, and its run-out leaves for the exit for a
 /// frame of any key, the installed copy's among them, where an install's
 /// asks nothing for a frame whose own key has no copy, which a caller's
@@ -291,21 +290,26 @@ pub(super) fn arm_for_install(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>
     write_row(mutator, code, 0);
 }
 
-/// Arms the budget of `code` to run out at once for the switch back of a
-/// frame a collection's exit threw out, keeping what was left in the row:
-/// the plain wait where the row stood armed by an install, whose run-out
-/// arms that wait for every other key, and the wait kept already where the
-/// last collection's arming was not spent yet, never the 0 that arming
-/// wrote. Answers whether it armed the row: one not armed is spent by no
-/// machine code until a compile arms it.
-pub(super) fn arm_switch_back(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
+/// Makes the arming withheld from the row of `code`, if one is
+/// (`BudgetSlot::withhold`), again: the frame that may not switch runs the
+/// body's baseline code no longer, and the next frame to spend the row may
+/// be the one the arming was made for. It keeps what is left of the wait, so
+/// that the frames that take it by turns run that wait out in the end: the
+/// plain wait where the row stood armed by an install, whose run-out arms that
+/// wait for every other key, and the wait kept already where the last arming
+/// was not spent yet, never the 0 that arming wrote. A row not armed is spent
+/// by no machine code until a compile arms it, and stays so.
+pub(super) fn end_withholding(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
+    if !code.jit.budget.withheld.take() {
+        return;
+    }
     let budget = mutator.heap.optimization_budget_of(code);
     if !budget.armed || budget.sink {
-        return false;
+        return;
     }
     let slot = &code.jit.budget;
     let wait = match slot.armed_for_switch.get() {
-        SwitchArming::Collection { .. } => return false,
+        SwitchArming::MadeAgain { .. } => return,
         SwitchArming::Install => {
             let plain = mutator.jit.optimization_budget;
             slot.arming.set(BudgetArming {
@@ -319,25 +323,22 @@ pub(super) fn arm_switch_back(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>
             .armed_optimization_budget(code)
             .expect("internal: the row is armed"),
     };
-    slot.arm(SwitchArming::Collection { wait });
+    slot.arm(SwitchArming::MadeAgain { wait });
     write_row(mutator, code, 0);
-    true
 }
 
-/// Makes the arming withheld from the row of `code`, if one is
-/// (`BudgetSlot::withhold`), again: the frame that may not switch runs the
-/// body's baseline code no longer, and the next frame to spend the row may
-/// be the one the arming was made for. An install's comes back as a
-/// collection's, which keeps what is left of the wait, so that the frames
-/// that take it by turns run that wait out in the end.
-pub(super) fn end_withholding(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
-    if code.jit.budget.withheld.take() {
-        arm_switch_back(mutator, code);
-    }
+/// Has the row of `code` run out at once as `end_withholding` leaves it, the
+/// wait it held kept beside it; whether it does so from here on.
+#[cfg(test)]
+pub(super) fn arm_again(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
+    let armed = code.jit.budget.replaced_wait().is_some();
+    code.jit.budget.withhold();
+    end_withholding(mutator, code);
+    !armed && code.jit.budget.replaced_wait().is_some()
 }
 
-/// Ends what the row of `code` was armed to run out at once for, a
-/// collection's arming or an install's, withheld or not: the row holds the
+/// Ends what the row of `code` was armed to run out at once for, withheld or
+/// not: the row holds the
 /// wait that arming replaced again, the plain one for an install's, whose
 /// run-out arms it.
 pub(super) fn end_switch_arming(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
@@ -349,21 +350,45 @@ pub(super) fn end_switch_arming(mutator: &mut Mutator<'_>, code: &Rc<CompiledCod
             let plain = mutator.jit.optimization_budget;
             arm_wait(mutator, code, plain, plain);
         }
-        SwitchArming::Collection { wait } => write_row(mutator, code, wait),
+        SwitchArming::MadeAgain { wait } => write_row(mutator, code, wait),
     }
 }
 
 /// Raises the wait of the body the innermost activation runs to
 /// `at_least`, if its row is armed: a send of it filled its site's cache
 /// after a miss, so that its compile waits for the feedback to settle
-/// (`interpreter::inline_cache`'s `fill`). A row armed for a switch back
+/// (`interpreter::inline_cache`'s `fill`). A row armed for a switch
 /// keeps its wait beside it, which is the one to raise. The activation's
 /// code id names its body: a running activation's row is never freed.
 pub(crate) fn raise_running(heap: &mut Heap<'_>, at_least: i64) {
-    let Some(activation) = heap.top_activation() else {
+    let Some(running) = heap.innermost_frame() else {
         return;
     };
-    let id = heap.activation_code_id(activation);
+    let id = heap.walked_code_id_of(running);
+    let code = |heap: &Heap<'_>| {
+        let code = heap.code(id);
+        code.unwrap_or_else(|| unreachable!("internal: a running body's code row is never freed"))
+    };
+    raise_wait(heap, id, code, at_least);
+}
+
+/// `raise_running` for `code`, the body of a send machine code makes, an
+/// inlined scope's own among them: the miss leaf decides the send in no
+/// activation. Code without an id has no row.
+pub(crate) fn raise_wait_of(heap: &mut Heap<'_>, code: &Rc<CompiledCode>, at_least: i64) {
+    if let Some(id) = heap.minted_code_id(code) {
+        raise_wait(heap, id, |_| Rc::clone(code), at_least);
+    }
+}
+
+/// Raises the wait of the body `code` answers, whose id is `id`, to
+/// `at_least`, if its row is armed.
+fn raise_wait<'gc>(
+    heap: &mut Heap<'gc>,
+    id: CodeId,
+    code: impl FnOnce(&Heap<'gc>) -> Rc<CompiledCode>,
+    at_least: i64,
+) {
     // A row armed for a switch holds no more than 0, so that one at or above
     // `at_least`, or not armed at all, leaves nothing to raise beside it
     // either: most fills find that, and ask the body nothing.
@@ -373,7 +398,7 @@ pub(crate) fn raise_running(heap: &mut Heap<'_>, at_least: i64) {
     {
         return;
     }
-    let code = heap.activation_code(activation);
+    let code = code(heap);
     let slot = &code.jit.budget;
     if slot.raise_replaced_wait(at_least) {
         return;
@@ -395,7 +420,7 @@ pub(super) fn start_afresh(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 
 /// Arms the row of the id `code` has after a full collection with `held`,
 /// what its row held before (`super::budgets_before_collection`), 0 while
-/// a switch back is pending: the slot, which stays with the body, says
+/// an arming made again is pending: the slot, which stays with the body, says
 /// what that is.
 pub(super) fn carry_over(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>, held: i64) {
     write_row(mutator, code, held);
@@ -404,12 +429,17 @@ pub(super) fn carry_over(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>, hel
 /// Arms every armed row afresh with `budget` and records it on every live
 /// body, so that what a row holds is measured against it: what the test
 /// hooks that set the budget or a stress mode do, between runs, where no
-/// frame is left to switch back, so that every pending one ends.
+/// frame is left to switch, so that every pending one ends.
 pub(super) fn rearm_all(mutator: &mut Mutator<'_>, budget: i64) {
     mutator
         .heap
         .rearm_optimization_budgets(budget, RowWrite(()));
-    for body in mutator.jit.bodies.iter().filter(|body| !body.free) {
+    for body in mutator
+        .jit
+        .bodies
+        .iter()
+        .filter(|body| !body.is_reclaimed())
+    {
         if let Some(code) = body.code.upgrade() {
             code.jit.budget.arming.set(BudgetArming {
                 armed: budget,
@@ -421,8 +451,8 @@ pub(super) fn rearm_all(mutator: &mut Mutator<'_>, budget: i64) {
 }
 
 /// What is left of the wait `code`'s armed budget row holds, `None` for
-/// a row not armed: the wait a collection's arming replaced while a
-/// switch back is pending, whose 0 says nothing of what the body spent.
+/// a row not armed: the wait an arming made again replaced while it is
+/// pending, whose 0 says nothing of what the body spent.
 pub(super) fn budget_left(heap: &Heap<'_>, code: &Rc<CompiledCode>) -> Option<i64> {
     let held = heap.armed_optimization_budget(code)?;
     Some(code.jit.budget.replaced_wait().unwrap_or(held))

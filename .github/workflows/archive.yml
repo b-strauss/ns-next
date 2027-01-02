@@ -1,13 +1,15 @@
 # Builds the suites once into a nextest archive for one platform
 # (`cargo xtask archive`; `xtask/src/archive.rs`) and uploads it with the
-# tasks' binary as the artifact `suite-<runner.os>`, which every job that
+# tasks' binary as the artifact `suite-<runner.os>-<runner.arch>`, which every job that
 # runs a gate from it downloads (`.github/actions/from-archive`), so that
-# those jobs build nothing: measured on PR #14, the suite's build was most
-# of every stress job's time, about ten of a Windows job's thirteen
-# minutes. Called by `tests.yml` for a pull request and by `stress.yml`
-# for the nightly runs. The archive took 5 to 6 minutes on Linux, 9 on
-# macOS and 10 on Windows (PR #14, 2026-11-30); the timeout is three times
-# and more.
+# those jobs build nothing the archive holds: measured on PR #14, the suite's
+# build was most of every stress job's time, about ten of a Windows job's
+# thirteen minutes. Called by `tests.yml` for each platform's commit gate and,
+# on Linux x64, the runtime's gates beside it, and by `stress.yml` for the
+# nightly runs. On 2026-12-28 it took 6 to 8 minutes on Linux, 9 to 10 on
+# Windows and 19 on macOS, a minute or two of each a second build of the runtime
+# for the shipped code, which no longer runs; the timeouts are about three
+# times.
 
 name: Archive
 
@@ -18,6 +20,10 @@ on:
         description: The runner the archive is built on and for.
         required: true
         type: string
+      save:
+        description: Whether this build is saved into the caches, for master's alone.
+        type: boolean
+        default: false
 
 # Debug builds here carry line tables only, not the full debug info a
 # developer's debugger reads: measured on PR #14 (2026-11-30), it takes a
@@ -38,35 +44,65 @@ jobs:
     # "<caller's job> / <this name>", and the caller's job is "archive".
     name: ${{ inputs.os }}
     runs-on: ${{ inputs.os }}
-    timeout-minutes: 45
+    timeout-minutes: '${{ fromJSON(''{"windows-latest": 40, "macos-latest": 60}'')[inputs.os] || 25 }}'
     defaults:
       run:
         shell: bash
     steps:
+      # Windows Update and Defender's own update run at a job's start and take
+      # the processor and the disk from the build (actions/runner-images issue
+      # 15542, whose maintainer's workaround this is, a partial one in their
+      # words). TEMP lies on C:, the slower disk, and the runner's own temporary
+      # directory on D: beside the checkout. Each line runs whatever became of the
+      # one before it, and none can fail the job, a service that never stops
+      # included: a step past its time limit has failed, which this one may.
+      - name: Quiet the Windows runner
+        if: ${{ runner.os == 'Windows' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $temporary = Join-Path $env:RUNNER_TEMP 'tests'
+          New-Item -ItemType Directory -Force $temporary | Out-Null
+          "TEMP=$temporary", "TMP=$temporary" >> $env:GITHUB_ENV
+          Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
+          Set-MpPreference -SignatureUpdateCatchupInterval 0
+          Stop-Service UsoSvc, wuauserv -Force
+          Set-Service UsoSvc -StartupType Disabled
+          Set-Service wuauserv -StartupType Disabled
+
       - uses: actions/checkout@v7
 
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
 
-      # The commit gate's build, restored and never saved here, so that
-      # this job does not evict it from the repository's cache.
+      # The one build whose cache is saved, on master only, after a failing job
+      # too, so that a gate that finds something does not cost the next run its
+      # whole build. Every other job that builds in this profile reads it.
       - uses: Swatinem/rust-cache@v2
+        id: cache
         with:
           shared-key: debug-build
-          save-if: false
+          cache-on-failure: true
+          save-if: ${{ inputs.save }}
 
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.150
 
       # The tests' scratch directory comes back from the cache pruned to
       # half-written state, which a test must never inherit.
       - name: Clear the tests' scratch directory
         run: rm -rf target/tmp
 
-      # The commit gate's key (`tests.yml`), so that the archive's build
-      # embeds the shipped code at once where the commit gate wrote it.
+      # The embedded shipped code (gitignored), keyed by what its code
+      # fingerprint covers (`shipped_code/fingerprint.rs`). Restored before
+      # the first build, so that `build.rs` embeds it at once rather than in
+      # a second build of the runtime once it is written; one that does
+      # not match is written anew, as xtask checks its fingerprint.
       - name: Restore the shipped code
+        id: shipped-code
         uses: actions/cache/restore@v6
         with:
           path: crates/ns-runtime/core-library/shipped-code.bin
@@ -75,21 +111,47 @@ jobs:
       - name: Build the tasks
         run: cargo build --package xtask
 
+      # The tasks just built write the shipped code themselves, and are not
+      # asked for through `cargo xtask` again, which would build them and the
+      # runtime once more, since the runtime embeds what they wrote.
       - name: Archive the suites
-        run: cargo xtask archive suite.tar.zst
+        run: target/debug/xtask archive suite.tar.zst
+
+      - name: Save the shipped code
+        if: ${{ inputs.save && steps.shipped-code.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: crates/ns-runtime/core-library/shipped-code.bin
+          key: ${{ steps.shipped-code.outputs.cache-primary-key }}
 
       # The tasks' binary beside the archive, so that a job running from it
       # does not build the tasks, and with them the runtime, either.
       - name: Gather the tasks' binary
         run: mkdir -p tasks && cp target/debug/xtask${{ runner.os == 'Windows' && '.exe' || '' }} tasks/
 
+      # With the commit it was built from, which a job that runs from it
+      # compares with its own checkout, and the shipped code its binaries
+      # embed, against which such a job compiles its lint and its doctests.
       # The archive is compressed already. Kept three days, so that a
       # failed job re-run after a weekend still finds it.
       - uses: actions/upload-artifact@v7
         with:
-          name: suite-${{ runner.os }}
+          name: suite-${{ runner.os }}-${{ runner.arch }}
           path: |
             suite.tar.zst
+            suite.tar.zst.commit
             tasks/
+            crates/ns-runtime/core-library/shipped-code.bin
           retention-days: 3
           compression-level: 0
+
+      # The dependencies as the lint and the type check without debug
+      # assertions compile them, which this job's own build does not hold, into
+      # the entry the gate reads, where there is one to write. The gate judges
+      # both; a finding here only leaves the entry without them.
+      - name: The lint's dependencies for the cache
+        if: ${{ inputs.save && steps.cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        run: |
+          cargo clippy --workspace --all-targets
+          cargo check --workspace --all-targets --profile release-checks

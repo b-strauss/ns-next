@@ -27,7 +27,9 @@
 //! compaction of the zone rewrites every row through its plan: a moved
 //! body's entry moves with it, and a freed body's row is cleared
 //! (`Heap::remap_machine_entries`). A row's entry, once written, changes
-//! only so, or by being cleared.
+//! only so, or by being cleared. A slide of the feedback sites rewrites the
+//! base of every row as it rewrites the bodies' code
+//! (`Heap::slide_machine_entry_bases`).
 //!
 //! Beside the rows, Rust keeps one bit per row, set while the row names a
 //! machine entry (`MachineEntries::names_entry`), which every write of a
@@ -224,20 +226,35 @@ impl MachineEntries {
     /// set are read.
     #[cfg(ns_jit)]
     pub(crate) fn remap_entries(&mut self, remap: impl Fn(u64) -> u64) {
+        self.rewrite_word(RowWord::Entry, remap);
+    }
+
+    /// Rewrites the feedback base of every row that names an entry through
+    /// `remap`: a full collection slid the feedback sites, and the body's
+    /// machine code with them.
+    #[cfg(ns_jit)]
+    pub(crate) fn remap_feedback_bases(&mut self, remap: impl Fn(u64) -> u64) {
+        self.rewrite_word(RowWord::FeedbackBase, remap);
+    }
+
+    /// Rewrites `rewritten` of every row whose bit is set, clearing a row
+    /// left without an entry: one pass over the bits.
+    #[cfg(ns_jit)]
+    fn rewrite_word(&mut self, rewritten: RowWord, remap: impl Fn(u64) -> u64) {
         for word in 0..self.named_entries.len() {
             let mut bits = self.named_entries[word];
             while bits != 0 {
                 let row = word * 64 + bits.trailing_zeros() as usize;
                 bits &= bits - 1;
                 let mut words = self.row(row);
-                let entry = remap(words[RowWord::Entry as usize]);
-                if entry == words[RowWord::Entry as usize] {
+                let value = remap(words[rewritten as usize]);
+                if value == words[rewritten as usize] {
                     continue;
                 }
-                if entry == 0 {
+                words[rewritten as usize] = value;
+                if words[RowWord::Entry as usize] == 0 {
                     self.clear(row);
                 } else {
-                    words[RowWord::Entry as usize] = entry;
                     self.record(row, words);
                 }
             }

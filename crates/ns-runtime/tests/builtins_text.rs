@@ -554,6 +554,48 @@ fn a_million_program_made_symbols_leave_the_interner_as_it_was() {
     );
 }
 
+/// A program-made symbol whose text nothing has interned dies with its
+/// last reference, though the heap's table of such symbols names it: of
+/// one made and dropped and one a slot holds, a collection leaves the held
+/// one, still the one object of its text. The table is the observer: no
+/// weak structure of a program holds a symbol, which is a value.
+#[cfg(debug_assertions)]
+// spec: semantics.literal.symbol
+// spec: vm.heap.symbol-canonical
+#[test]
+fn a_dropped_program_symbol_dies_and_a_held_one_stays_the_one_of_its_text() {
+    let source = indoc! {"
+        class Maker = Object new (
+            | held ::= nil. |
+        ) (
+            public symbol: number = ( ^('Hopefully unique string' , number printString) asSymbol )
+            public drop = ( symbol: 1. ^nil )
+            public hold = ( held:: symbol: 2. ^nil )
+            public isHeld = ( ^held == (symbol: 2) )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let maker = expect_ok(interpreter.instantiate(&class, &[]), "Maker new");
+    interpreter.collect_now();
+    let before = interpreter.table_sizes().program_symbols;
+    for selector in ["drop", "hold"] {
+        expect_ok(
+            interpreter.send(&maker, Symbol::intern(selector), &[]),
+            selector,
+        );
+    }
+    interpreter.collect_now();
+    assert_eq!(interpreter.table_sizes().program_symbols, before + 1);
+    let held = expect_ok(
+        interpreter.send(&maker, Symbol::intern("isHeld"), &[]),
+        "isHeld",
+    );
+    assert_eq!(
+        interpreter.enter(|mutator| mutator.fetch(&held).as_boolean()),
+        Some(true)
+    );
+}
+
 /// A `Message` of a program-made symbol whose text nothing has interned
 /// reaches `doesNotUnderstand:`, since nothing has its name, and the
 /// message the handler receives holds the very symbol object.

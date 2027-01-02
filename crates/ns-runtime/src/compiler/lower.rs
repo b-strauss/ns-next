@@ -3,7 +3,8 @@
 //! `docs/design/compiler.md`'s "Registers" and "Control-flow inlining"
 //! sections.
 //!
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -19,9 +20,9 @@ use crate::bytecode::{
     Instruction, IntegerOperation, Literal as BytecodeLiteral, Unbuilt,
 };
 use crate::debugger::metadata::{
-    BlockPlace, BlockSendEntry, BodyMetadata, DeclaredVariable, ItemRange, MetadataCollector,
-    SendEntry, StatementEntry, TakenBlock, VariableEntry, VariablePlace, VectorHolder,
-    declared_variables,
+    BlockPlace, BlockSendEntry, BodyMetadata, DeclaredVariable, EnclosingVariables, ItemRange,
+    MetadataCollector, SendEntry, StatementEntry, TakenBlock, VariableEntry, VariablePlace,
+    VectorHolder, declared_variables,
 };
 use crate::interpreter::literals::{IntegerLiteral, integer_literal};
 use crate::number_literal::{NumberLiteral, read_number_literal};
@@ -32,16 +33,18 @@ use crate::types::Binding;
 /// `captured_frame` hop -- an `Inlined` scope (control-flow inlining) has
 /// no frame.
 ///
-/// `by_reference` marks a fallback closure's frame and everything nested in
-/// it, the one place the optimized lowering still reaches a frame's
-/// registers by reference (`docs/design/execution.md`, "Fallback blocks").
+/// A fallback closure's body adds no scope of its own: it lowers its arm as
+/// the `Inlined` block it stands in for, below the scopes the method's own
+/// path lowers that arm in, so that whatever body makes a block literal,
+/// the literal is lowered in one context
+/// (`docs/design/execution.md`, "Fallback blocks").
 ///
 /// An `Inlined` scope names its block by its span: the temporaries such a
 /// block declares live in registers of every frame that lowers it inline,
 /// set afresh at each evaluation (`r[vm.compiler.inlined-temporaries-fresh]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScopeKind {
-    Frame { key: BodyKey, by_reference: bool },
+    Frame { key: BodyKey },
     Inlined { span: Span },
 }
 
@@ -51,12 +54,12 @@ pub(crate) enum ScopeKind {
 pub(crate) struct Layout {
     key: BodyKey,
     argument_count: u16,
-    /// What a block of this body's key is handed when it is created, in the
-    /// order its own registers take them. Empty for a root body and for a
-    /// by-reference one.
-    copied: Vec<Captured>,
-    /// One entry per local, by resolver index. All `Register` for a
-    /// by-reference body.
+    /// What a block of this body's key is handed when it is created, and
+    /// where each stands in the order its own registers take them
+    /// (`BodyCaptures::copied`). Empty for a root body.
+    copied_positions: HashMap<Captured, u16>,
+    /// One entry per local, by resolver index; none for a fallback
+    /// closure's body, which declares none itself.
     places: Vec<Place>,
     /// The hidden register holding this body's indirection vector, present
     /// only when it has vector variables.
@@ -68,6 +71,8 @@ pub(crate) struct Layout {
     /// run of registers of its own after the vector register, in the order
     /// `Captures::inlined_scopes` gives them.
     inlined: Vec<InlinedScope>,
+    /// Where each inlined block stands in `inlined`, by its span.
+    inlined_positions: HashMap<Span, usize>,
     /// One past this body's last named register: the parameters, the
     /// header's numbers, the copied values, the temporaries, the vector
     /// register and every inlined block's temporaries and vector register.
@@ -135,30 +140,172 @@ enum VectorAccess {
 }
 
 /// What a nested `Lowerer` inherits from the one that creates it: the scope
-/// stack, and one entry per enclosing `Frame` scope (innermost last) of the
-/// two tables a write or a read through a frame hop consults, and, while
-/// the debugger's metadata is collected, of the variable names a block's
-/// table lists for its enclosing scopes.
+/// stack and the frames around it.
 #[derive(Default)]
 pub(crate) struct Enclosing {
     pub(crate) scopes: Vec<ScopeKind>,
-    pub(crate) read_only_locals: Vec<Rc<[bool]>>,
-    pub(crate) layouts: Vec<Rc<Layout>>,
-    /// Each enclosing frame's variables by resolver index; empty when no
-    /// metadata is collected.
-    pub(crate) variable_names: Vec<Rc<[DeclaredVariable]>>,
-    /// Parallel to `variable_names`: the temporaries of each inlined block
-    /// that enclosing frame lowers around the body, outermost first, by
-    /// the block's span; empty when no metadata is collected.
-    pub(crate) inlined_variable_names: Vec<Rc<[InlinedNames]>>,
-    /// What a by-reference body is handed when it is made: the temporaries
-    /// of the inlined blocks around it that its creator holds
-    /// (`Layout::by_reference`). Empty for every other body.
-    pub(crate) handed: Vec<Captured>,
+    /// The nearest enclosing frame that runs no fallback closure's body: the
+    /// one a real block's copied values come from, and whose registers a
+    /// fallback closure reaches by reference.
+    pub(crate) frame: Option<Rc<EnclosingFrame>>,
     /// Where the stopped frame keeps each variable an evaluated expression
     /// names (`Binding::FrameVariable`), by the binding's index; `None`
     /// outside an evaluation (`super::evaluation`).
     pub(crate) frame_variables: Option<Rc<[VariablePlace]>>,
+}
+
+/// A frame around a block being lowered, each naming the next one out: what
+/// its body keeps where, shared by every block literal lowered in it, so
+/// that a literal costs one of these and copies no table. At most as many as
+/// blocks nest, which the parser bounds.
+pub(crate) struct EnclosingFrame {
+    layout: Rc<Layout>,
+    /// The frame's body's table of the registers nothing but their
+    /// initialization writes (`Lowerer::read_only_locals`), which a write
+    /// through a frame hop is checked against.
+    read_only_locals: Rc<[bool]>,
+    /// The frame's variables by resolver index, which the debugger's
+    /// metadata lists for the blocks in it; empty when none is collected.
+    names: Rc<[DeclaredVariable]>,
+    /// The inlined blocks with temporaries around the block literal in this
+    /// frame, innermost first; empty when no metadata is collected.
+    around: Option<Rc<InlinedAround>>,
+    outer: Option<Rc<EnclosingFrame>>,
+}
+
+impl EnclosingFrame {
+    /// This frame and those around it, innermost first.
+    fn outward(&self) -> impl Iterator<Item = &EnclosingFrame> {
+        std::iter::successors(Some(self), |frame| frame.outer.as_deref())
+    }
+}
+
+/// An inlined block with temporaries around a place in a frame, each naming
+/// the next one out.
+struct InlinedAround {
+    block: InlinedNames,
+    outer: Option<Rc<InlinedAround>>,
+}
+
+/// One code family being lowered: what every body of it shares.
+pub(crate) struct Family {
+    /// The capture analysis (`compiler/capture.rs`).
+    pub(crate) captures: Rc<Captures>,
+    literals: RefCell<LoweredLiterals>,
+}
+
+/// The bodies of the block literals of a family lowered so far, by the
+/// literal's span: one a literal, however many bodies make it. A
+/// conditional nested in the arm of another is lowered by the frame that
+/// inlines both and by the fallback closure of the outer one, and each of
+/// them makes the blocks in it; both hand a block the same values and reach
+/// the same frame, so one body serves them, and its call sites are numbered
+/// once (`docs/design/execution.md`, "Fallback blocks").
+#[derive(Default)]
+struct LoweredLiterals {
+    by_span: HashMap<Span, Rc<CompiledCode>>,
+    /// Per fallback closure's body that copies any, the registers of the
+    /// frame it stands in for whose values the blocks made in it are handed
+    /// (`Lowerer::copied_through`).
+    copied_through: HashMap<Span, Rc<[u16]>>,
+    /// The literals in the order they were finished: what a body past a
+    /// compiler limit lowered is dropped with it, since the family's
+    /// numbering goes back to where that body began
+    /// (`Lowerer::finish`).
+    order: Vec<Span>,
+}
+
+impl Family {
+    pub(crate) fn new(captures: Captures) -> Family {
+        Family {
+            captures: Rc::new(captures),
+            literals: RefCell::default(),
+        }
+    }
+
+    /// The body of the literal `span`, if a body of the family made it
+    /// already.
+    fn lowered(&self, span: Span) -> Option<Rc<CompiledCode>> {
+        self.literals.borrow().by_span.get(&span).cloned()
+    }
+
+    fn keep(&self, span: Span, code: &Rc<CompiledCode>) {
+        let mut literals = self.literals.borrow_mut();
+        let earlier = literals.by_span.insert(span, Rc::clone(code));
+        debug_assert!(
+            earlier.is_none(),
+            "internal: a block literal lowered twice in its family"
+        );
+        literals.order.push(span);
+    }
+
+    /// The registers of the frame the fallback closure's body of `span`
+    /// stands in for whose values blocks made in it are handed; `None` for
+    /// none.
+    fn copied_through(&self, span: Span) -> Option<Rc<[u16]>> {
+        self.literals.borrow().copied_through.get(&span).cloned()
+    }
+
+    fn keep_copied_through(&self, span: Span, registers: &BTreeSet<u16>) {
+        if !registers.is_empty() {
+            let registers = registers.iter().copied().collect();
+            self.literals
+                .borrow_mut()
+                .copied_through
+                .insert(span, registers);
+        }
+    }
+
+    /// How many literals are lowered: what `forget_since` takes.
+    fn lowered_count(&self) -> usize {
+        self.literals.borrow().order.len()
+    }
+
+    /// Drops every literal lowered since there were `count`, with the
+    /// tables `collector` recorded for it.
+    fn forget_since(&self, count: usize, collector: Option<&MetadataCollector>) {
+        let mut literals = self.literals.borrow_mut();
+        let dropped = literals.order.split_off(count);
+        for span in dropped {
+            literals.copied_through.remove(&span);
+            if let (Some(code), Some(collector)) = (literals.by_span.remove(&span), collector) {
+                collector.forget(&code);
+            }
+        }
+    }
+}
+
+/// How much work the lowering did, for the tests that hold it to growing
+/// with the source and no faster: an expression lowered, a value handed to
+/// a block, an entry of a body's layout made, a name listed. Counted in a
+/// test build only.
+#[cfg(test)]
+pub(crate) mod steps {
+    use std::cell::Cell;
+
+    thread_local! {
+        static TAKEN: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn take(count: usize) {
+        TAKEN.set(TAKEN.get() + count as u64);
+    }
+
+    /// The steps `run` takes, and what it answers.
+    pub(crate) fn during<T>(run: impl FnOnce() -> T) -> (u64, T) {
+        let before = TAKEN.get();
+        let answer = run();
+        (TAKEN.get() - before, answer)
+    }
+}
+
+/// Counts `count` steps of the lowering in a test build (`steps`).
+#[inline(always)]
+pub(super) fn take_steps(count: usize) {
+    #[cfg(test)]
+    steps::take(count);
+    #[cfg(not(test))]
+    let _ = count;
 }
 
 /// What a `Lowerer` that collects the debugger's metadata is handed: the
@@ -173,7 +320,7 @@ pub(crate) struct Collecting<'a> {
 /// The temporaries an inlined block declares, as the debugger's metadata
 /// names them, by the block's span, and whether its frame evaluates it at
 /// most once per activation: in none of the frame's inlined loops, and as
-/// no loop's condition or body (`VariableEntry::while_its_block_runs`).
+/// no loop's condition or body (`VariableEntry::once`).
 #[derive(Clone)]
 pub(crate) struct InlinedNames {
     span: Span,
@@ -192,18 +339,20 @@ struct Collected {
     /// The index of the `MakeClosure` each block literal the body made a
     /// closure of was made by, by the literal's span.
     closures: Vec<(Span, u32)>,
-    /// Every block the body creates, so that a body past a limit, which
-    /// drops them, drops their tables too
-    /// (`MetadataCollector::forget_family`).
-    blocks: Vec<Rc<CompiledCode>>,
+    /// The `MakeClosure`s of fallback closures in whose bodies blocks are
+    /// handed values of this frame's registers, with those registers
+    /// (`Lowerer::copied_through`).
+    copied_through: Vec<(u32, Rc<[u16]>)>,
     /// Each inlined block with temporaries the body lowered, the
     /// instructions over which its temporaries are in scope, and whether
     /// those are a split block's second copy, where its split temporaries
     /// live in its vector.
     inlined: Vec<(InlinedNames, Range<u32>, bool)>,
-    /// The inlined blocks with temporaries being lowered right now,
-    /// outermost first: what a block made here sees around it.
-    open_inlined: Vec<InlinedNames>,
+    /// The inlined blocks with temporaries around what is being lowered
+    /// right now, innermost first: what a block made here sees around it.
+    /// In a fallback closure's body those around its arm in the frame it
+    /// stands in for are among them, though that body lowers none of them.
+    open_inlined: Option<Rc<InlinedAround>>,
 }
 
 impl Layout {
@@ -220,8 +369,8 @@ impl Layout {
         captures: &Captures,
     ) -> Option<Self> {
         let body = captures.body(key);
-        let copied = body.copied.clone();
-        let copied_count = u16::try_from(copied.len()).ok()?;
+        let copied_count = u16::try_from(body.copied.len()).ok()?;
+        take_steps(body.copied.len() + body.places.len());
         let below_vector = argument_count
             .checked_add(HEADER_REGISTERS)?
             .checked_add(copied_count)?
@@ -235,47 +384,16 @@ impl Layout {
         Some(Layout {
             key,
             argument_count,
-            copied,
+            copied_positions: body.copied.iter().copied().zip(0..).collect(),
             places: body.places.clone(),
             vector_register,
             vector_size: body.vector_size,
             copied_count,
-            inlined,
-            base,
-        })
-    }
-
-    /// The layout of a fallback closure, or of a block nested in one: no
-    /// vector of its own, so every local of its own sits in the register its
-    /// resolver index names, a temporary's past the header's numbers and the
-    /// copied values (`docs/design/execution.md`, "Fallback blocks"). It is
-    /// handed, as `copied`, only the temporaries of inlined blocks around it
-    /// that its creator holds, which it would otherwise reach by reference
-    /// in a frame that has gone on to a later evaluation of their block;
-    /// and it gives the inlined blocks with temporaries it lowers registers
-    /// of its own, as a converted body does. `None` when its named locals do
-    /// not fit a `u16`.
-    fn by_reference(
-        key: BodyKey,
-        argument_count: u16,
-        temporary_count: u16,
-        copied: Vec<Captured>,
-        captures: &Captures,
-    ) -> Option<Self> {
-        let copied_count = u16::try_from(copied.len()).ok()?;
-        let below_inlined = argument_count
-            .checked_add(HEADER_REGISTERS)?
-            .checked_add(copied_count)?
-            .checked_add(temporary_count)?;
-        let (inlined, base) = Self::inlined_scopes(key, below_inlined, captures)?;
-        Some(Layout {
-            key,
-            argument_count,
-            copied,
-            places: vec![Place::Register; usize::from(argument_count + temporary_count)],
-            vector_register: None,
-            vector_size: 0,
-            copied_count,
+            inlined_positions: inlined
+                .iter()
+                .enumerate()
+                .map(|(position, scope)| (scope.span, position))
+                .collect(),
             inlined,
             base,
         })
@@ -284,6 +402,14 @@ impl Layout {
     /// The registers of the inlined blocks with temporaries `key` lowers,
     /// from `first` on, and the base past them; `None` when they do not fit
     /// a `u16`.
+    ///
+    /// A fallback closure's body lowers its own arm unsplit, the arm's
+    /// split temporaries in a vector it makes with its first instruction:
+    /// the body runs only once the conditional's receiver was no Boolean,
+    /// so there is no path without a closure for the split to save, and a
+    /// frame that is restarted finds the vector the blocks of its first run
+    /// hold, as a real block's does (`unwind::restart_frame`). What the
+    /// closures in the arm are handed is the vector either way.
     fn inlined_scopes(
         key: BodyKey,
         first: u16,
@@ -293,6 +419,7 @@ impl Layout {
         let mut scopes = Vec::new();
         for span in captures.inlined_scopes(key) {
             let body = captures.body(BodyKey::Inlined(*span));
+            take_steps(1 + body.places.len());
             let first_register = next;
             next = next.checked_add(u16::try_from(body.places.len()).ok()?)?;
             let vector_register = if body.vector_size > 0 {
@@ -302,16 +429,21 @@ impl Layout {
             } else {
                 None
             };
+            let mut places = body.places.clone();
+            if key == BodyKey::Block(*span) {
+                for place in &mut places {
+                    if let Place::Split(slot) = *place {
+                        *place = Place::Vector(slot);
+                    }
+                }
+            }
             scopes.push(InlinedScope {
                 span: *span,
                 first_register,
-                places: body.places.clone(),
+                split: places.iter().any(|place| matches!(place, Place::Split(_))),
+                places,
                 vector_register,
                 vector_size: body.vector_size,
-                split: body
-                    .places
-                    .iter()
-                    .any(|place| matches!(place, Place::Split(_))),
             });
         }
         Some((scopes, next))
@@ -320,7 +452,9 @@ impl Layout {
     /// The registers this body keeps the temporaries of the inlined block
     /// `span` in, when it lowers that block.
     fn inlined_scope(&self, span: Span) -> Option<&InlinedScope> {
-        self.inlined.iter().find(|scope| scope.span == span)
+        self.inlined_positions
+            .get(&span)
+            .map(|position| &self.inlined[*position])
     }
 
     /// Where a frame with this layout keeps the temporary at `index` of the
@@ -335,17 +469,19 @@ impl Layout {
         match captures.body(body).places[usize::from(index)].slot() {
             None => {
                 let entry = Captured::Variable { body, index };
-                self.copied
-                    .contains(&entry)
+                self.copied_positions
+                    .contains_key(&entry)
                     .then(|| Location::Register(self.register_holding(entry)))
             }
             // A split temporary is handed only as its vector.
             Some(slot) => {
                 let entry = Captured::Vector { body };
-                self.copied.contains(&entry).then(|| Location::Vector {
-                    vector_register: self.register_holding(entry),
-                    slot,
-                })
+                self.copied_positions
+                    .contains_key(&entry)
+                    .then(|| Location::Vector {
+                        vector_register: self.register_holding(entry),
+                        slot,
+                    })
             }
         }
     }
@@ -354,13 +490,11 @@ impl Layout {
     /// vector of its own, one of an inlined block it lowers, or one it was
     /// handed.
     fn holds(&self, entry: Captured) -> bool {
-        let own = match entry {
-            Captured::Variable { body, .. } | Captured::Vector { body } => match body {
-                BodyKey::Inlined(span) => self.inlined_scope(span).is_some(),
-                _ => body == self.key,
-            },
+        let own = match entry.declaring() {
+            BodyKey::Inlined(span) => self.inlined_scope(span).is_some(),
+            body => body == self.key,
         };
-        own || self.copied.contains(&entry)
+        own || self.copied_positions.contains_key(&entry)
     }
 
     /// The layout a body past the register ceiling is given, since it is
@@ -370,12 +504,13 @@ impl Layout {
         Layout {
             key,
             argument_count: 0,
-            copied: Vec::new(),
+            copied_positions: HashMap::new(),
             places: Vec::new(),
             vector_register: None,
             vector_size: 0,
             copied_count: 0,
             inlined: Vec::new(),
+            inlined_positions: HashMap::new(),
             base: 0,
         }
     }
@@ -418,20 +553,21 @@ impl Layout {
                 .and_then(|scope| scope.vector_register)
                 .expect("internal: a vector variable in an inlined block with no vector"),
             _ => {
-                let position =
-                    self.copied.iter().position(|held| *held == entry).expect(
-                        "internal: a variable the capture analysis did not hand this block",
-                    );
+                let position = self
+                    .copied_positions
+                    .get(&entry)
+                    .expect("internal: a variable the capture analysis did not hand this block");
                 super::local_index(
-                    usize::from(self.argument_count) + usize::from(HEADER_REGISTERS) + position,
+                    usize::from(self.argument_count)
+                        + usize::from(HEADER_REGISTERS)
+                        + usize::from(*position),
                 )
             }
         }
     }
 
     /// Where a frame with this layout keeps the variable it declares
-    /// itself at `index`; a by-reference layout keeps every one in its own
-    /// register.
+    /// itself at `index`.
     fn own_location(&self, index: u16) -> Location {
         match self.places[usize::from(index)] {
             Place::Register => Location::Register(self.local_register(index)),
@@ -607,24 +743,40 @@ pub(crate) struct Lowerer<'a> {
     /// nothing is emitted: `finish` answers `super::body_too_large`, never
     /// a body whose register indices wrapped or that grew past a limit.
     too_large: Option<BodyLimit>,
-    /// The capture analysis of the whole code family, shared by every body
-    /// of it (`compiler/capture.rs`).
-    captures: Rc<Captures>,
+    /// What every body of the code family shares.
+    family: Rc<Family>,
+    /// How many literals of the family were lowered when this body was
+    /// begun: those past them are dropped with a body past a limit
+    /// (`finish`).
+    literals_before: usize,
     /// This body's own layout.
     layout: Rc<Layout>,
-    /// The layout of each enclosing `Frame` scope, one entry per `Frame` in
-    /// `scopes` other than this body's own, innermost enclosing frame last --
-    /// parallel to `enclosing_read_only_locals`.
-    layouts: Vec<Rc<Layout>>,
-    /// Whether this body is a fallback closure, or a block nested in one, and
-    /// so reaches an enclosing frame's registers by reference
-    /// (`docs/design/execution.md`, "Fallback blocks").
-    by_reference: bool,
+    /// The nearest enclosing frame that runs no fallback closure's body
+    /// (`Enclosing::frame`).
+    enclosing: Option<Rc<EnclosingFrame>>,
+    /// Whether this body is a fallback closure's: that of an arm of an
+    /// inlined conditional, compiled for the real send the conditional falls
+    /// back to. It lowers the arm inline as the conditional's frame does,
+    /// and reaches the variables of `enclosing` by reference, one frame out
+    /// however conditionals nest (`docs/design/execution.md`, "Fallback
+    /// blocks").
+    stands_in: bool,
     /// Whether the block literals lowered right now become fallback closures:
     /// set while `lower_fallback_send` lowers an inlined form's guard-failure
-    /// arm out of the very block literals the common path inlined.
-    blocks_by_reference: bool,
-    /// Innermost last. The last entry is this body's own `Frame` scope
+    /// arm out of the very block literals the common path inlined, which are
+    /// the send's arguments.
+    blocks_stand_in: bool,
+    /// The registers of the frame this body stands in for whose values the
+    /// blocks made here, or in a fallback closure made here, are handed:
+    /// copies that frame's own `MakeClosure`s do not name, which an
+    /// assignment made at a stop would leave stale as it would theirs
+    /// (`VariableEntry::copied_by`). Empty for every other body.
+    copied_through: BTreeSet<u16>,
+    /// The arm a fallback closure's body lowers inline, whose items are the
+    /// body's statements (`measure_item`); `None` for every other body.
+    arm: Option<Span>,
+    /// Innermost last. The last entry is this body's own `Frame` scope --
+    /// that of `enclosing` for a fallback closure's body --
     /// with `Inlined` entries pushed above it while an inlined block body
     /// is being lowered.
     scopes: Vec<ScopeKind>,
@@ -656,31 +808,23 @@ pub(crate) struct Lowerer<'a> {
     /// initialization can write it: every parameter, and every immutable
     /// local slot (§3.6). The resolver binds no assignment to one
     /// (`docs/design/dispatch.md`, "Setter sends"), so an operand read from
-    /// one survives anything lowered after it. `Rc<[bool]>` so
-    /// `lower_block_literal` can hand a nested `Lowerer` a copy of it (as
-    /// one entry of that nested `Lowerer`'s own `enclosing_read_only_locals`)
-    /// without cloning the table's contents.
+    /// one survives anything lowered after it. Shared with the blocks
+    /// lowered in this body, whose writes through a frame hop are checked
+    /// against it (`EnclosingFrame::read_only_locals`): the
+    /// write-through-a-closure case `materialize`'s copy exists to protect
+    /// against (`CLAUDE.md`, "An expression's value register must still hold
+    /// that value").
     read_only_locals: Rc<[bool]>,
-    /// The `read_only_locals` table of each enclosing `Frame` scope, one
-    /// entry per `Frame` in `scopes` other than this body's own, innermost
-    /// enclosing frame last. Lets `lower_assign`'s `StoreOuterLocal` branch
-    /// (`hops != 0`) check the same precondition the `StoreLocal` branches
-    /// already `debug_assert!` for `hops == 0` -- a write from a nested
-    /// block into an *enclosing* frame's read-only local, the write-through-a-
-    /// closure case `materialize`'s copy exists to protect against
-    /// (`CLAUDE.md`, "An expression's value register must still hold that
-    /// value").
-    enclosing_read_only_locals: Vec<Rc<[bool]>>,
     /// For each named local's register (`< base`), whether a fallback closure
     /// can write it at any later time -- the one way user code a send runs
     /// reaches a register of this activation after closure conversion
-    /// (`docs/design/execution.md`, "Fewer protective copies"). In a
-    /// converted body that is exactly the locals an inlinable conditional of
+    /// (`docs/design/execution.md`, "Fewer protective copies"). That is
+    /// exactly the locals an inlinable conditional of
     /// this body assigns (`BodyCaptures::branch_assigned`), because the
     /// fallback closure that conditional builds out of the same block literal
-    /// writes them by reference; in a by-reference body it is every writable
-    /// register, since every closure nested in one reaches this frame by
-    /// reference too.
+    /// writes them by reference. In a fallback closure's body it is none:
+    /// the closures it makes reach the frame it stands in for, never its
+    /// own.
     reachable_by_a_fallback_closure: Vec<bool>,
     /// Where this body's debugger metadata goes, when it is collected
     /// (`docs/design/debugger.md`, "Compiling the metadata again"). Every
@@ -688,12 +832,6 @@ pub(crate) struct Lowerer<'a> {
     collector: Option<&'a MetadataCollector>,
     /// The tables collected so far; `Some` exactly when `collector` is.
     collected: Option<Collected>,
-    /// Each enclosing frame's variables, parallel to `layouts`; empty when
-    /// no metadata is collected.
-    enclosing_variable_names: Vec<Rc<[DeclaredVariable]>>,
-    /// Each enclosing frame's inlined blocks around this body, parallel to
-    /// `layouts`; empty when no metadata is collected.
-    enclosing_inlined_variable_names: Vec<Rc<[InlinedNames]>>,
     /// The stopped frame's variable places, for an evaluated expression
     /// and every block in it (`Enclosing::frame_variables`).
     frame_variables: Option<Rc<[VariablePlace]>>,
@@ -758,6 +896,13 @@ struct LoweredLoop {
     blocks: Vec<TakenBlock>,
 }
 
+/// What `Lowerer::lower_inline_block` lowered: the register of the block's
+/// value, `None` where it has none, and whether its last statement returns.
+struct InlinedBlock {
+    value: Option<u16>,
+    returned: bool,
+}
+
 /// An evaluation of an inlined block with temporaries whose stretch of
 /// instructions is still open (`Lowerer::ended_inlined`): the block's
 /// span, and where the evaluation begins to write its temporaries afresh,
@@ -793,9 +938,10 @@ struct SplitJump {
 
 impl<'a> Lowerer<'a> {
     /// The ten parameters are the body's identity (`kind`, `key`), its own
-    /// shape (`argument_count`, `temporaries`), the two analyses every body
-    /// of the family shares (`bindings`, `captures`), what makes it a
-    /// fallback closure (`by_reference`), what it inherits from its creator
+    /// shape (`argument_count`, `temporaries`, none of either for a fallback
+    /// closure's body), what every body
+    /// of the family shares (`bindings`, `family`), whether it is a
+    /// fallback closure's (`stands_in`), what it inherits from its creator
     /// (`enclosing`), where its sends' numbering resumes, and whether it
     /// collects the debugger's metadata (`collecting`).
     #[expect(
@@ -808,21 +954,21 @@ impl<'a> Lowerer<'a> {
         argument_count: usize,
         temporaries: &[ast::SlotDeclaration],
         bindings: &'a Rc<HashMap<Span, Binding>>,
-        captures: Rc<Captures>,
-        by_reference: bool,
+        family: Rc<Family>,
+        stands_in: bool,
         enclosing: Enclosing,
         first_call_site: u32,
         collecting: Option<Collecting<'a>>,
     ) -> Self {
         let Enclosing {
             mut scopes,
-            read_only_locals: enclosing_read_only_locals,
-            layouts,
-            variable_names: enclosing_variable_names,
-            inlined_variable_names: enclosing_inlined_variable_names,
+            frame: enclosing,
             frame_variables,
-            handed,
         } = enclosing;
+        debug_assert!(
+            !stands_in || (argument_count == 0 && temporaries.is_empty() && enclosing.is_some()),
+            "internal: a fallback closure's body declares nothing and stands in for a frame"
+        );
         let (collector, collected) = match collecting {
             Some(Collecting {
                 collector,
@@ -835,26 +981,28 @@ impl<'a> Lowerer<'a> {
                     sends: Vec::new(),
                     block_sends: Vec::new(),
                     closures: Vec::new(),
-                    blocks: Vec::new(),
+                    copied_through: Vec::new(),
                     inlined: Vec::new(),
-                    open_inlined: Vec::new(),
+                    open_inlined: enclosing
+                        .as_ref()
+                        .filter(|_| stands_in)
+                        .and_then(|frame| frame.around.clone()),
                 };
                 (Some(collector), Some(collected))
             }
             None => (None, None),
         };
-        scopes.push(ScopeKind::Frame { key, by_reference });
+        if !stands_in {
+            scopes.push(ScopeKind::Frame { key });
+        }
+        let captures = &family.captures;
         // Judged before the capture analysis is asked for the body: it
         // declares no body whose named locals do not fit, and the resolver's
         // indices for its locals past `u16::MAX` name nothing.
         let layout = if super::named_locals_fit(argument_count, temporaries.len()) {
             let argument_count = super::local_index(argument_count);
             let temporary_count = super::local_index(temporaries.len());
-            if by_reference {
-                Layout::by_reference(key, argument_count, temporary_count, handed, &captures)
-            } else {
-                Layout::converted(key, argument_count, temporary_count, &captures)
-            }
+            Layout::converted(key, argument_count, temporary_count, captures)
         } else {
             None
         };
@@ -903,16 +1051,9 @@ impl<'a> Lowerer<'a> {
                 }
             }
         }
-        // Also indexed by register. A by-reference body has no capture
-        // analysis of its own -- it was walked as the inlined block it also
-        // is -- and anything nested in it reaches every one of its registers,
-        // so every writable register counts.
+        // Also indexed by register.
         let mut reachable_by_a_fallback_closure = vec![false; usize::from(base)];
-        if by_reference {
-            for (register, read_only) in read_only_locals.iter().enumerate() {
-                reachable_by_a_fallback_closure[register] = !read_only;
-            }
-        } else if too_large != Some(BodyLimit::Registers) {
+        if too_large != Some(BodyLimit::Registers) {
             // A body past the ceiling was never analysed, and has no
             // register to mark.
             let body = captures.body(key);
@@ -939,11 +1080,14 @@ impl<'a> Lowerer<'a> {
             kind,
             argument_count,
             too_large,
-            captures,
+            literals_before: family.lowered_count(),
+            family,
             layout: Rc::new(layout),
-            layouts,
-            by_reference,
-            blocks_by_reference: false,
+            enclosing,
+            stands_in,
+            blocks_stand_in: false,
+            copied_through: BTreeSet::new(),
+            arm: None,
             scopes,
             code,
             base,
@@ -956,12 +1100,9 @@ impl<'a> Lowerer<'a> {
             next_call_site: first_call_site,
             last_expression_register: None,
             read_only_locals: read_only_locals.into(),
-            enclosing_read_only_locals,
             reachable_by_a_fallback_closure,
             collector,
             collected,
-            enclosing_variable_names,
-            enclosing_inlined_variable_names,
             frame_variables,
             ended_inlined: Vec::new(),
             lifetimes: Vec::new(),
@@ -991,7 +1132,7 @@ impl<'a> Lowerer<'a> {
     /// Records that the body passed `limit`, unless it passed one before.
     fn pass_a_limit(&mut self, limit: BodyLimit) {
         if matches!(limit, BodyLimit::Instructions) {
-            self.captures.note_instruction_limit_passed();
+            self.family.captures.note_instruction_limit_passed();
         }
         self.too_large.get_or_insert(limit);
     }
@@ -1506,131 +1647,245 @@ impl<'a> Lowerer<'a> {
         self.emit(Instruction::ImplicitReturn { register });
     }
 
-    /// Compiles a block literal into its own `CompiledCode` with a nested
-    /// `Lowerer` that inherits this one's whole scope stack, and emits
-    /// `MakeClosure`. `captured_frame`/`home`/`bindings` are supplied by the
-    /// VM at run time (`docs/design/execution.md`, "Activations").
+    /// Emits the `MakeClosure` of a block literal, whose body is lowered at
+    /// the first maker the family meets and shared by the others
+    /// (`LoweredLiterals`). `captured_frame`/`home`/`bindings` are supplied
+    /// by the VM at run time (`docs/design/execution.md`, "Activations").
     ///
-    /// Never inlined: the nested `Lowerer` it holds would otherwise widen
+    /// Never inlined: the nested `Lowerer` it leads to would otherwise widen
     /// `lower_expression_to`'s stack frame, one of the frames the compiler
     /// recurses through along a chain of messages (`CLAUDE.md`, "A chain of
     /// messages is walked link by link"), by its whole size at every link.
     #[inline(never)]
     fn lower_block_literal(&mut self, block: &ast::BlockExpression, into: Option<u16>) -> u16 {
-        let parameters: Vec<crate::Symbol> = block
+        let code = match self.family.lowered(block.span) {
+            Some(code) => {
+                #[cfg(test)]
+                self.compare_with_a_maker_before(block, &code);
+                code
+            }
+            None => {
+                let (code, next_call_site) = self.lower_literal_body(block, self.collector);
+                self.next_call_site = next_call_site;
+                let code = Rc::new(code);
+                self.family.keep(block.span, &code);
+                code
+            }
+        };
+        let destination = self.target_register(into);
+        let mark = self.next_scratch;
+        // A block past a limit is `super::body_too_large`, which takes no
+        // copied values, so its creator hands it none -- the capture analysis
+        // may not even hold an entry for it.
+        let copied: Vec<u16> = if code.copied_count == 0 {
+            Vec::new()
+        } else {
+            let family = Rc::clone(&self.family);
+            let entries = &family.captures.body(BodyKey::Block(block.span)).copied;
+            take_steps(entries.len());
+            entries.iter().map(|entry| self.hand_over(*entry)).collect()
+        };
+        self.next_scratch = mark;
+        let parameters = block
             .parameters
             .iter()
             .map(|parameter| crate::Symbol::intern(&parameter.name.name))
             .collect();
-        let key = BodyKey::Block(block.span);
-        // A fallback closure's block, and everything nested in one, keeps the
-        // by-reference model; the capture analysis holds no entry for such a
-        // body, because it walked that block literal as the inlined one it
-        // also is (`docs/design/execution.md`, "Fallback blocks").
-        let by_reference = self.by_reference || self.blocks_by_reference;
-        let first_call_site = self.next_call_site;
-        let mut enclosing_read_only_locals = self.enclosing_read_only_locals.clone();
-        enclosing_read_only_locals.push(self.read_only_locals.clone());
-        let mut layouts = self.layouts.clone();
-        layouts.push(self.layout.clone());
-        let mut variable_names = self.enclosing_variable_names.clone();
-        let mut inlined_variable_names = self.enclosing_inlined_variable_names.clone();
-        if let Some(collected) = &self.collected {
-            variable_names.push(collected.names.clone());
-            inlined_variable_names.push(collected.open_inlined.clone().into());
-        }
-        // A by-reference body reaches its frames' own locals by reference,
-        // but is handed the temporaries of the inlined blocks around it that
-        // this body holds, as its converted twin -- or, for a fallback
-        // closure, the closure the capture analysis walked it as -- would be
-        // (`Layout::by_reference`). A block past the register ceiling was
-        // never analysed, and is handed nothing.
-        let handed: Vec<Captured> = if by_reference
-            && super::named_locals_fit(parameters.len(), block.body.temporaries.len())
-        {
-            self.captures
-                .body(key)
-                .copied
-                .iter()
-                .copied()
-                .filter(|entry| {
-                    let (Captured::Variable { body, .. } | Captured::Vector { body }) = *entry;
-                    matches!(body, BodyKey::Inlined(_)) && self.layout.holds(*entry)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let collecting = self.collector.map(|collector| Collecting {
-            collector,
-            parameters: parameters.clone(),
-        });
-        let mut inner = Lowerer::new(
-            CodeKind::Block,
-            key,
-            parameters.len(),
-            &block.body.temporaries,
-            self.bindings,
-            self.captures.clone(),
-            by_reference,
-            Enclosing {
-                scopes: self.scopes.clone(),
-                read_only_locals: enclosing_read_only_locals,
-                layouts,
-                variable_names,
-                inlined_variable_names,
-                frame_variables: self.frame_variables.clone(),
-                handed: handed.clone(),
-            },
-            self.next_call_site,
-            collecting,
-        );
-        inner.lower_local_initializers(&block.body.temporaries);
-        inner.lower_body(&block.body.statements);
-        // The block's sends share the enclosing family's one counter, so the
-        // root and every nested block number densely across the whole
-        // family, never restarting at each `MakeClosure`
-        // (`docs/design/dispatch.md`, "Code families").
-        let after = inner.next_call_site;
-        let too_large = inner.too_large.is_some();
-        let code = inner.finish(block.span);
-        // A block past the register ceiling is `super::body_too_large`,
-        // which takes no copied values and makes no send, so its creator
-        // hands it none -- the capture analysis may not even hold an entry
-        // for it -- and the family's numbering resumes where it stood, as
-        // if the block made no send.
-        let copied: Vec<u16> = if too_large {
-            Vec::new()
-        } else if by_reference {
-            handed
-                .iter()
-                .map(|entry| self.layout.register_holding(*entry))
-                .collect()
-        } else {
-            self.captures
-                .body(key)
-                .copied
-                .iter()
-                .map(|entry| self.layout.register_holding(*entry))
-                .collect()
-        };
-        self.next_call_site = if too_large { first_call_site } else { after };
         let parameters = super::parameters_of(parameters, &code);
-        let code = Rc::new(code);
-        if let Some(collected) = &mut self.collected {
-            collected.blocks.push(Rc::clone(&code));
-        }
-        let destination = self.target_register(into);
         let index = self.emit(Instruction::MakeClosure {
             destination,
             parameters: Rc::new(parameters),
             code,
             copied,
         });
+        let through = self.family.copied_through(block.span);
+        if let (true, Some(through)) = (self.stands_in, &through) {
+            self.copied_through.extend(through.iter());
+        }
         if let (Some(collected), Ok(index)) = (&mut self.collected, u32::try_from(index)) {
             collected.closures.push((block.span, index));
+            if let Some(through) = through.filter(|_| !self.stands_in) {
+                collected.copied_through.push((index, through));
+            }
         }
         destination
+    }
+
+    /// Lowers the literal `block` afresh in this body, a further maker of
+    /// `code`, and holds what comes out to `code`, where a test asked for it
+    /// (`shared_literals::comparing_makers`): only bodies alike in all but
+    /// their call sites' numbers may share one. The literals inside are the
+    /// family's, each compared with its own makers where it is made.
+    #[cfg(test)]
+    fn compare_with_a_maker_before(&self, block: &ast::BlockExpression, code: &CompiledCode) {
+        super::shared_literals::compare_once(|| {
+            let collector = MetadataCollector::new();
+            let collecting = self.collector.map(|_| &collector);
+            let (again, _) = self.lower_literal_body(block, collecting);
+            super::shared_literals::assert_alike(code, &again);
+            if let Some(earlier) = self.collector {
+                super::shared_literals::assert_tables_alike(
+                    earlier.tables_of(code).as_ref(),
+                    collector.take(&again).as_ref(),
+                );
+            }
+        });
+    }
+
+    /// The register a block made here is handed `entry` from: this body's
+    /// own, or, in a fallback closure's body, which holds only the
+    /// temporaries of inlined blocks around it, a scratch register the
+    /// value is loaded into from the frame it stands in for. Reading it
+    /// there and now is what that frame does where it makes the block
+    /// itself: a variable anything writes once a block holds it, or a
+    /// conditional's arm writes, is in a vector
+    /// (`capture::needs_vector`), so any other has its last value.
+    fn hand_over(&mut self, entry: Captured) -> u16 {
+        if self.layout.holds(entry) {
+            return self.layout.register_holding(entry);
+        }
+        let index = self
+            .stood_in_for()
+            .expect("internal: a variable the capture analysis did not hand this block")
+            .layout
+            .register_holding(entry);
+        self.copied_through.insert(index);
+        let destination = self.allocate_scratch();
+        self.emit(Instruction::LoadOuterLocal {
+            destination,
+            depth: 1,
+            index,
+        });
+        destination
+    }
+
+    /// The frame a fallback closure's body stands in for; `None` for every
+    /// other body.
+    fn stood_in_for(&self) -> Option<&Rc<EnclosingFrame>> {
+        self.enclosing.as_ref().filter(|_| self.stands_in)
+    }
+
+    /// Lowers the body of the literal `block` with a nested `Lowerer` that
+    /// inherits this one's whole scope stack, its tables recorded with
+    /// `collector`, and answers it with the number the family's next call
+    /// site takes: the block's sends share the enclosing family's one
+    /// counter, so the root and every nested block number densely across the
+    /// whole family, never restarting at each `MakeClosure`
+    /// (`docs/design/dispatch.md`, "Code families").
+    ///
+    /// A fallback closure's body lowers `block` as an inlined block of
+    /// itself, exactly as the conditional's frame does on its Boolean paths,
+    /// in the scopes that frame lowers it in. So a literal nested in it is
+    /// handed the same values, and reaches the same frame, whichever of the
+    /// two makes it, and has one body. A literal is lowered again, within its
+    /// body's own, by the fallback closure of each conditional around it: a
+    /// compile's work is at most its source times the depth blocks nest to,
+    /// which the parser bounds.
+    fn lower_literal_body(
+        &self,
+        block: &ast::BlockExpression,
+        collector: Option<&'a MetadataCollector>,
+    ) -> (CompiledCode, u32) {
+        let stands_in = self.blocks_stand_in;
+        let first_call_site = self.next_call_site;
+        // A fallback closure's body is no frame a block in it reaches: such a
+        // block has the frame that body stands in for around it, and in that
+        // frame the inlined blocks of both.
+        let frame = match self.stood_in_for() {
+            Some(frame) => EnclosingFrame {
+                layout: Rc::clone(&frame.layout),
+                read_only_locals: Rc::clone(&frame.read_only_locals),
+                names: Rc::clone(&frame.names),
+                around: self.open_inlined(),
+                outer: frame.outer.clone(),
+            },
+            None => EnclosingFrame {
+                layout: Rc::clone(&self.layout),
+                read_only_locals: Rc::clone(&self.read_only_locals),
+                names: self
+                    .collected
+                    .as_ref()
+                    .map_or_else(|| Rc::from([]), |collected| Rc::clone(&collected.names)),
+                around: self.open_inlined(),
+                outer: self.enclosing.clone(),
+            },
+        };
+        let (parameters, temporaries) = if stands_in {
+            (&[][..], &[][..])
+        } else {
+            (&block.parameters[..], &block.body.temporaries[..])
+        };
+        let collecting = collector.map(|collector| Collecting {
+            collector,
+            parameters: parameters
+                .iter()
+                .map(|parameter| crate::Symbol::intern(&parameter.name.name))
+                .collect(),
+        });
+        let mut inner = Lowerer::new(
+            CodeKind::Block,
+            BodyKey::Block(block.span),
+            parameters.len(),
+            temporaries,
+            self.bindings,
+            Rc::clone(&self.family),
+            stands_in,
+            Enclosing {
+                scopes: self.scopes.clone(),
+                frame: Some(Rc::new(frame)),
+                frame_variables: self.frame_variables.clone(),
+            },
+            first_call_site,
+            collecting,
+        );
+        if stands_in {
+            inner.lower_arm(block);
+        } else {
+            inner.lower_local_initializers(temporaries);
+            inner.lower_body(&block.body.statements);
+        }
+        // A block past a limit makes no send, and what it lowered is
+        // forgotten (`finish`), so the family's numbering resumes where it
+        // stood.
+        let next_call_site = if inner.too_large.is_some() {
+            first_call_site
+        } else {
+            inner.next_call_site
+        };
+        self.family
+            .keep_copied_through(block.span, &inner.copied_through);
+        (inner.finish(block.span), next_call_site)
+    }
+
+    /// The inlined blocks with temporaries around what is being lowered, in
+    /// the frame a block made here has around it.
+    fn open_inlined(&self) -> Option<Rc<InlinedAround>> {
+        self.collected
+            .as_ref()
+            .and_then(|collected| collected.open_inlined.clone())
+    }
+
+    /// Lowers a fallback closure's body: its arm as an inlined block, and
+    /// the arm's value as what the body answers. Each of the arm's items is
+    /// a statement of the body, as a real block's are
+    /// (`statement_program_counter`).
+    fn lower_arm(&mut self, arm: &ast::BlockExpression) {
+        self.arm = Some(arm.span);
+        let ended = self.ended_inlined.len();
+        let lowered = self.lower_inline_block(arm, ValueUse::Read, None);
+        // Where the arm returned, the body ends with that return: the arm is
+        // never split here (`Layout::inlined_scopes`), so nothing jumps to
+        // its end.
+        if lowered.value.is_none() && lowered.returned {
+            self.close_inlined_evaluations(ended);
+            return;
+        }
+        let register = match lowered.value {
+            Some(register) => register,
+            None => self.emit_nil(),
+        };
+        self.emit(Instruction::ImplicitReturn { register });
+        self.close_inlined_evaluations(ended);
     }
 
     /// Copies `register` into a fresh scratch register when it is one of this
@@ -2032,6 +2287,7 @@ impl<'a> Lowerer<'a> {
     /// instruction is one that writes a register of its choosing
     /// (`lower_expression_into`); answers the register holding the value.
     fn lower_expression_to(&mut self, expression: &Expression, into: Option<u16>) -> u16 {
+        take_steps(1);
         match &expression.kind {
             ExpressionKind::Literal(literal) => {
                 let destination = self.target_register(into);
@@ -2070,69 +2326,37 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The position in `scopes` of the innermost converted `Frame` -- the
-    /// frame whose layout holds every converted variable this body can see.
-    /// From inside a fallback closure that is the frame below it, the one
-    /// whose common path the fallback stands in for; the root body is always
-    /// converted, so there is always one.
-    fn innermost_converted(&self) -> usize {
-        self.scopes
-            .iter()
-            .rposition(|scope| {
-                matches!(
-                    scope,
-                    ScopeKind::Frame {
-                        by_reference: false,
-                        ..
-                    }
-                )
-            })
-            .expect("internal: no converted frame below this body (the root body is converted)")
-    }
-
     /// Maps a resolver `Binding::Local`/`OuterLocal` onto the runtime
-    /// register file. The one place a binding becomes an access: a variable a
-    /// by-reference frame declares is reached by plain hops, and one a
-    /// converted frame declares through that frame's layout -- its own
+    /// register file. The one place a binding becomes an access: a variable
+    /// a frame declares is reached through this body's layout -- its own
     /// register, the register it was copied into, or its vector register and
-    /// a slot -- with hops added when the reading body is a fallback closure
-    /// below it.
+    /// a slot -- and from a fallback closure's body through the layout of the
+    /// frame it stands in for, one frame out.
     fn resolve_variable(&self, depth: u16, index: u16) -> Access {
-        let (declaring_position, scope) = declaring_scope(&self.scopes, depth);
-        let (key, by_reference) = match scope {
-            ScopeKind::Frame { key, by_reference } => (key, by_reference),
-            ScopeKind::Inlined { span } => return self.inlined_variable_access(span, index),
-        };
-        if by_reference {
-            let hops = hops_above(&self.scopes, declaring_position);
-            let layout = if hops == 0 {
-                &self.layout
-            } else {
-                &self.layouts[self.layouts.len() - hops as usize]
-            };
-            return access_through(hops, Location::Register(layout.local_register(index)));
+        match declaring_scope(&self.scopes, depth).1 {
+            ScopeKind::Frame { key } => {
+                let (layout, hops) = match self.stood_in_for() {
+                    Some(frame) => (&frame.layout, 1),
+                    None => (&self.layout, 0),
+                };
+                access_through(hops, layout.locate(key, index, &self.family.captures))
+            }
+            ScopeKind::Inlined { span } => self
+                .inlined_variable_access(span, index)
+                .unwrap_or_else(|| {
+                    panic!("internal: no frame holds a temporary of an inlined block")
+                }),
         }
-        let anchor_position = self.innermost_converted();
-        let hops = hops_above(&self.scopes, anchor_position);
-        let layout = if hops == 0 {
-            &self.layout
-        } else {
-            // `layouts` is innermost last and holds no entry for this body's
-            // own frame, so the frame `hops` scopes out sits `hops` entries
-            // before the end.
-            &self.layouts[self.layouts.len() - hops as usize]
-        };
-        access_through(hops, layout.locate(key, index, &self.captures))
     }
 
     /// How the body being lowered reaches the temporary at `index` of the
-    /// inlined block `span`: through the nearest frame that holds it -- this
-    /// body's own registers when it lowers the block, or else the copy or
-    /// the vector this body or a frame between was handed when it was
-    /// made, as every body between the block and here is
+    /// inlined block `span`, when it can: in this body's own registers when
+    /// it lowers the block, or else in the copy or the vector it was handed
+    /// when it was made, as every body between the block and here is
     /// (`capture::Walker::blocks_between`) but a conditional's fallback
-    /// closure past a real block, which reaches it through that block.
-    fn inlined_variable_access(&self, span: Span, index: u16) -> Access {
+    /// closure past a real block, which reaches it through that block, the
+    /// frame it stands in for. `None` for a temporary nothing here names.
+    fn inlined_variable_access(&self, span: Span, index: u16) -> Option<Access> {
         if self.vectorized.contains(&span)
             && let Some(scope) = self.layout.inlined_scope(span)
             && let (
@@ -2143,33 +2367,35 @@ impl<'a> Lowerer<'a> {
                 },
             ) = (scope.location(index), scope.vectorized_location(index))
         {
-            return Access::Split {
+            return Some(Access::Split {
                 register,
                 vector_register,
                 slot,
-            };
+            });
         }
-        let frames = self.layouts.len();
-        (0..=frames)
-            .find_map(|hops| {
-                let layout = if hops == 0 {
-                    &self.layout
-                } else {
-                    &self.layouts[frames - hops]
-                };
-                let hops = u16::try_from(hops)
-                    .expect("internal: more block nesting than the parser admits");
-                layout
-                    .inlined_location(span, index, &self.captures)
-                    .map(|location| access_through(hops, location))
-            })
-            .unwrap_or_else(|| panic!("internal: no frame holds a temporary of an inlined block"))
+        let captures = &self.family.captures;
+        let own = self.layout.inlined_location(span, index, captures);
+        if let Some(location) = own {
+            return Some(access_through(0, location));
+        }
+        // Never one of the blocks that frame lowers itself: its register
+        // holds whichever evaluation runs now.
+        let frame = self.stood_in_for()?;
+        if frame.layout.inlined_scope(span).is_some() {
+            return None;
+        }
+        frame
+            .layout
+            .inlined_location(span, index, captures)
+            .map(|location| access_through(1, location))
     }
 
     /// How the body being lowered reaches the stopped frame's variable at
     /// `index` of an evaluated expression (`Binding::FrameVariable`): the
     /// stopped frame is the evaluation's outer frame, the outermost scope,
-    /// so it lies one hop past every frame scope of the evaluation, and the
+    /// so it lies one hop past every frame scope of the evaluation -- and
+    /// past the frame a fallback closure's body stands in for, which that
+    /// body's own scopes hold no entry above --, and the
     /// variable where the stopped frame reads it lies as many hops further
     /// as that frame's place says (`docs/design/debugger.md`, decision 8).
     fn frame_variable_access(&self, index: u16) -> Access {
@@ -2177,7 +2403,7 @@ impl<'a> Lowerer<'a> {
             .frame_variables
             .as_ref()
             .expect("internal: a frame variable outside an evaluation");
-        let to_stopped = hops_above(&self.scopes, 0);
+        let to_stopped = hops_above(&self.scopes, 0) + u16::from(self.stands_in);
         let further = |hops: u16| {
             to_stopped
                 .checked_add(hops)
@@ -2205,7 +2431,7 @@ impl<'a> Lowerer<'a> {
                     slot,
                 }
             }
-            VariablePlace::Nowhere => {
+            VariablePlace::Maker | VariablePlace::Nowhere => {
                 unreachable!("internal: an evaluation never reads a variable not available")
             }
         }
@@ -2395,11 +2621,10 @@ impl<'a> Lowerer<'a> {
     fn check_writable(&self, access: Access) {
         let read_only = match access {
             Access::Register(register) => self.read_only_locals[register as usize],
-            // `enclosing_read_only_locals` is innermost last, so the frame
-            // `hops` scopes out sits `hops` entries before the end.
             Access::OuterRegister { hops, index } => {
-                self.enclosing_read_only_locals
-                    [self.enclosing_read_only_locals.len() - hops as usize][index as usize]
+                debug_assert_eq!(hops, 1, "internal: a variable more than one frame out");
+                self.stood_in_for()
+                    .is_none_or(|frame| frame.read_only_locals[usize::from(index)])
             }
             Access::Vector { .. } | Access::Split { .. } => false,
         };
@@ -2690,7 +2915,7 @@ impl<'a> Lowerer<'a> {
         });
         // An inlined form's fallback send is recorded with the form, whose
         // whole lowering a step out of its block leaves.
-        if !self.blocks_by_reference {
+        if !self.blocks_stand_in {
             self.record_taken_blocks(Some(receiver), &message.arguments, false);
         }
         result
@@ -2698,19 +2923,19 @@ impl<'a> Lowerer<'a> {
 
     /// The real send an inlined conditional falls back to when its receiver
     /// is not a Boolean. The closures it builds out of the same block
-    /// literals keep the by-reference model: such a closure can be kept and
-    /// run long after this statement (`docs/design/execution.md`, "Fallback
-    /// blocks").
+    /// literals reach this frame's variables by reference: such a closure
+    /// can be kept and run long after this statement
+    /// (`docs/design/execution.md`, "Fallback blocks").
     fn lower_fallback_send(
         &mut self,
         receiver_register: u16,
         receiver: &Expression,
         message: &ast::MessageSend,
     ) -> u16 {
-        let saved = std::mem::replace(&mut self.blocks_by_reference, true);
+        let saved = std::mem::replace(&mut self.blocks_stand_in, true);
         let result =
             self.emit_ordinary_send_with_receiver(receiver_register, receiver, message, None);
-        self.blocks_by_reference = saved;
+        self.blocks_stand_in = saved;
         result
     }
 
@@ -2951,7 +3176,7 @@ impl<'a> Lowerer<'a> {
                     };
                     // A block literal sent `asString` is taken by the send,
                     // as `[…] asString` written out would be.
-                    if !self.blocks_by_reference {
+                    if !self.blocks_stand_in {
                         self.record_taken_blocks(Some(expression), &[], false);
                     }
                     value
@@ -3053,6 +3278,20 @@ impl<'a> Lowerer<'a> {
         use_: ValueUse,
         continue_at: Option<u32>,
     ) -> u16 {
+        match self.lower_inline_block(block, use_, continue_at).value {
+            Some(register) => register,
+            None => self.emit_nil(),
+        }
+    }
+
+    /// `lower_inline_block_body`, answering `None` where the block has no
+    /// value instead of a nil.
+    fn lower_inline_block(
+        &mut self,
+        block: &ast::BlockExpression,
+        use_: ValueUse,
+        continue_at: Option<u32>,
+    ) -> InlinedBlock {
         debug_assert!(
             block.parameters.is_empty(),
             "internal: the inlining gate admits only parameterless blocks"
@@ -3112,7 +3351,7 @@ impl<'a> Lowerer<'a> {
                 // The evaluation's vector is the copy's alone, and dead
                 // past the evaluation's stretch: a later evaluation starts
                 // in the first copy, which never reads it, and the
-                // collector's pre-pass nils it wherever a frame stands
+                // collector's pre-pass drops it wherever a frame stands
                 // outside every stretch.
                 self.vectorized.pop();
                 let join = self.here();
@@ -3140,18 +3379,24 @@ impl<'a> Lowerer<'a> {
             });
         }
         if let (Some(_), Some(collected)) = (start, self.collected.as_mut()) {
-            let names = collected
+            let opened = collected
                 .open_inlined
-                .pop()
+                .take()
                 .expect("internal: an inlined block's names were not opened");
+            collected.open_inlined = opened.outer.clone();
             for (range, vectorized) in ranges {
-                collected.inlined.push((names.clone(), range, vectorized));
+                collected
+                    .inlined
+                    .push((opened.block.clone(), range, vectorized));
             }
         }
         self.scopes.pop();
-        match result {
-            Some(register) => register,
-            None => self.emit_nil(),
+        InlinedBlock {
+            value: result,
+            returned: matches!(
+                block.body.statements.last().map(|last| &last.kind),
+                Some(StatementKind::Return(_))
+            ),
         }
     }
 
@@ -3187,11 +3432,14 @@ impl<'a> Lowerer<'a> {
         }
         let start = self.here();
         if let Some(collected) = self.collected.as_mut() {
-            collected.open_inlined.push(InlinedNames {
-                span: block.span,
-                names: declared_variables(Vec::new(), &block.body.temporaries),
-                once: self.loops_lowered == 0,
-            });
+            collected.open_inlined = Some(Rc::new(InlinedAround {
+                block: InlinedNames {
+                    span: block.span,
+                    names: declared_variables(Vec::new(), &block.body.temporaries),
+                    once: self.loops_lowered == 0,
+                },
+                outer: collected.open_inlined.take(),
+            }));
         }
         start
     }
@@ -3216,10 +3464,13 @@ impl<'a> Lowerer<'a> {
     ) -> Option<u16> {
         let temporaries = &block.body.temporaries;
         let count = temporaries.len();
+        // Each item's number among the items there are.
+        let mut numbers = 0..;
         for (position, temporary) in temporaries.iter().enumerate() {
             let Some(initializer) = &temporary.initializer else {
                 continue;
             };
+            let number = numbers.next().unwrap_or(usize::MAX);
             if position < from {
                 continue;
             }
@@ -3242,11 +3493,14 @@ impl<'a> Lowerer<'a> {
             let access = self.resolve_variable(0, super::local_index(position));
             self.emit_store(access, source);
             self.close_statement(opened);
-            self.measure_item(block.span, temporary.span, item_start);
+            self.measure_item(block.span, number, temporary.span, item_start);
         }
         for (position, temporary) in temporaries.iter().enumerate() {
-            if !temporary.simultaneous || temporary.initializer.is_none() || count + position < from
-            {
+            if !temporary.simultaneous || temporary.initializer.is_none() {
+                continue;
+            }
+            let number = numbers.next().unwrap_or(usize::MAX);
+            if count + position < from {
                 continue;
             }
             self.enter_item(block.span, count + position);
@@ -3265,10 +3519,11 @@ impl<'a> Lowerer<'a> {
             self.check_writable(access);
             self.emit_store(access, resolved);
             self.close_statement(opened);
-            self.measure_item(block.span, temporary.span, item_start);
+            self.measure_item(block.span, number, temporary.span, item_start);
         }
         let mut result = None;
         for (index, statement) in block.body.statements.iter().enumerate() {
+            let number = numbers.next().unwrap_or(usize::MAX);
             if 2 * count + index < from {
                 continue;
             }
@@ -3286,14 +3541,20 @@ impl<'a> Lowerer<'a> {
             let opened = self.open_statement(statement.span);
             result = self.lower_statement_inner(statement, statement_use);
             self.close_statement(opened);
-            self.measure_item(block.span, statement.span, item_start);
+            self.measure_item(block.span, number, statement.span, item_start);
         }
         result
     }
 
-    /// Notes that the item `span` of the inline block `block` was lowered
-    /// from instruction `start` to here (`item_ranges`).
-    fn measure_item(&mut self, block: Span, span: Span, start: u32) {
+    /// Notes that the item `span` of the inline block `block`, its `number`th, was
+    /// lowered from instruction `start` to here (`item_ranges`): where the
+    /// block is the arm a fallback closure's body stands in for, a statement
+    /// of that body.
+    fn measure_item(&mut self, block: Span, number: usize, span: Span, start: u32) {
+        if self.arm == Some(block) {
+            self.statement_program_counter
+                .push((number, start as usize..self.code.len()));
+        }
         if !self.measuring {
             return;
         }
@@ -3347,7 +3608,10 @@ impl<'a> Lowerer<'a> {
         }
         let needed: Vec<Span> = arms
             .iter()
-            .flat_map(|arm| self.captures.body(BodyKey::Block(arm.span)).copied.iter())
+            .flat_map(|arm| {
+                let arm = BodyKey::Block(arm.span);
+                self.family.captures.body(arm).copied.iter()
+            })
             .filter_map(|entry| match entry {
                 Captured::Vector {
                     body: BodyKey::Inlined(span),
@@ -3432,14 +3696,14 @@ impl<'a> Lowerer<'a> {
     /// its result, or tested it: from the instructions with which each
     /// evaluation writes its temporaries afresh to here its temporaries and
     /// its vector register live, and nowhere past it,
-    /// so that the collector's pre-pass nils what an ended evaluation left
+    /// so that the collector's pre-pass drops what an ended evaluation left
     /// in them, as a real block's activation keeps nothing once it returned
     /// (`InlinedLifetime`; `r[vm.compiler.inlined-temporaries-fresh]`,
-    /// `r[runtime.memory.weak]`). No instruction nils them: the next
+    /// `r[runtime.memory.weak]`). No instruction clears them: the next
     /// evaluation writes them afresh before it reads them, and no reader of
     /// a frame's registers but the program -- the debugger, a frame object,
-    /// an evaluation at a stop -- reads one where the pre-pass would nil it
-    /// (`CompiledCode::tainted_before`). Answers the blocks closed.
+    /// an evaluation at a stop -- reads one where the pre-pass would drop it
+    /// (`Heap::tainted_before`). Answers the blocks closed.
     fn close_inlined_evaluations(&mut self, mark: usize) -> Vec<Span> {
         let end = self.here();
         let closed: Vec<OpenEvaluation> = self.ended_inlined.drain(mark..).collect();
@@ -3875,7 +4139,7 @@ impl<'a> Lowerer<'a> {
 
     /// `lower_while`'s loop, its back edge to its own head and its exit to
     /// its own end where `own`, and otherwise, for a fragment, both left
-    /// for the caller to patch, and no temporary nilled at its end, which
+    /// for the caller to patch, and no temporary cleared at its end, which
     /// no path reaches.
     fn lower_loop(
         &mut self,
@@ -3988,18 +4252,24 @@ impl<'a> Lowerer<'a> {
     /// anything else, so no step stops in it and it names no variable.
     pub(crate) fn finish(mut self, source: Span) -> CompiledCode {
         if let Some(limit) = self.too_large {
-            if let (Some(collector), Some(collected)) = (self.collector, self.collected.take()) {
-                for block in &collected.blocks {
-                    collector.forget_family(block);
-                }
-            }
+            // The literals first lowered in it go with it: their call sites
+            // have numbers past the one the family's numbering goes back to,
+            // which the sends lowered next take. One lowered before it keeps
+            // its body.
+            self.family
+                .forget_since(self.literals_before, self.collector);
             return super::body_too_large(self.kind, self.argument_count, source, limit);
         }
         let metadata = self.collected.take().map(|collected| BodyMetadata {
             source,
             variables: self
-                .collected_variables(&collected.names, &collected.inlined)
+                .collected_variables(
+                    &collected.names,
+                    &collected.inlined,
+                    &collected.copied_through,
+                )
                 .into(),
+            enclosing: self.visible_variables(),
             statements: collected.statements.into(),
             sends: collected.sends.into(),
             block_sends: collected.block_sends.into(),
@@ -4066,6 +4336,9 @@ impl<'a> Lowerer<'a> {
             source,
         );
         code.inlined_lifetimes = lifetimes;
+        if self.stands_in {
+            code = code.standing_in();
+        }
         if let (Some(collector), Some(metadata)) = (self.collector, metadata) {
             collector.record(&code, metadata);
             collector.record_item_ranges(&code, item_ranges);
@@ -4073,9 +4346,6 @@ impl<'a> Lowerer<'a> {
         code
     }
 
-    /// The registers of the inlined block with temporaries `span` this body
-    /// lowers: its temporaries' and its vector's, contiguous
-    /// (`Layout::inlined_scopes`).
     /// Whether the inlined block at `span` is split, its vector made only
     /// on a fallback path (`r[vm.compiler.inlined-temporaries-split]`).
     fn is_split(&self, span: Span) -> bool {
@@ -4084,6 +4354,9 @@ impl<'a> Lowerer<'a> {
             .is_some_and(|scope| scope.split && scope.vector_register.is_some())
     }
 
+    /// The registers of the inlined block with temporaries `span` this body
+    /// lowers: its temporaries' and its vector's, contiguous
+    /// (`Layout::inlined_scopes`).
     fn inlined_registers(&self, span: Span) -> Range<u16> {
         let scope = self
             .layout
@@ -4142,260 +4415,224 @@ impl<'a> Lowerer<'a> {
         joined.into_boxed_slice()
     }
 
-    /// The variable table of the debugger's metadata: this body's own
-    /// variables, `names` by resolver index, then each enclosing frame's,
-    /// outward (`docs/design/debugger.md`, decision 10). A variable is read
-    /// from the nearest frame that was handed it -- its value, or the
-    /// vector it lives in -- this body's own registers first, then each
-    /// enclosing frame's outward, as `resolve_variable` reads through the
-    /// innermost converted frame; one nothing was handed is read where its
-    /// declaring frame keeps it. A by-reference body is handed nothing but
-    /// the temporaries of inlined blocks around it.
-    /// Each of the body's own assignable locals names the `MakeClosure`s
-    /// that copy it (`VariableEntry::copied_by`).
-    ///
-    /// Before them stand the temporaries of the inlined blocks the body
+    /// The variables this body declares, for the debugger's metadata: the
+    /// temporaries of the inlined blocks the body
     /// lowered, `inlined`, each in scope over its block's instructions, the
     /// block that starts last first, so that of two nested blocks the inner
-    /// one's come first; and before each enclosing frame's own variables
-    /// stand those of its inlined blocks around this body, innermost first,
-    /// read where `inlined_variable_access` reads them -- only those this
-    /// body or a frame between was handed, never the enclosing frame's own
-    /// register of another evaluation.
+    /// one's come first; then its own, `names` by resolver index. A fallback
+    /// closure's body has no variable of its own but its arm's, an inlined
+    /// block's.
+    /// Each of the body's own assignable locals names the `MakeClosure`s
+    /// that copy it (`VariableEntry::copied_by`).
     fn collected_variables(
         &self,
         names: &[DeclaredVariable],
         inlined: &[(InlinedNames, Range<u32>, bool)],
+        copied_through: &[(u32, Rc<[u16]>)],
     ) -> Vec<VariableEntry> {
         // A layout holds one place per local the resolver numbers, and the
         // names are the same locals': a list that fell short would drop a
-        // variable from the table without a word. Only a layout past the
-        // register ceiling, which holds no place and no register base, is
-        // shorter -- an enclosing one, since a body past it records no
-        // tables.
+        // variable from the table without a word.
         debug_assert_eq!(names.len(), self.layout.places.len());
-        debug_assert!(
-            self.layouts
-                .iter()
-                .zip(&self.enclosing_variable_names)
-                .all(|(layout, names)| layout.base == 0 || names.len() == layout.places.len())
-        );
-        // Each `MakeClosure` of the body and the registers it hands its
-        // block by value.
-        let closures: Vec<(u32, Vec<u16>)> = self
-            .code
-            .instructions()
-            .into_iter()
-            .zip(0_u32..)
-            .filter_map(|(instruction, index)| match instruction {
-                Instruction::MakeClosure { copied, .. } => Some((index, copied)),
-                _ => None,
-            })
-            .collect();
+        // The `MakeClosure`s of the body that hand each register on by
+        // value, or whose closure's body does.
+        let mut copying: HashMap<u16, BTreeSet<u32>> = HashMap::new();
+        for (instruction, index) in self.code.instructions().into_iter().zip(0_u32..) {
+            if let Instruction::MakeClosure { copied, .. } = instruction {
+                for register in copied {
+                    copying.entry(register).or_default().insert(index);
+                }
+            }
+        }
+        for (index, registers) in copied_through {
+            for register in registers.iter() {
+                copying.entry(*register).or_default().insert(*index);
+            }
+        }
         // Only a register an assignment may write can go stale in a copy: a
         // parameter's and an immutable local's are read-only, and a vector
         // variable's copies share its slot.
         let copied_by = |access: Access| match access {
-            Access::Register(register) if !self.read_only_locals[usize::from(register)] => closures
-                .iter()
-                .filter(|(_, copied)| copied.contains(&register))
-                .map(|(closure, _)| *closure)
-                .collect(),
-            _ => Box::new([]) as Box<[u32]>,
+            Access::Register(register) if !self.read_only_locals[usize::from(register)] => copying
+                .get(&register)
+                .map_or_else(Box::default, |closures| closures.iter().copied().collect()),
+            _ => Box::<[u32]>::default(),
         };
         let mut lowered: Vec<&(InlinedNames, Range<u32>, bool)> = inlined.iter().collect();
         lowered.sort_by_key(|(_, range, _)| std::cmp::Reverse(range.start));
         let own_inlined = lowered.into_iter().flat_map(|(block, range, vectorized)| {
+            take_steps(block.names.len());
             block
                 .names
                 .iter()
                 .enumerate()
-                .map(|(index, declared)| {
+                .filter_map(|(index, declared)| {
                     let index = super::local_index(index);
                     // In a split block's second copy a split temporary is
                     // read from its vector, in the first from its register.
-                    let access = match self.layout.inlined_scope(block.span) {
-                        Some(scope) if *vectorized => {
-                            access_through(0, scope.vectorized_location(index))
-                        }
-                        _ => self.inlined_variable_access(block.span, index),
+                    let scope = self.layout.inlined_scope(block.span)?;
+                    let location = if *vectorized {
+                        scope.vectorized_location(index)
+                    } else {
+                        scope.location(index)
                     };
-                    VariableEntry {
+                    let access = access_through(0, location);
+                    Some(VariableEntry {
                         name: declared.name,
                         assignable: declared.assignable,
                         depth: 0,
                         place: variable_place(access),
                         copied_by: copied_by(access),
                         scope: Some(range.clone()),
-                        while_its_block_runs: false,
-                    }
+                        block: Some(block.span),
+                        once: block.once,
+                    })
                 })
                 .collect::<Vec<_>>()
         });
-        let own =
-            names
-                .iter()
-                .enumerate()
-                .take(self.layout.places.len())
-                .map(|(index, declared)| {
-                    let access =
-                        access_through(0, self.layout.own_location(super::local_index(index)));
-                    VariableEntry {
-                        name: declared.name,
-                        assignable: declared.assignable,
-                        depth: 0,
-                        place: variable_place(access),
-                        copied_by: copied_by(access),
-                        scope: None,
-                        while_its_block_runs: false,
-                    }
-                });
-        // Collected alongside the names, one entry per enclosing frame.
-        debug_assert_eq!(
-            self.enclosing_variable_names.len(),
-            self.enclosing_inlined_variable_names.len()
-        );
-        let enclosing = self
-            .layouts
-            .iter()
-            .zip(&self.enclosing_variable_names)
-            .zip(&self.enclosing_inlined_variable_names)
-            .rev()
-            .enumerate()
-            .flat_map(|(offset, ((layout, names), inlined_names))| {
-                // One per enclosing frame, and the parser bounds the
-                // nesting far below `u16::MAX`, as `hops_above` says.
-                let hops = u16::try_from(offset + 1)
-                    .expect("internal: more block nesting than the parser admits");
-                // The frame's inlined blocks around this body, innermost
-                // first; this body's copied values are no copies its own
-                // `MakeClosure`s make. A temporary this body, or a frame
-                // between it and this one, was handed is listed as such. The
-                // frame's own register or vector holds whichever evaluation
-                // runs now, which need not be the one this body was made in:
-                // a temporary read there is listed only for a block the
-                // frame evaluates at most once per activation, and shown
-                // only while the frame stands in it -- in either copy of a
-                // split block, each copy's place listed -- so that nothing
-                // reads or writes another evaluation's temporary through it
-                // (`VariableEntry::while_its_block_runs`). Wherever such a
-                // temporary is not shown, an entry of it `Nowhere` claims
-                // its name, so that no variable further out of the same
-                // name stands in for it.
-                let around: Vec<VariableEntry> = inlined_names
-                    .iter()
-                    .rev()
-                    .flat_map(|block| {
-                        block
-                            .names
-                            .iter()
-                            .enumerate()
-                            .flat_map(move |(index, declared)| {
-                                let index = super::local_index(index);
-                                let access = self.inlined_variable_access(block.span, index);
-                                let entry =
-                                    |access: Access, while_its_block_runs: bool| VariableEntry {
-                                        name: declared.name,
-                                        assignable: declared.assignable,
-                                        depth: hops,
-                                        place: variable_place(access),
-                                        copied_by: Box::new([]),
-                                        scope: None,
-                                        while_its_block_runs,
-                                    };
-                                if access_hops(access) < hops {
-                                    return vec![entry(access, false)];
-                                }
-                                let claimed = VariableEntry {
-                                    place: VariablePlace::Nowhere,
-                                    ..entry(access, false)
-                                };
-                                if !block.once {
-                                    return vec![claimed];
-                                }
-                                let vectorized = layout
-                                    .inlined_scope(block.span)
-                                    .filter(|scope| scope.split)
-                                    .map(|scope| {
-                                        access_through(hops, scope.vectorized_location(index))
-                                    })
-                                    .filter(|vectorized| *vectorized != access);
-                                std::iter::once(access)
-                                    .chain(vectorized)
-                                    .map(|access| entry(access, true))
-                                    .chain(std::iter::once(claimed))
-                                    .collect()
-                            })
-                    })
-                    .collect();
-                around
-                    .into_iter()
-                    .chain(names.iter().enumerate().take(layout.places.len()).map(
-                        move |(index, declared)| {
-                            let index = super::local_index(index);
-                            let entry = layout.captured_entry(index);
-                            let location = layout.own_location(index);
-                            // The nearest frame that was handed the variable --
-                            // this one, or one between it and the declaring
-                            // frame -- keeps it after the declaring frame
-                            // returned, as long as that frame's registers live.
-                            let access = (0..hops)
-                                .find_map(|between| {
-                                    let holder = if between == 0 {
-                                        &self.layout
-                                    } else {
-                                        &self.layouts[self.layouts.len() - usize::from(between)]
-                                    };
-                                    holder.copied.contains(&entry).then(|| {
-                                        let register = holder.register_holding(entry);
-                                        let held = match location {
-                                            Location::Register(_) => Location::Register(register),
-                                            Location::Vector { slot, .. } => Location::Vector {
-                                                vector_register: register,
-                                                slot,
-                                            },
-                                        };
-                                        access_through(between, held)
-                                    })
-                                })
-                                .unwrap_or_else(|| access_through(hops, location));
-                            // This body's `MakeClosure`s name nothing an
-                            // enclosing variable's assignment must ask: a
-                            // `Register` place is a copy this frame was
-                            // handed, and an `Outer` place the declaring
-                            // frame's own register, whose copies that frame's
-                            // own entry names (`VariableEntry::copied_by`).
-                            VariableEntry {
-                                name: declared.name,
-                                assignable: declared.assignable,
-                                depth: hops,
-                                place: variable_place(access),
-                                copied_by: Box::new([]),
-                                scope: None,
-                                while_its_block_runs: false,
-                            }
-                        },
-                    ))
-            });
-        own_inlined.chain(own).chain(enclosing).collect()
+        take_steps(names.len());
+        let own = names.iter().enumerate().map(|(index, declared)| {
+            let access = access_through(0, self.layout.own_location(super::local_index(index)));
+            VariableEntry {
+                name: declared.name,
+                assignable: declared.assignable,
+                depth: 0,
+                place: variable_place(access),
+                copied_by: copied_by(access),
+                scope: None,
+                block: None,
+                once: false,
+            }
+        });
+        own_inlined.chain(own).collect()
+    }
+
+    /// What lists the variables of the frames around this body, when it is
+    /// asked: a table of them made here would cost each literal every
+    /// variable around it.
+    fn visible_variables(&self) -> EnclosingVariables {
+        self.enclosing
+            .as_ref()
+            .map_or_else(EnclosingVariables::default, |frame| {
+                EnclosingVariables::Visible(Rc::new(VisibleVariables {
+                    layout: Rc::clone(&self.layout),
+                    frame: Rc::clone(frame),
+                    captures: Rc::clone(&self.family.captures),
+                }))
+            })
     }
 }
 
-/// How many frames out of the body `access` reads from: 0 for its own
-/// registers.
-fn access_hops(access: Access) -> u16 {
-    match access {
-        Access::Register(_)
-        | Access::Split { .. }
-        | Access::Vector {
-            vector: VectorAccess::Register(_),
-            ..
-        } => 0,
-        Access::OuterRegister { hops, .. }
-        | Access::Vector {
-            vector: VectorAccess::Outer { hops, .. },
-            ..
-        } => hops,
+/// The variables a block's body sees in the frames around it, kept as what
+/// the lowering knew of each and listed when the debugger asks for them.
+pub(crate) struct VisibleVariables {
+    /// The body's own layout: what it was handed.
+    layout: Rc<Layout>,
+    /// The nearest frame around it that runs no fallback closure's body.
+    frame: Rc<EnclosingFrame>,
+    captures: Rc<Captures>,
+}
+
+impl VisibleVariables {
+    /// The variables of each enclosing frame, outward
+    /// (`docs/design/debugger.md`, decision 10), before each frame's own
+    /// those of its inlined blocks around the body, innermost first. A
+    /// variable is read from the nearest frame that was handed it -- its
+    /// value, or the vector it lives in -- this body's own registers first,
+    /// then each enclosing frame's outward; one nothing was handed is read
+    /// where its declaring frame keeps it. The frames counted run no
+    /// fallback closure's body.
+    ///
+    /// A temporary of an inlined block that this body was not handed is
+    /// listed in the frame that made the body's closure
+    /// (`VariablePlace::Maker`), which only a stop knows: the frame that
+    /// lowers the block, or the fallback closure of an arm around the body,
+    /// lowers it too, and each has an evaluation of its own.
+    pub(crate) fn list(&self) -> Vec<VariableEntry> {
+        let mut listed = Vec::new();
+        for (offset, frame) in self.frame.outward().enumerate() {
+            // One per enclosing frame, and the parser bounds the
+            // nesting far below `u16::MAX`, as `hops_above` says.
+            let depth = u16::try_from(offset + 1)
+                .expect("internal: more block nesting than the parser admits");
+            let around =
+                std::iter::successors(frame.around.as_deref(), |inlined| inlined.outer.as_deref());
+            for InlinedAround { block, .. } in around {
+                for (index, declared) in block.names.iter().enumerate() {
+                    let location = |layout: &Layout| {
+                        layout.inlined_location(
+                            block.span,
+                            super::local_index(index),
+                            &self.captures,
+                        )
+                    };
+                    let place = self
+                        .handed(depth, location)
+                        .map_or(VariablePlace::Maker, |(hops, location)| {
+                            variable_place(access_through(hops, location))
+                        });
+                    listed.push(enclosing_entry(*declared, depth, place, Some(block.span)));
+                }
+            }
+            let own = frame.names.iter().zip(0_u16..);
+            for (declared, index) in own.take(frame.layout.places.len()) {
+                let entry = frame.layout.captured_entry(index);
+                let own = frame.layout.own_location(index);
+                let location = |layout: &Layout| {
+                    layout.copied_positions.contains_key(&entry).then(|| {
+                        let register = layout.register_holding(entry);
+                        match own {
+                            Location::Register(_) => Location::Register(register),
+                            Location::Vector { slot, .. } => Location::Vector {
+                                vector_register: register,
+                                slot,
+                            },
+                        }
+                    })
+                };
+                let (hops, location) = self.handed(depth, location).unwrap_or((depth, own));
+                let place = variable_place(access_through(hops, location));
+                listed.push(enclosing_entry(*declared, depth, place, None));
+            }
+        }
+        listed
+    }
+
+    /// Where the nearest frame short of the one `depth` out keeps the
+    /// variable `location` finds in a layout, with how many frames out it is:
+    /// this body's own, 0, then each frame around it.
+    fn handed(
+        &self,
+        depth: u16,
+        location: impl Fn(&Layout) -> Option<Location>,
+    ) -> Option<(u16, Location)> {
+        std::iter::once(&self.layout)
+            .chain(self.frame.outward().map(|frame| &frame.layout))
+            .zip(0..depth)
+            .find_map(|(layout, hops)| Some((hops, location(layout)?)))
+    }
+}
+
+/// The entry of a variable an enclosing frame declares. This body's
+/// `MakeClosure`s name nothing an assignment to it must ask: a `Register`
+/// place is a copy this frame was handed, and an `Outer` place the declaring
+/// frame's own register, whose copies that frame's own entry names
+/// (`VariableEntry::copied_by`).
+fn enclosing_entry(
+    declared: DeclaredVariable,
+    depth: u16,
+    place: VariablePlace,
+    block: Option<Span>,
+) -> VariableEntry {
+    VariableEntry {
+        name: declared.name,
+        assignable: declared.assignable,
+        depth,
+        place,
+        copied_by: Box::default(),
+        scope: None,
+        block,
+        once: false,
     }
 }
 
@@ -4742,7 +4979,7 @@ mod tests {
         statements: &[Statement],
         bindings: &'a Rc<HashMap<Span, Binding>>,
     ) -> Lowerer<'a> {
-        let captures = Rc::new(analyze(
+        let family = Rc::new(Family::new(analyze(
             RootBody {
                 argument_count,
                 temporaries,
@@ -4751,14 +4988,14 @@ mod tests {
             },
             bindings,
             Splitting::Allowed,
-        ));
+        )));
         Lowerer::new(
             kind,
             BodyKey::Root,
             argument_count,
             temporaries,
             bindings,
-            captures,
+            family,
             false,
             Enclosing::default(),
             0,
@@ -4833,16 +5070,16 @@ mod tests {
         );
         let mut lowerer = method_lowerer(&method, &bindings); // 0 parameters, 0 temporaries -> base 0
         let register = lowerer.lower_expression(return_expression(&method));
-        assert_eq!(register, 13);
+        assert_eq!(register, 14);
         let code = lowerer.finish(method.span);
         assert_eq!(
             code.instructions(),
             vec![Instruction::LoadLiteral {
-                destination: 13,
+                destination: 14,
                 literal: BytecodeLiteral::SmallInteger(42)
             }]
         );
-        assert_eq!(code.register_count, 14);
+        assert_eq!(code.register_count, 15);
         assert_eq!(code.kind, CodeKind::Method);
     }
 
@@ -4888,7 +5125,7 @@ mod tests {
             "},
             1,
         );
-        let mut lowerer = method_lowerer(&method, &bindings); // temporary `t` is register 13
+        let mut lowerer = method_lowerer(&method, &bindings); // temporary `t` is register 14
         for statement in &method.body.statements {
             lowerer.lower_statement(statement, ValueUse::Discarded);
         }
@@ -4904,13 +5141,13 @@ mod tests {
             panic!("expected the keyword send");
         };
         assert_ne!(
-            argument_sources[0], 13,
-            "`t` is register 13; the first argument must not be its live register"
+            argument_sources[0], 14,
+            "`t` is register 14; the first argument must not be its live register"
         );
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: argument_sources[0],
-                source: 13
+                source: 14
             }),
             "the copy out of `t` is a Move emitted before the assignment"
         );
@@ -4952,7 +5189,7 @@ mod tests {
                     _ => None,
                 })
                 .collect::<Vec<_>>(),
-            vec![(0, vec![1, 16])],
+            vec![(0, vec![1, 17])],
             "receiver and first argument are read straight out of their own registers, the literal out of its slot"
         );
     }
@@ -4993,12 +5230,12 @@ mod tests {
               m = ( | local = 1. | ^local foo: self bar )
             ) : ()
         "};
-        let code = lower_whole_method(source, 0); // `local` is register 13
+        let code = lower_whole_method(source, 0); // `local` is register 14
         assert!(
             !code
                 .instructions()
                 .iter()
-                .any(|instruction| matches!(instruction, Instruction::Move { source: 13, .. })),
+                .any(|instruction| matches!(instruction, Instruction::Move { source: 14, .. })),
             "an immutable local needs no copy: {:?}",
             code.instructions()
         );
@@ -5031,18 +5268,18 @@ mod tests {
               m = ( | t ::= 1. | ^t + self foo )
             ) : ()
         "};
-        let code = lower_whole_method(source, 0); // `t` is register 13
+        let code = lower_whole_method(source, 0); // `t` is register 14
         assert!(
             !code
                 .instructions()
                 .iter()
-                .any(|instruction| matches!(instruction, Instruction::Move { source: 13, .. })),
+                .any(|instruction| matches!(instruction, Instruction::Move { source: 14, .. })),
             "nothing the `foo` send runs can write `t`'s register: {:?}",
             code.instructions()
         );
         assert_eq!(
             public_receiver(&code, "+"),
-            13,
+            14,
             "the `+` send reads `t`'s own register"
         );
     }
@@ -5058,18 +5295,18 @@ mod tests {
               m: c = ( | t ::= 1. | c ifTrue: [t:: 9]. ^t + self foo )
             ) : ()
         "};
-        let code = lower_whole_method(source, 0); // `c` is register 0, `t` register 14
+        let code = lower_whole_method(source, 0); // `c` is register 0, `t` register 15
         let receiver = public_receiver(&code, "+");
         assert_ne!(
             receiver,
-            14,
+            15,
             "the `ifTrue:` fallback closure can write `t` from inside `foo`: {:?}",
             code.instructions()
         );
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: receiver,
-                source: 14
+                source: 15
             }),
             "the copy out of `t` is a Move: {:?}",
             code.instructions()
@@ -5087,7 +5324,7 @@ mod tests {
               m = ( | t ::= 1. | ^self first: t second: (t:: 9) )
             ) : ()
         "};
-        let code = lower_whole_method(source, 1); // `t` is register 13
+        let code = lower_whole_method(source, 1); // `t` is register 14
         // An explicit `self` receiver is a depth-0 lexical send.
         let instructions = code.instructions();
         let Some(Instruction::SendLexical {
@@ -5098,11 +5335,11 @@ mod tests {
         else {
             panic!("expected the keyword send: {:?}", code.instructions());
         };
-        assert_ne!(argument_sources[0], 13, "`t` is register 13");
+        assert_ne!(argument_sources[0], 14, "`t` is register 14");
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: argument_sources[0],
-                source: 13
+                source: 14
             }),
             "the copy out of `t` is a Move: {:?}",
             code.instructions()
@@ -5122,13 +5359,13 @@ mod tests {
                      outerDone:: true]. 1} at: 2)";
 
     /// The register the `+` send reads its receiver out of, and the register
-    /// the copy out of `t` (register 13) went into.
+    /// the copy out of `t` (register 14) went into.
     fn receiver_and_copy_of_the_binary_send(code: &CompiledCode) -> (u16, u16) {
         let receiver = public_receiver(code, "+");
         let instructions = code.instructions();
         let Some(Instruction::Move { destination, .. }) = instructions
             .iter()
-            .find(|instruction| matches!(instruction, Instruction::Move { source: 13, .. }))
+            .find(|instruction| matches!(instruction, Instruction::Move { source: 14, .. }))
         else {
             panic!(
                 "expected a copy out of `t`'s register: {:?}",
@@ -5152,9 +5389,9 @@ mod tests {
               )
             ) : ()
         "};
-        let code = lower_whole_method(&source, 0); // `t` is register 13
+        let code = lower_whole_method(&source, 0); // `t` is register 14
         let (receiver, copy) = receiver_and_copy_of_the_binary_send(&code);
-        assert_ne!(receiver, 13, "`t` is written before the `+` send reads it");
+        assert_ne!(receiver, 14, "`t` is written before the `+` send reads it");
         assert_eq!(
             receiver,
             copy,
@@ -5186,10 +5423,10 @@ mod tests {
         };
         assert_eq!(
             block.copied_count, 0,
-            "the block reads nothing of its method, so `t` is its register 13"
+            "the block reads nothing of its method, so `t` is its register 14"
         );
         let (receiver, copy) = receiver_and_copy_of_the_binary_send(block);
-        assert_ne!(receiver, 13, "`t` is written before the `+` send reads it");
+        assert_ne!(receiver, 14, "`t` is written before the `+` send reads it");
         assert_eq!(
             receiver,
             copy,
@@ -5216,16 +5453,16 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(7)
                 },
                 Instruction::StoreLocal {
-                    source: 14,
-                    slot: 13
+                    source: 15,
+                    slot: 14
                 },
             ]
         );
-        assert_eq!(code.register_count, 15);
+        assert_eq!(code.register_count, 16);
         assert_eq!(code.statement_program_counter, vec![(0, 0..2)]);
     }
 
@@ -5250,24 +5487,24 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::StoreLocal {
-                    source: 14,
-                    slot: 13
+                    source: 15,
+                    slot: 14
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(2)
                 },
                 Instruction::StoreLocal {
-                    source: 14,
-                    slot: 13
+                    source: 15,
+                    slot: 14
                 },
             ]
         );
-        assert_eq!(code.register_count, 15);
+        assert_eq!(code.register_count, 16);
         assert_eq!(code.statement_program_counter, vec![(0, 0..2), (1, 2..4)]);
     }
 
@@ -5288,7 +5525,7 @@ mod tests {
         assert_eq!(
             code.instructions(),
             vec![Instruction::LoadLiteral {
-                destination: 13,
+                destination: 14,
                 literal: BytecodeLiteral::LargeInteger(
                     crate::ArbitraryInteger::parse("99999999999999999999", 10).unwrap()
                 ),
@@ -5313,7 +5550,7 @@ mod tests {
         assert_eq!(
             code.instructions(),
             vec![Instruction::LoadLiteral {
-                destination: 13,
+                destination: 14,
                 literal: BytecodeLiteral::SmallInteger(255)
             }]
         );
@@ -5340,21 +5577,21 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(3)
                 },
                 Instruction::SendPublic {
                     selector: crate::Symbol::intern("~="),
-                    receiver_register: 14,
-                    argument_base: 15,
+                    receiver_register: 15,
+                    argument_base: 16,
                     argument_sources: vec![0],
-                    destination: 16,
+                    destination: 17,
                     call_site: CallSite { number: 0 },
                 },
             ]
         );
-        assert_eq!(destination, 16);
-        assert_eq!(code.register_count, 17);
+        assert_eq!(destination, 17);
+        assert_eq!(code.register_count, 18);
         assert_eq!(code.family_size, 1);
     }
 
@@ -5378,13 +5615,13 @@ mod tests {
             vec![Instruction::SendLexical {
                 depth: 0,
                 selector: crate::Symbol::intern("bar"),
-                argument_base: 13,
+                argument_base: 14,
                 argument_sources: vec![],
-                destination: 13,
+                destination: 14,
                 call_site: CallSite { number: 0 },
             }]
         );
-        assert_eq!(destination, 13);
+        assert_eq!(destination, 14);
     }
 
     #[test]
@@ -5414,7 +5651,7 @@ mod tests {
         let code = lowerer.finish(foo.span);
         assert!(matches!(
             &code.instruction(0),
-            Instruction::SendSuper { selector, argument_sources, destination: 13, .. }
+            Instruction::SendSuper { selector, argument_sources, destination: 14, .. }
                 if selector.as_str() == "printString" && argument_sources.is_empty()
         ));
     }
@@ -5485,13 +5722,13 @@ mod tests {
             !code
                 .instructions()
                 .iter()
-                .any(|instruction| matches!(instruction, Instruction::Move { source: 13, .. })),
+                .any(|instruction| matches!(instruction, Instruction::Move { source: 14, .. })),
             "nothing reads the assignment's value, so it needs no copy: {:?}",
             code.instructions()
         );
         assert_eq!(
             setter_arguments(&code),
-            vec![13],
+            vec![14],
             "the setter takes `t`'s own register"
         );
     }
@@ -5512,7 +5749,7 @@ mod tests {
         assert_ne!(copy, 0, "the setter can write `t` before `Return` reads");
         assert!(code.instructions().contains(&Instruction::Move {
             destination: copy,
-            source: 13
+            source: 14
         }));
         assert_eq!(
             code.instructions().last(),
@@ -5572,7 +5809,7 @@ mod tests {
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: copy,
-                source: 14
+                source: 15
             }),
             "the copy out of `p` is a Move: {:?}",
             code.instructions()
@@ -5623,9 +5860,9 @@ mod tests {
                 Instruction::SendLexical {
                     depth: 0,
                     selector: crate::Symbol::intern("n:"),
-                    argument_base: 14,
+                    argument_base: 15,
                     argument_sources: vec![0],
-                    destination: 15,
+                    destination: 16,
                     call_site: CallSite { number: 0 },
                 },
                 Instruction::InitializeSlot {
@@ -5644,7 +5881,7 @@ mod tests {
     /// write, and so the copy possible at all
     /// (`a_slot_assignment_in_statement_position_does_not_copy_its_value`);
     /// its receiver is a literal so that the block captures nothing and `t`
-    /// stays the block's register 13, its first above the header's numbers.
+    /// stays the block's register 14, its first above the header's numbers.
     #[test]
     fn a_blocks_last_slot_assignment_copies_its_value_and_an_earlier_one_does_not() {
         let source = indoc! {"
@@ -5662,13 +5899,13 @@ mod tests {
             panic!("expected two setter sends: {:?}", block.instructions());
         };
         assert_eq!(
-            discarded, 13,
+            discarded, 14,
             "the first value is discarded: `t`'s own register"
         );
-        assert_ne!(read, 13, "the block answers the second value");
+        assert_ne!(read, 14, "the block answers the second value");
         assert!(block.instructions().contains(&Instruction::Move {
             destination: read,
-            source: 13
+            source: 14
         }));
         assert_eq!(
             block.instructions().last(),
@@ -5725,15 +5962,15 @@ mod tests {
               loop = ( | t | true ifTrue: [t:: 1]. [n:: t] whileTrue: [n:: t] )
             ) : ()
         "};
-        // `c` is register 0 and `t` register 14; `loop`'s `t` is register 13.
+        // `c` is register 0 and `t` register 15; `loop`'s `t` is register 14.
         let discarded = lower_whole_method(source, 0);
-        assert_eq!(setter_arguments(&discarded), vec![14, 14, 14]);
+        assert_eq!(setter_arguments(&discarded), vec![15, 15, 15]);
         for (index, count) in [(1, 2), (2, 1)] {
             let returned = lower_whole_method(source, index);
             let arguments = setter_arguments(&returned);
             assert_eq!(arguments.len(), count);
             assert!(
-                arguments.iter().all(|&argument| argument > 14),
+                arguments.iter().all(|&argument| argument > 15),
                 "the send's value is read, so each branch's is: {:?}",
                 returned.instructions()
             );
@@ -5742,8 +5979,8 @@ mod tests {
         let [condition, body] = setter_arguments(&loop_code)[..] else {
             panic!("expected two setter sends: {:?}", loop_code.instructions());
         };
-        assert_ne!(condition, 13, "the guard reads the condition's value");
-        assert_eq!(body, 13, "nothing reads the loop body's value");
+        assert_ne!(condition, 14, "the guard reads the condition's value");
+        assert_eq!(body, 14, "nothing reads the loop body's value");
     }
 
     /// §5.7: a name no enclosing declaration declares is `self
@@ -5790,7 +6027,7 @@ mod tests {
             ) : ()
         "};
         let (foo, bindings) = resolve_method(source, 0);
-        let mut lowerer = method_lowerer(&foo, &bindings); // temporary `c` is register 13
+        let mut lowerer = method_lowerer(&foo, &bindings); // temporary `c` is register 14
         lowerer.lower_statement(&foo.body.statements[0], ValueUse::Discarded);
         lowerer.lower_statement(&foo.body.statements[1], ValueUse::Discarded);
         let code = lowerer.finish(foo.span);
@@ -5811,7 +6048,7 @@ mod tests {
         // reaches it -- so the cascade reads `c` itself.
         assert_eq!(
             receiver_registers[1],
-            13,
+            14,
             "the cascade receiver is `c`'s own register: {:?}",
             code.instructions()
         );
@@ -5870,7 +6107,7 @@ mod tests {
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: first,
-                source: 13
+                source: 14
             }),
             "the copy out of `c` is a Move: {:?}",
             code.instructions()
@@ -5900,7 +6137,7 @@ mod tests {
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: first,
-                source: 13
+                source: 14
             }),
             "the copy out of `c` is a Move: {:?}",
             code.instructions()
@@ -5909,10 +6146,7 @@ mod tests {
 
     #[test]
     fn hops_count_only_frame_scopes_within_the_depth() {
-        let frame = ScopeKind::Frame {
-            key: BodyKey::Root,
-            by_reference: false,
-        };
+        let frame = ScopeKind::Frame { key: BodyKey::Root };
         let inlined = ScopeKind::Inlined {
             span: Span::new(0, 0),
         };
@@ -5950,8 +6184,8 @@ mod tests {
         assert_eq!(
             &code.instructions()[code.instructions().len() - 2..],
             &[
-                Instruction::LoadSelf { destination: 16 },
-                Instruction::ImplicitReturn { register: 16 }
+                Instruction::LoadSelf { destination: 17 },
+                Instruction::ImplicitReturn { register: 17 }
             ]
         );
     }
@@ -5971,10 +6205,10 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::Return { register: 13 },
+                Instruction::Return { register: 14 },
             ]
         );
     }
@@ -5993,7 +6227,7 @@ mod tests {
         );
         let instructions = code.instructions();
         let Some(Instruction::MakeClosure {
-            destination: 13,
+            destination: 14,
             parameters,
             code: block,
             copied,
@@ -6085,12 +6319,12 @@ mod tests {
             "},
             0,
         );
-        // `x` is r0, `t` is r14 (unused: it lives in the vector), the
-        // vector is r15.
+        // `x` is r0, `t` is r15 (unused: it lives in the vector), the
+        // vector is r16.
         assert_eq!(
             code.instruction(0),
             Instruction::MakeVector {
-                destination: 15,
+                destination: 16,
                 size: 1
             }
         );
@@ -6105,18 +6339,18 @@ mod tests {
         };
         // The parameter's own register, then the vector register, which
         // the block holds in its first two registers above the header.
-        assert_eq!(*copied, vec![0, 15]);
+        assert_eq!(*copied, vec![0, 16]);
         assert_eq!(block.copied_count, 2);
         assert_eq!(block.outer_reach, 0);
         assert_eq!(
             block.instructions(),
             vec![
                 Instruction::StoreVector {
-                    vector: 14,
+                    vector: 15,
                     index: 0,
-                    source: 13
+                    source: 14
                 }, // t:: x
-                Instruction::ImplicitReturn { register: 13 },
+                Instruction::ImplicitReturn { register: 14 },
             ]
         );
     }
@@ -6145,7 +6379,7 @@ mod tests {
         assert_eq!(block.copied_count, 1);
         assert_eq!(
             block.instructions(),
-            vec![Instruction::ImplicitReturn { register: 13 }]
+            vec![Instruction::ImplicitReturn { register: 14 }]
         );
         assert_eq!(block.outer_reach, 0);
     }
@@ -6164,7 +6398,7 @@ mod tests {
         assert_eq!(
             code.instruction(0),
             Instruction::MakeVector {
-                destination: 14,
+                destination: 15,
                 size: 1
             }
         );
@@ -6177,20 +6411,20 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(*copied, vec![14]); // the vector register
+        assert_eq!(*copied, vec![15]); // the vector register
         assert_eq!(
             block.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::StoreVector {
-                    vector: 13,
+                    vector: 14,
                     index: 0,
-                    source: 14
+                    source: 15
                 },
-                Instruction::ImplicitReturn { register: 14 },
+                Instruction::ImplicitReturn { register: 15 },
             ]
         );
     }
@@ -6349,10 +6583,10 @@ mod tests {
             panic!()
         };
         // The middle block holds it in its own first copied register.
-        assert_eq!(*inner_copied, vec![13]);
+        assert_eq!(*inner_copied, vec![14]);
         assert_eq!(
             inner.instructions(),
-            vec![Instruction::ImplicitReturn { register: 13 }]
+            vec![Instruction::ImplicitReturn { register: 14 }]
         );
     }
 
@@ -6386,7 +6620,7 @@ mod tests {
             instruction,
             Instruction::StoreOuterLocal {
                 depth: 1,
-                index: 14,
+                index: 15,
                 ..
             }
         )));
@@ -6419,10 +6653,10 @@ mod tests {
             block.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::NonLocalReturn { register: 13 },
+                Instruction::NonLocalReturn { register: 14 },
             ]
         );
     }
@@ -6446,10 +6680,10 @@ mod tests {
             empty.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::Nil
                 },
-                Instruction::ImplicitReturn { register: 13 }
+                Instruction::ImplicitReturn { register: 14 }
             ]
         );
         let instructions = code.instructions();
@@ -6460,14 +6694,14 @@ mod tests {
             two.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(2)
                 },
-                Instruction::ImplicitReturn { register: 13 },
+                Instruction::ImplicitReturn { register: 14 },
             ]
         );
     }
@@ -6512,24 +6746,24 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(2)
                 },
                 Instruction::LoadLiteral {
-                    destination: 15,
+                    destination: 16,
                     literal: BytecodeLiteral::SmallInteger(3)
                 },
                 Instruction::MakeArray {
-                    destination: 16,
-                    element_registers: vec![13, 14, 15]
+                    destination: 17,
+                    element_registers: vec![14, 15, 16]
                 },
             ]
         );
-        assert_eq!(destination, 16);
+        assert_eq!(destination, 17);
     }
 
     #[test]
@@ -6558,11 +6792,11 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::LoadSelf { destination: 14 },
-                Instruction::ImplicitReturn { register: 14 },
+                Instruction::LoadSelf { destination: 15 },
+                Instruction::ImplicitReturn { register: 15 },
             ]
         );
     }
@@ -6595,7 +6829,7 @@ mod tests {
         assert!(matches!(
             code.instructions().last(),
             Some(Instruction::InitializeSlot {
-                source: 15,
+                source: 16,
                 own_index: 4
             })
         ));
@@ -6672,38 +6906,38 @@ mod tests {
             Instruction::SendLexical {
                 depth: 1,
                 selector: crate::Symbol::intern("vmMirror"),
-                argument_base: 14,
+                argument_base: 15,
                 argument_sources: vec![],
-                destination: 14,
+                destination: 15,
                 call_site: CallSite { number: 0 },
             },
-            Instruction::LoadSelf { destination: 15 },
+            Instruction::LoadSelf { destination: 16 },
             // The leaf's argument is the parameter, which the send copies
             // into its slot, r3.
             Instruction::SendMirror {
                 primitive,
-                mirror_register: 14,
-                subject_register: 15,
-                argument_base: 16,
+                mirror_register: 15,
+                subject_register: 16,
+                argument_base: 17,
                 argument_sources: vec![0],
-                destination: 17,
+                destination: 18,
                 failure: 4,
             },
             Instruction::Jump { target: 8 },
             Instruction::LoadLiteral {
-                destination: 18,
-                literal: BytecodeLiteral::Nil,
-            },
-            Instruction::Return { register: 18 },
-            Instruction::LoadLiteral {
                 destination: 19,
                 literal: BytecodeLiteral::Nil,
             },
-            Instruction::Move {
-                destination: 17,
-                source: 19,
+            Instruction::Return { register: 19 },
+            Instruction::LoadLiteral {
+                destination: 20,
+                literal: BytecodeLiteral::Nil,
             },
-            Instruction::Return { register: 17 },
+            Instruction::Move {
+                destination: 18,
+                source: 20,
+            },
+            Instruction::Return { register: 18 },
         ];
         assert_eq!(code.instructions(), expected, "{:#?}", code.instructions());
         // The one call site is `vmMirror`'s lexical send: `SendMirror`
@@ -7100,7 +7334,7 @@ mod tests {
             1,
         );
         // `foo` takes no parameters, so its only local `total` is register
-        // 13, the first above the header's numbers.
+        // 14, the first above the header's numbers.
         let instructions = code.instructions();
         let Some(Instruction::IntegerBinary { left, .. }) = instructions
             .iter()
@@ -7109,13 +7343,13 @@ mod tests {
             panic!("expected the fast path: {:#?}", code.instructions())
         };
         assert_ne!(
-            *left, 13,
+            *left, 14,
             "`total` can be written before the guard reads it"
         );
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: *left,
-                source: 13
+                source: 14
             }),
             "the guard reads the copy of `total`: {:#?}",
             code.instructions()
@@ -7238,57 +7472,95 @@ mod tests {
         )));
     }
 
-    /// The same block literal, lowered twice: converted on the inlined
-    /// common path, by reference inside the fallback closure the guard's
-    /// failure path builds out of the very same source
-    /// (`docs/design/execution.md`, "Fallback blocks").
-    // spec: vm.compiler.fallback-closure-by-reference
+    /// A fallback closure's body makes the vector of its own arm's
+    /// temporaries with its first instruction and lowers the arm once, and
+    /// a block with temporaries inside the arm is split there as the method
+    /// splits both.
+    // spec: vm.compiler.inlined-temporaries-split
     #[test]
-    fn a_real_block_nested_in_an_inlined_block_is_converted_and_its_fallback_copy_is_not() {
-        let code = compile_foo("x ifTrue: [ [ x ] value ] ifFalse: [nil]");
-        let closures: Vec<(Rc<CompiledCode>, Vec<u16>)> = code
+    fn a_fallback_closure_s_body_lowers_its_own_arm_unsplit() {
+        let code = compile_foo(
+            "x ifTrue: [ | t ::= 1. | x ifTrue: [ t:: 2 ]. \
+             true ifTrue: [ | u ::= 3. | x ifTrue: [ u:: 4 ]. x foo: u ]. x bar: t ]",
+        );
+        let sends = |code: &CompiledCode, name: &str| {
+            code.instructions()
+                .iter()
+                .filter(|instruction| {
+                    matches!(instruction, Instruction::SendPublic { selector, .. } if selector.as_str() == name)
+                })
+                .count()
+        };
+        assert_eq!(sends(&code, "bar:"), 2, "the method splits the arm");
+        assert!(!matches!(
+            code.instruction(0),
+            Instruction::MakeVector { .. }
+        ));
+        let fallback = code
             .instructions()
             .iter()
             .filter_map(|instruction| match instruction {
-                Instruction::MakeClosure { code, copied, .. } => {
-                    Some((code.clone(), copied.clone()))
-                }
+                Instruction::MakeClosure { code, .. } => Some(Rc::clone(code)),
                 _ => None,
             })
-            .collect();
+            .find(|made| sends(made, "bar:") > 0)
+            .expect("the outer arm's fallback closure");
+        assert!(fallback.stands_in());
+        assert!(matches!(
+            fallback.instruction(0),
+            Instruction::MakeVector { size: 1, .. }
+        ));
+        assert_eq!(sends(&fallback, "bar:"), 1, "its own arm once");
+        assert_eq!(sends(&fallback, "foo:"), 2, "the block inside it split");
+    }
+
+    /// A block literal in a conditional's arm is one body, whether the
+    /// inline copy of the arm or the fallback closure makes it: the
+    /// closure's body reads the variable out of the frame it stands in for
+    /// and hands it on as the method does.
+    // spec: vm.compiler.fallback-closure-by-reference
+    #[test]
+    fn a_real_block_nested_in_an_inlined_block_is_the_same_body_in_the_fallback_closure() {
+        let code = compile_foo("x ifTrue: [ [ x ] value ] ifFalse: [nil]");
+        let closures_of = |code: &CompiledCode| -> Vec<(Rc<CompiledCode>, Vec<u16>)> {
+            code.instructions()
+                .iter()
+                .filter_map(|instruction| match instruction {
+                    Instruction::MakeClosure { code, copied, .. } => {
+                        Some((code.clone(), copied.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
         // The inlined true arm's own `[ x ]`, then the two closures the
         // fallback send is given.
+        let closures = closures_of(&code);
         assert_eq!(closures.len(), 3);
         let (inlined_arm_block, copied) = &closures[0];
+        assert!(!inlined_arm_block.stands_in());
         assert_eq!(*copied, vec![0], "handed the method's own register for x");
         assert_eq!(
             inlined_arm_block.instruction(0),
-            Instruction::ImplicitReturn { register: 13 }
+            Instruction::ImplicitReturn { register: 14 }
         );
         assert_eq!(inlined_arm_block.outer_reach, 0);
-        // Inside the fallback closure the nested `[ x ]` reaches two frames
-        // out: through the fallback closure's own frame to the method's.
         let (fallback_true_block, fallback_copied) = &closures[1];
+        assert!(fallback_true_block.stands_in());
         assert!(fallback_copied.is_empty());
-        let instructions = fallback_true_block.instructions();
-        let Some(Instruction::MakeClosure {
-            code: nested,
-            copied: nested_copied,
-            ..
-        }) = instructions.first()
-        else {
-            panic!("the fallback closure re-creates the nested block")
-        };
-        assert!(nested_copied.is_empty());
-        assert_eq!(
-            nested.instruction(0),
-            Instruction::LoadOuterLocal {
-                destination: 13,
-                depth: 2,
-                index: 0
-            }
-        );
         assert_eq!(fallback_true_block.outer_reach, 1);
+        let Instruction::LoadOuterLocal {
+            destination: loaded,
+            depth: 1,
+            index: 0,
+        } = fallback_true_block.instruction(0)
+        else {
+            panic!("the fallback closure reads x out of the method's frame")
+        };
+        let nested = closures_of(fallback_true_block);
+        assert_eq!(nested.len(), 1);
+        assert!(Rc::ptr_eq(&nested[0].0, inlined_arm_block));
+        assert_eq!(nested[0].1, vec![loaded]);
     }
 
     #[test]
@@ -7401,10 +7673,10 @@ mod tests {
         // arm, not grow with the sum of all three arms' code size. Before the
         // `emit_guarded_branch` scratch-allocator reset, this body compiled to
         // 15 registers; the arms now share scratch space and it compiles to
-        // 20: `x`, the header's thirteen numbers, the guard and the
+        // 21: `x`, the header's fourteen numbers, the guard and the
         // destination, and the costliest arm's own scratch registers.
         let code = compile_foo("x ifTrue: [(x + 1) + (x + 2)] ifFalse: [(x + 3) + (x + 4)]");
-        assert_eq!(code.register_count, 20, "{:#?}", code.instructions());
+        assert_eq!(code.register_count, 21, "{:#?}", code.instructions());
     }
 
     #[test]
@@ -7445,7 +7717,7 @@ mod tests {
     #[test]
     fn a_body_past_the_instruction_limit_is_too_large() {
         let bindings = Rc::new(HashMap::new());
-        let captures = Rc::new(analyze(
+        let family = Rc::new(Family::new(analyze(
             RootBody {
                 argument_count: 0,
                 temporaries: &[],
@@ -7454,14 +7726,14 @@ mod tests {
             },
             &bindings,
             Splitting::Allowed,
-        ));
+        )));
         let mut lowerer = Lowerer::new(
             CodeKind::Method,
             BodyKey::Root,
             0,
             &[],
             &bindings,
-            captures,
+            family,
             false,
             Enclosing::default(),
             0,
@@ -7750,17 +8022,17 @@ mod tests {
               m = ( | x ::= 1. | ^self foo: x bar: (x:: 3) )
             ) : ()
         "};
-        let code = lower_whole_method(source, 1); // `x` is register 13
+        let code = lower_whole_method(source, 1); // `x` is register 14
         let (argument_base, sources) = assert_contiguous_slots(&code, "foo:bar:", 2, 1);
         assert_ne!(
-            sources[0], 13,
-            "`x` is register 13, which the second argument writes"
+            sources[0], 14,
+            "`x` is register 14, which the second argument writes"
         );
         assert_eq!(sources[0], argument_base, "the copy is the first slot");
         assert!(
             code.instructions().contains(&Instruction::Move {
                 destination: argument_base,
-                source: 13
+                source: 14
             }),
             "the copy out of `x` is a Move into the slot: {:?}",
             code.instructions()

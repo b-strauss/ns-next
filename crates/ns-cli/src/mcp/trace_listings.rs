@@ -218,6 +218,8 @@ fn position_of(value: &Value) -> Option<Position> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[cfg(debug_assertions)]
+    use ns_runtime::StressMode;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
@@ -329,6 +331,52 @@ pub(crate) mod tests {
                     ],
                 ),
                 listed(3, "block", Some((2, 0)), (0, 1), &[(Some(0), "Return r0")]),
+            ],
+        }
+    }
+
+    /// `Demo>>run`'s bytecode where it and its block both make the innermost
+    /// block, which the second listing names without its instructions.
+    fn sharing_bytecode() -> BytecodeListing {
+        BytecodeListing {
+            body: named(1),
+            text: indoc! {"
+                method Demo>>run (args 0, registers 3)
+                   0   stmt 0  MakeClosure r1, [] -> copying
+                        block block (args 0, registers 2)
+                           0   stmt 0  MakeClosure r1, [] -> copying
+                                block block (args 0, registers 1)
+                                   0   stmt 0  Return r0
+                           1   stmt 0  Return r1
+                   1   stmt 0  MakeClosure r2, [] -> copying
+                        block block (args 0, registers 1) listed above
+                   2   stmt 0  Return r1
+            "}
+            .to_string(),
+            bodies: vec![
+                listed(
+                    1,
+                    "method",
+                    None,
+                    (0, 3),
+                    &[
+                        (Some(0), "MakeClosure r1, [] -> copying"),
+                        (Some(0), "MakeClosure r2, [] -> copying"),
+                        (Some(0), "Return r1"),
+                    ],
+                ),
+                listed(
+                    2,
+                    "block",
+                    Some((1, 0)),
+                    (0, 2),
+                    &[
+                        (Some(0), "MakeClosure r1, [] -> copying"),
+                        (Some(0), "Return r1"),
+                    ],
+                ),
+                listed(3, "block", Some((2, 0)), (0, 1), &[(Some(0), "Return r0")]),
+                listed(3, "block", Some((1, 1)), (0, 1), &[]),
             ],
         }
     }
@@ -553,6 +601,7 @@ pub(crate) mod tests {
         let listings = [
             Listing::Bytecode(run_bytecode()),
             Listing::Bytecode(square_bytecode()),
+            Listing::Bytecode(sharing_bytecode()),
             Listing::Code(square_code(16)),
             Listing::Code(run_optimized()),
             Listing::Inlining(run_inlining(InliningOutcome::Installed { bytes: 400 })),
@@ -609,6 +658,7 @@ pub(crate) mod tests {
         for listing in [
             Listing::Bytecode(run_bytecode()),
             Listing::Bytecode(square_bytecode()),
+            Listing::Bytecode(sharing_bytecode()),
             Listing::Code(square_code(16)),
             Listing::Code(run_optimized()),
         ] {
@@ -747,13 +797,13 @@ pub(crate) mod tests {
             .expect("resolve");
         let mut interpreter = Interpreter::bootstrap();
         interpreter.set_jit_enabled(true);
-        // Off whatever the environment says: a body the breakpoint or step
-        // stress mode patched loses its machine code at every statement,
-        // and the run would list none to compare.
+        // Off whatever the environment says: a body the stress mode
+        // `PATCH_STATEMENTS` or `STEP_DEBUGGER` patched loses its machine code
+        // at every statement, and the run would list none to compare.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
         #[cfg(debug_assertions)]
-        interpreter.set_stress_step(false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
         let listings = Rc::new(RefCell::new(Vec::new()));
         interpreter.set_trace(
             TraceSettings {

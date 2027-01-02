@@ -1746,10 +1746,9 @@ mod tests {
     // that it never drifts from the rules again.
     #[test]
     fn the_template_sample_header_parses() {
-        let readme = std::fs::read_to_string(
+        let readme = crate::checkout::text(
             crate::spec::tests::repository_root().join("docs/issues/TEMPLATE.md"),
-        )
-        .expect("the template is there");
+        );
         let mut sample = Vec::new();
         let mut in_sample = false;
         walk_markdown(&readme, |_, line, place| match place {
@@ -1774,10 +1773,9 @@ mod tests {
     // shows a writer.
     #[test]
     fn the_headings_are_the_template_table() {
-        let readme = std::fs::read_to_string(
+        let readme = crate::checkout::text(
             crate::spec::tests::repository_root().join("docs/issues/TEMPLATE.md"),
-        )
-        .expect("the template is there");
+        );
         let mut covered = Vec::new();
         for row in lines_of(&readme).filter(|line| line.starts_with("| `")) {
             let cells: Vec<&str> = row.split('|').map(str::trim).collect();

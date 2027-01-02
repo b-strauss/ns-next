@@ -1,0 +1,61 @@
+/// `guarded:` signals once every body has its copy: the search for the handler
+/// writes a register of the frame of `on:do:`, which so leaves its machine code
+/// at the block's return. The sixteen elements before `victim:with:` have its
+/// frame begin where that one did, its variable `kept` in the register that was
+/// written; it leaves its own copy for the branch that was never taken. What was
+/// written into the one is not in the other.
+class AFrameWhereAnotherLeft = Object new () (
+  class Note = Exception new () ()
+
+  guarded: signals = (
+    ^[signals ifTrue: [Note new signal] ifFalse: [0]] on: Note do: [:note | note resume: 1].
+  )
+
+  public victim: first with: second = (
+    |
+      kept = first + 1.
+      other = first + 2.
+    |
+    second ifTrue: [self never: first].
+    ^kept printString , ' ' , other printString.
+  )
+
+  never: value = (
+    ^value.
+  )
+
+  public main: platform args: arguments = (
+    |
+      texts
+    |
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    [0] on: Note do: [:note | 0].
+    self victim: 1 with: false.
+    self guarded: true.
+    texts:: {0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. self victim: 10 with: true}.
+    platform transcript
+        show: (texts at: 17);
+        newLine.
+  )
+)

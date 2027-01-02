@@ -2,34 +2,35 @@
 //! (`docs/design/execution.md`, "One tier, an SSA graph, the macro
 //! assembler"): the baseline's prologue, then each block in the
 //! allocation's order -- its moves, its simple nodes on the registers the
-//! allocation chose, and each frame node, after the write-back of every
-//! value its frame word does not hold yet, by the very template function
-//! the baseline's arm for its instruction calls (`baseline::lower`). So at
-//! every interrupt point the frame is the interpreter's word for word, and
-//! a frame that leaves optimized code there goes on in baseline code or
-//! the interpreter at its program counter.
+//! allocation chose, and each frame node, by the very template function the
+//! baseline's arm for its instruction calls (`baseline::lower`), handed the
+//! places its operands lie in and its result goes to. So at every interrupt
+//! point the description says where each value of the
+//! interpreter's frame is (`description`), and a frame that leaves
+//! optimized code there, rebuilt from it, goes on in baseline code or the
+//! interpreter at its program counter.
 //!
-//! An inlined scope lies in the physical frame where the interpreter would
-//! push its activation (`docs/design/execution.md`, "Inlining"): around
-//! its frame nodes the frame register moves to the scope's register 0
-//! (`MacroAssembler::shift_frame`), and the template runs there with the
-//! scope's facts (`BodyAssembler::enter_scope`), so that it is the
-//! template the scope's own baseline code runs. Every simple node, move
-//! and write-back addresses the physical frame wherever the frame register
-//! stands; every block is entered with it at the physical register 0, and
-//! every way out of optimized code -- an exit, a trap, a poll's -- leaves
-//! it at the register 0 of the innermost scope the interrupt point stops
-//! in, whose frame the exit's walk and the leaves read. Every address
-//! inside an inlined scope's code that a leaf or an exit is handed, and
-//! every return address of its calls, is recorded with its interrupt
-//! point (`MacroAssembler::set_site`), so that the walk finds the chain of
-//! scopes it stands in (`jit::OptimizedMetadata`).
+//! An inlined scope's registers are numbered in the physical frame from where
+//! the interpreter would push its activation (`docs/design/execution.md`,
+//! "Inlining"): around its frame nodes the macro assembler numbers a
+//! template's operands from there (`MacroAssembler::set_scope_offset`), and
+//! the template runs with the scope's facts (`BodyAssembler::enter_scope`), so
+//! that it is the template the scope's own baseline code runs. The frame
+//! register stands at the physical register 0 throughout, by which the exit
+//! stub and the exit's walk know a frame. Every address
+//! inside the code that a leaf or an exit is handed, and every return
+//! address of its calls, is recorded with its interrupt point
+//! (`MacroAssembler::set_site`), so that whoever is handed it finds what
+//! the frame is there (`description`, `jit::OptimizedMetadata`); one no
+//! point describes fails the compile (`macro_assembler::Site`).
 //!
 //! A guard that fails traps (`MacroAssembler::trap`), running its
-//! instruction again in the interpreter: its write-back, as a poll's,
-//! lies on its way out alone, laid out after the body (`emit_traps`), so
-//! that a guard that holds stores nothing; a send never executed traps
-//! where it would be made. A value of a known kind (`ValueKind`) is tested
+//! instruction again in the interpreter: its way out, laid out after the
+//! body (`emit_traps`), stores nothing, and neither does a guard that
+//! holds, since the exit reads each value where the trap left it, in a
+//! machine register or a frame word (`jit::materialize::rebuild`), and a
+//! poll's way out stores nothing either. A send never executed traps where it
+//! would be made. A value of a known kind (`ValueKind`) is tested
 //! for nothing it is known to be.
 //!
 //! Between two frame nodes nothing is written into a register a value is
@@ -43,20 +44,24 @@ use std::collections::HashMap;
 
 use ns_assembler::{Condition, FloatRegister, Label, Memory, Register, Width};
 
-use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, RawSpot, Spot};
+use super::allocate::{Allocation, Location, Move, PointPlaces, SlotSpot, Spot};
+use super::description::Descriptions;
 use super::graph::{
-    BlockId, ClassStart, End, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind, ValueId,
-    ValueKind,
+    BlockId, ClassStart, End, EnteredLevel, Graph, IndexedKind, LoadKind, Node, ScopeId,
+    ScopeWords, SizedKind, ValueId, ValueKind,
 };
-use super::liveness::poll_target;
-use super::metadata::{Metadata, PollSource};
+use super::liveness::{PointKind, poll_target};
+use super::metadata::{HeadSlot, HeadSource, Metadata};
 use super::snapshot::{Snapshot, SnapshotInstruction};
+use super::ways::LiveBlocks;
 use crate::heap::{CodeId, Heap, Immediate};
 use crate::interpreter::inline_cache::FeedbackBase;
-use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, TwinTransfer, lower};
+use crate::jit::FrameLayout;
+use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, lower};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::floats::{self, Declines, FloatAnswer, FloatInput, FloatRegisters};
-use crate::jit::macro_assembler::KnownSmallIntegers;
+use crate::jit::macro_assembler::{KnownSmallIntegers, MacroAssembler, Operand, Site};
+use crate::jit::site_places::SitePlace;
 use crate::jit::stubs::ExitKind;
 use crate::jit::{Refusal, closures, sends};
 
@@ -64,6 +69,8 @@ use crate::jit::{Refusal, closures, sends};
 /// JIT to install beside the body's baseline code.
 pub(crate) struct OptimizedBody {
     pub(crate) code: ns_assembler::Assembled,
+    /// The registers blocks share (`graph::Graph::shared`).
+    pub(crate) shared: crate::bytecode::leftovers::SortedRanges,
     /// Each send's call's return address, a label bound right after the
     /// call, and the send's program counter in its own scope, as
     /// `call_send` records them.
@@ -71,20 +78,31 @@ pub(crate) struct OptimizedBody {
     /// The offsets in the code of its first data word and of the byte past
     /// its last, if it has any (`baseline::BaselineBody::words`).
     pub(crate) words: Option<std::ops::Range<u32>>,
+    /// The places of the code that name its feedback sites, the body's own
+    /// and those of the bodies it inlines
+    /// (`macro_assembler::Finished::site_places`).
+    pub(crate) site_places: Vec<SitePlace>,
     /// The offset past the code's last instruction
     /// (`macro_assembler::Finished::instructions_end`).
     pub(crate) instructions_end: u32,
-    /// The transfers into the baseline twin, one per `MakeClosure` of the
-    /// body's own scope (`closures::transfer_to_twin`).
-    pub(crate) twin_transfers: Vec<TwinTransfer>,
-    /// Each interrupt point's description: the install keeps those of the
-    /// points inside an inlined scope, whose scopes the exit's walk writes
-    /// (`jit::materialize`).
+    /// Whether the code may make its own frame's object
+    /// (`graph::Graph::reifying`), and whether a frame that keeps its
+    /// registers for a block made outside the code may go on in it
+    /// (`graph::Graph::takes_kept_blocks`).
+    pub(crate) reifies: bool,
+    pub(crate) takes_kept_blocks: bool,
+    /// The interrupt points, of which the install keeps those the frame
+    /// stands for more than its body's activation at
+    /// (`InterruptPoint::stands_for_more_than_its_activation`).
     pub(crate) metadata: Metadata,
-    /// Every address inside an inlined scope's code that a leaf or an exit
-    /// is handed, and every return address of a call made there: its
-    /// offset in the code and the index of its interrupt point in
-    /// `metadata`.
+    /// What the code's frame is at every address of `sites`.
+    pub(crate) descriptions: Descriptions,
+    /// Every address inside the code that a leaf or an exit is handed for
+    /// an interrupt point, and every return address of a call: its offset
+    /// in the code and the index of its point in `metadata`, or one past
+    /// the last for the exit at the code's entry
+    /// (`MacroAssembler::count_down_at_entry`), where the frame is the
+    /// interpreter's.
     pub(crate) sites: Vec<(u32, u32)>,
     /// Each scope's body and the feedback base its sends' cells are found
     /// from, by its `ScopeId`, the body's own first; `None` for a scope
@@ -94,23 +112,24 @@ pub(crate) struct OptimizedBody {
     /// Every block the compile eliminated, by its `EliminatedId`: what the
     /// exit that finds it live makes it from (`jit::materialize`).
     pub(crate) eliminated: Vec<EliminatedBlock>,
-    /// The most scopes inlined into one another below the body's own, and
-    /// one past the highest physical register any scope's frame reaches
+    /// The most scopes inlined into one another below the body's own
     /// (`plan::InliningPlan`).
     pub(crate) deepest_chain: u16,
-    pub(crate) deepest_extent: u32,
-    /// The words of the raw area the code reserves below its frame's
-    /// return address (`r[vm.machine.raw-area]`).
-    pub(crate) raw_words: u16,
+    /// Where the frame's raw area lies and how far the frame reaches with it
+    /// and every scope inlined into it (`r[vm.machine.raw-area]`).
+    pub(crate) layout: FrameLayout,
     /// What the code relied on beyond its own body, which the install
     /// records as the copy's dependencies (`jit::CopyDependencies`).
     pub(crate) relied_on: ReliedOn,
     /// The offset in the code where the run loop's push enters, past the
     /// prologue a compiled call enters at: the body's first block.
     pub(crate) push_entry: u32,
-    /// Each back edge's poll a frame goes back into the code at once the
-    /// safepoint its exit stopped at is served.
+    /// Each back edge's poll whose loop's head takes a frame, with the
+    /// head's entry.
     pub(crate) polls: Vec<PollEntry>,
+    /// Each exit of the code a frame may stand at while a collection runs,
+    /// in the order of their addresses: every poll's and every full eden's.
+    pub(crate) stands: Vec<StandingExit>,
     /// The arms of every type-case the code tests, which `--jit-statistics`
     /// counts (`jit::JitStatistics::type_case_arms`).
     pub(crate) type_case_arms: u32,
@@ -131,34 +150,55 @@ pub(crate) struct OptimizedBody {
     pub(crate) small_integer_tag_tests: usize,
 }
 
-/// A back edge's poll a frame of the code goes back in at once the
-/// safepoint its exit stopped at is served (`jit::resumed_at_poll`,
-/// `docs/design/execution.md`, "Between the tiers"): the offsets in the
-/// code of the address its exit hands over, which names the poll, and of
-/// its entry, and the index of its interrupt point. The entry restores
-/// every value live there from the frame's words a collection at the
-/// safepoint kept current (`metadata::poll_restores`), the frame register
-/// at the physical frame's register 0, as the poll stood, and goes on
-/// past the poll's test, so that a request standing still costs a turn
-/// of the loop, never a turn without one. A frame that did not leave the
-/// code there -- one in baseline code or the interpreter at the backward
-/// jump to the poll's loop head -- enters at the same entry once it holds
-/// `facts`, unless they refuse every such frame (`jit::switch_into_optimized`,
-/// `metadata::entry_facts`).
+/// A back edge's poll, whose loop's head the code takes a frame at
+/// (`docs/design/execution.md`, "On-stack replacement into optimized code"):
+/// the offsets in the code of the address the poll's exit hands over, which
+/// names the poll, and of the head's entry, which every poll of the head
+/// names. The entry is taken with the frame register at the physical frame's
+/// register 0, brings every value the code goes on with from the head from the
+/// frame's words (`metadata::head_restores`), and jumps to the head: past it
+/// the frame is one the back edge brought there. A frame at the backward jump
+/// to the head enters once it holds `facts`, unless they refuse every one
+/// (`jit::switch_into_optimized`, `metadata::entry_facts`), one that left the
+/// code at the poll among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PollEntry {
     pub(crate) exit: u32,
     pub(crate) entry: u32,
-    pub(crate) point: u32,
     pub(crate) facts: std::rc::Rc<super::metadata::EntryFacts>,
-    /// Whether the entry writes a value back into a frame word the
-    /// collector's pre-pass may have nilled, which the tests read.
-    #[cfg(test)]
-    pub(crate) rewrites_lost_words: bool,
     /// The frame words the entry loads values into machine registers
     /// from, which the tests read before and after the safepoint.
     #[cfg(test)]
     pub(crate) machine_sources: Vec<u16>,
+}
+
+/// An exit a frame of the code may stand at while a collection runs
+/// (`jit::standing`), by offsets in the code: the address the exit hands
+/// over, and where the frame goes on in the code once every register holds
+/// what it held -- past the poll's test, or at the node that found eden
+/// full, which runs again, having written nothing. What it goes on reading
+/// lies in the words its description lists and in these beside them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StandingExit {
+    pub(crate) exit: u32,
+    pub(crate) resume: u32,
+    /// The machine registers that hold a tagged word, a bit a register's
+    /// number.
+    pub(crate) registers: u32,
+    /// The tagged words no description lists, numbered as words of the
+    /// physical frame.
+    pub(crate) words: Box<[u32]>,
+}
+
+/// A `StandingExit` as the emitter lays it out, before the code's offsets
+/// are known.
+pub(crate) struct EmittedStandingExit {
+    pub(crate) exit: Label,
+    pub(crate) resume: Label,
+    /// Its interrupt point, and its position, at which the allocation
+    /// recorded what the code goes on reading (`Allocation::standing_at`).
+    pub(crate) point: usize,
+    pub(crate) position: u32,
 }
 
 /// A `PollEntry` as the emitter lays it out, before the code's offsets are
@@ -167,11 +207,8 @@ pub(crate) struct EmittedPoll {
     pub(crate) exit: Label,
     pub(crate) entry: Label,
     pub(crate) point: u32,
-    /// Its position, at which the allocation recorded what is live there
-    /// (`Allocation::poll_values`).
-    pub(crate) position: u32,
-    #[cfg(test)]
-    pub(crate) rewrites_lost_words: bool,
+    /// The loop's head.
+    pub(crate) head: BlockId,
     #[cfg(test)]
     pub(crate) machine_sources: Vec<u16>,
 }
@@ -184,25 +221,28 @@ pub(crate) struct LaidOutScope {
     pub(crate) code_id: CodeId,
     pub(crate) feedback_base: FeedbackBase,
     pub(crate) block: Option<super::plan::EliminatedId>,
+    /// Where its register 0 lies in the physical frame.
+    pub(crate) offset: u16,
     /// How its current class is found, which the exit's walk writes
     /// (`graph::GraphScope::class`); `None` for the root.
     pub(crate) class: Option<super::graph::ClassRecipe>,
+    /// `Graph::way_to_the_root`.
+    pub(crate) inlined_depth: u16,
+    pub(crate) own_program_counter: Option<u32>,
 }
 
-/// A block the compile eliminated, as the exit makes it: its body, the
-/// scope whose `MakeClosure` it is -- the frame it captures -- and the
-/// registers of that scope its values are copied from, which the plan
-/// keeps unwritten while it lives.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A block the compile eliminated: its body, and the scope whose
+/// `MakeClosure` it is -- the frame it captures. Where the values it
+/// copied lie is each point's to say (`description::VirtualObject`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EliminatedBlock {
     pub(crate) code_id: CodeId,
     pub(crate) home: ScopeId,
-    pub(crate) copied: Vec<u16>,
 }
 
 /// What optimized code relied on beyond its own body and its key: what an
-/// edit, a full collection or a slide of the site ranges can change under
-/// it (`docs/design/execution.md`, "Invalidation").
+/// edit or a full collection can change under it
+/// (`docs/design/execution.md`, "Invalidation").
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ReliedOn {
     /// The guards its type-cases test their arms by, each once.
@@ -213,11 +253,10 @@ pub(crate) struct ReliedOn {
     /// structure its lexical sends walk; and the one each arm always
     /// inlined was decided for, whose layout an accessor's field is.
     pub(crate) applications: Vec<crate::heap::ApplicationIndex>,
-    /// Each inlined body -- a method's or a block's -- and the feedback
-    /// base its sends' cells are found from, in the order of its scopes,
-    /// then each eliminated block's body, whose closure an exit makes,
+    /// Each inlined body, a method's or a block's, in the order of its
+    /// scopes, then each eliminated block's, whose closure an exit makes,
     /// each once.
-    pub(crate) bodies: Vec<(CodeId, FeedbackBase)>,
+    pub(crate) bodies: Vec<CodeId>,
 }
 
 /// One scope of the graph as the emitter lowers it: the snapshot of its
@@ -227,13 +266,14 @@ pub(crate) struct EmittedScope<'tree> {
     pub(crate) snapshot: &'tree Snapshot,
     pub(crate) facts: ScopeFacts,
     pub(crate) offset: u16,
+    pub(crate) words: ScopeWords,
 }
 
 /// Emits the optimized code of the graph `graph` over `scopes` -- the
 /// body's own first -- allocated as `allocation` says and described by
 /// `metadata`, into `body`, which `BodyAssembler::for_optimized` made;
 /// answers the label the run loop's push enters at, past the prologue,
-/// each poll a frame goes back in at and, when `body` annotates, the
+/// each poll whose head takes a frame and, when `body` annotates, the
 /// code's positions.
 pub(in crate::jit) fn emit(
     scopes: &[EmittedScope<'_>],
@@ -247,7 +287,15 @@ pub(in crate::jit) fn emit(
         .expect("internal: a compile has the body's own scope");
     let order = &allocation.positions.order;
     let first = *order.first().expect("internal: a graph has an entry block");
-    let first_program_counter = graph.block(first).program_counter;
+    let first_program_counter = graph.block(first).first_instruction();
+    #[cfg(test)]
+    if body.macro_assembler.fills_unlisted_words() {
+        let end = body.macro_assembler.frame_layout().extent;
+        let words = super::metadata::unlisted_words(graph, metadata, allocation, end);
+        let count = crate::jit::inlining_tests::count_of_fills(body.role, graph.reifying);
+        body.macro_assembler
+            .set_unlisted_words(Some((words, Some(count))));
+    }
     let mut positions = body.macro_assembler.is_annotating().then(|| Positions {
         recorded: Vec::new(),
     });
@@ -283,16 +331,16 @@ pub(in crate::jit) fn emit(
             .map(|_| body.macro_assembler.assembler().label())
             .collect(),
         points: allocation
-            .dirty_at
+            .points
             .iter()
             .enumerate()
             .map(|(index, point)| (point.position, (index, point)))
             .collect(),
         polls: Vec::new(),
         poll_entries: Vec::new(),
+        stands: Vec::new(),
         traps: Vec::new(),
         mixed_paths: Vec::new(),
-        trampolines: Vec::new(),
         #[cfg(debug_assertions)]
         held: allocation.held_registers(),
     };
@@ -300,34 +348,28 @@ pub(in crate::jit) fn emit(
     // before the first block, whose own label a back edge may jump to with
     // values in registers: the entry's countdown, if any, sees the frame
     // as the interpreter left it.
-    // The prologue reserved the raw area; the push, which enters at the
-    // frame's return address, reserves it itself (`r[vm.machine.raw-area]`).
-    let raw_words = body.raw_words;
-    let reserved = body.macro_assembler.assembler().label();
-    if raw_words > 0 {
-        body.macro_assembler.assembler().jump(reserved);
-    }
     let push_entry = body.macro_assembler.assembler().label();
     body.macro_assembler.assembler().bind(push_entry);
-    body.macro_assembler.reserve_raw_area(raw_words);
-    body.macro_assembler.assembler().bind(reserved);
     body.program_counter = first_program_counter;
     body.macro_assembler
         .set_program_counter(first_program_counter);
     body.macro_assembler
+        .set_site(Emitter::site_of(metadata.points.len()));
+    body.macro_assembler
         .count_down_at_entry(first_program_counter);
+    body.macro_assembler.set_site(Site::Undescribed);
     for (index, block) in order.iter().enumerate() {
         emitter.block(body, *block, order.get(index + 1).copied());
     }
     emitter.emit_polls(body);
     emitter.emit_mixed_paths(body);
     emitter.emit_traps(body);
-    emitter.emit_trampolines(body);
-    body.macro_assembler.set_site(None);
+    body.macro_assembler.set_site(Site::Unrecorded);
     body.macro_assembler.hold_values(&[], &[]);
     Ok(Emitted {
         push_entry,
         polls: emitter.poll_entries,
+        stands: emitter.stands,
         positions: emitter
             .positions
             .map_or_else(Vec::new, |positions| positions.recorded),
@@ -336,10 +378,9 @@ pub(in crate::jit) fn emit(
 
 /// The index of the last of the `count` nodes of the root's run of
 /// `CheckAppliedClause` that the entry block `entry` opens with, where the
-/// allocation makes no move and writes no value back into the frame from
-/// the block's top to the run's end: a jump from the prologue there finds
-/// the frame and the registers as the run leaves them, where a skipped
-/// write-back would leave a frame word stale that every later frame node
+/// allocation makes no move from the block's top to the run's end: a jump from
+/// the prologue there finds the frame and the registers as the run leaves them,
+/// where a skipped store would leave a slot stale that every later frame node
 /// takes as written. `None` for a body without the run, or one laid out
 /// otherwise.
 fn clause_checks_end(
@@ -352,7 +393,7 @@ fn clause_checks_end(
     let block = graph.block(entry);
     let positions = &allocation.positions;
     let opens_with_the_run = block.scope == ScopeId::ROOT
-        && block.program_counter == 0
+        && block.first_instruction() == 0
         && block.nodes.len() > count
         && block.nodes[..count]
             .iter()
@@ -369,24 +410,11 @@ fn clause_checks_end(
                 )
             });
     let unmoved = positions.entry(entry)..=positions.node_use(entry, count - 1) + 1;
-    let written_back = allocation.dirty_at.iter().any(|point| {
-        unmoved.contains(&point.position)
-            && !(point.stores.is_empty() && point.raw_stores.is_empty())
-    });
     (opens_with_the_run
-        && !written_back
         && unmoved
             .into_iter()
             .all(|position| allocation.moves_at(position).is_empty()))
     .then_some(count - 1)
-}
-
-/// The mark a frame word holds for a `Float64` that has no shadow yet
-/// (`crate::heap::Word::NO_SHADOW_BITS`), as the immediate a store and a
-/// compare take.
-fn no_shadow_mark() -> i32 {
-    i32::try_from(crate::heap::Word::NO_SHADOW_BITS)
-        .expect("internal: the mark fits a sign-extended 32-bit immediate")
 }
 
 /// The instruction a node of a block of `scope` lowers, if it lowers one
@@ -422,22 +450,19 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         }
         | Node::TrapIfNil {
             program_counter, ..
-        }
-        | Node::FloatToTagged {
-            program_counter, ..
-        }
-        | Node::TaggedToFloat {
-            program_counter, ..
         } => Some((scope, *program_counter)),
+        Node::FloatToTagged { stands_at, .. } | Node::TaggedToFloat { stands_at, .. } => {
+            Some((stands_at.scope(), stands_at.program_counter()))
+        }
         Node::FrameRead { .. }
         | Node::Constant { .. }
         | Node::Receiver { .. }
         | Node::Copy { .. }
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
-        | Node::ResetOwnSlotGuard
+        | Node::EnterOwnSlotLevel { .. }
         | Node::StoreProgramCounter { .. }
-        | Node::Overlay { .. }
+        | Node::StoreShared { .. }
         | Node::FieldLoad { .. }
         | Node::FieldStore { .. }
         | Node::ClassOf { .. }
@@ -463,6 +488,7 @@ fn end_position(end: &End, scope: ScopeId) -> Option<(ScopeId, u32)> {
             ..
         } => Some((*scope, *program_counter)),
         End::Jump(_)
+        | End::Arrival { .. }
         | End::Return { .. }
         | End::ReturnUnlessNil { .. }
         | End::Frame
@@ -495,11 +521,12 @@ impl Positions {
 }
 
 /// What `emit` answers beside the code: the label the run loop's push
-/// enters at, past the prologue, each poll a frame goes back in at, and,
+/// enters at, past the prologue, each poll whose head takes a frame, and,
 /// when annotating, the positions of the code (`EmittedPosition`).
 pub(crate) struct Emitted {
     pub(crate) push_entry: Label,
     pub(crate) polls: Vec<EmittedPoll>,
+    pub(crate) stands: Vec<EmittedStandingExit>,
     pub(crate) positions: Vec<(Label, EmittedPosition)>,
 }
 
@@ -508,30 +535,27 @@ pub(crate) struct Emitted {
 /// `None` for code out of the straight line.
 pub(crate) type EmittedPosition = Option<(ScopeId, u32)>;
 
-/// A back edge's poll, out of line: the label its test jumps to, the
-/// stores it owes the frame there, its interrupt point, whose innermost
+/// A back edge's poll, out of line: the label its test jumps to, its
+/// interrupt point, whose innermost
 /// scope it exits in, at the loop head's program counter, its position,
-/// and the label past its test, where a frame that goes back in at the
-/// poll goes on.
+/// the label past its test, where a frame that stood there goes on, and the
+/// loop's head.
 struct Poll {
     label: Label,
-    stores: Vec<(u16, Register)>,
-    raw_stores: Vec<(FloatRegister, u16)>,
     point: usize,
     position: u32,
     resume: Label,
+    head: BlockId,
 }
 
 /// A `SmallInteger` fast path's mixed operation, out of line
 /// (`Node::IntegerBinary`'s `mixed`): the label the fast path's failure
-/// jumps to, the frame register's shift and the position there, the
-/// operation and its operands' registers, the register its answer is
+/// jumps to, the position there, the operation and its operands' registers, the register its answer is
 /// defined in, if any, the labels its declines jump to -- the fallback's,
 /// or the trap's and, for a full eden, the exit that is no trap -- and
 /// the label past the fast path, where it goes on.
 struct MixedPath {
     label: Label,
-    shift: i32,
     position: u32,
     operation: FloatOperation,
     receiver: Register,
@@ -542,21 +566,18 @@ struct MixedPath {
 }
 
 /// A guard's trap, or an allocation's exit for a full eden, out of line:
-/// the label its failed test jumps to, the shift of the frame register
-/// there, the stores it owes the frame, its interrupt point, the
+/// the label its failed test jumps to, its interrupt point and position, the
 /// instruction it runs again and which exit it is.
 struct Trap {
     label: Label,
-    shift: i32,
-    stores: Vec<(u16, Register)>,
-    raw_stores: Vec<(FloatRegister, u16)>,
     point: usize,
+    position: u32,
     scope: ScopeId,
     program_counter: u32,
     exit: TrapExit,
 }
 
-/// Which exit a `Trap` takes once it has written the frame back.
+/// Which exit a `Trap` takes.
 #[derive(Clone, Copy)]
 enum TrapExit {
     /// The trap of a speculation resting on the site
@@ -564,8 +585,9 @@ enum TrapExit {
     /// copy.
     Speculation { site: u32 },
     /// An allocation that found eden full (`ExitKind::EdenFull`): no
-    /// speculation failed, and nothing is counted against the copy.
-    EdenFull,
+    /// speculation failed, and nothing is counted against the copy. `again`
+    /// is where its node begins, which a frame that stood there runs again.
+    EdenFull { again: Label },
 }
 
 struct Emitter<'graph> {
@@ -581,17 +603,14 @@ struct Emitter<'graph> {
     scopes: &'graph [EmittedScope<'graph>],
     /// Each block's label, by its index.
     labels: Vec<Label>,
-    /// Each interrupt point's index and write-back, by its position.
-    points: HashMap<u32, (usize, &'graph DirtyPoint)>,
+    /// Each interrupt point's index and places, by its position.
+    points: HashMap<u32, (usize, &'graph PointPlaces)>,
     polls: Vec<Poll>,
     /// Each poll's exit and entry, once laid out (`emit_polls`).
     poll_entries: Vec<EmittedPoll>,
+    stands: Vec<EmittedStandingExit>,
     traps: Vec<Trap>,
     mixed_paths: Vec<MixedPath>,
-    /// The ways into a block from a template's jump made with the frame
-    /// register at an inlined scope's register 0: the label the template
-    /// jumps to, the shift there, and the block, entered with none.
-    trampolines: Vec<(Label, i32, Label)>,
     /// The registers held at each position, which a debug build holds
     /// against a temporary (`hold`).
     #[cfg(debug_assertions)]
@@ -612,12 +631,24 @@ impl Emitter<'_> {
     fn register_of(&self, value: ValueId, position: u32) -> Register {
         match self.allocation.location_of(value, position) {
             Location::Register(register) => register,
-            Location::FrameWord
+            Location::Slot(_)
+            | Location::Constant(_)
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
-            | Location::RawSlot(_)
-            | Location::ShadowOrRawSlot(_) => {
+            | Location::RawSlot(_) => {
                 panic!("internal: {value:?} is read in a register at {position}")
+            }
+        }
+    }
+
+    /// The operand a tagged value at `location` is handed to a template as.
+    fn operand_at(location: Location) -> Operand {
+        match location {
+            Location::Register(register) => Operand::Register(register),
+            Location::Slot(slot) => Operand::Slot(slot),
+            Location::Constant(word) => Operand::Constant(word),
+            Location::EliminatedBlock(_) | Location::FloatRegister(_) | Location::RawSlot(_) => {
+                panic!("internal: a template takes a tagged word, none at {location:?}")
             }
         }
     }
@@ -721,22 +752,11 @@ impl Emitter<'_> {
     }
 
     /// The site the code of the interrupt point `point` records its
-    /// addresses with: its index, for a point inside an inlined scope or
-    /// where a block the compile eliminated is live, whose closure the exit
-    /// makes; none for any other point of the body's own scope, whose
-    /// addresses name the body.
-    fn site_of(&self, point: usize) -> Option<u32> {
-        let described = &self.metadata.points[point];
-        (described.scopes.len() > 1
-            || described.holds_eliminated_blocks()
-            || (!self.graph.float_free && described.holds_raw_slots()))
-        .then(|| u32::try_from(point).expect("internal: a body's points are numbered in 32 bits"))
-    }
-
-    /// Moves the frame register to the physical register `offset`.
-    fn shift_to(body: &mut BodyAssembler, offset: u16) {
-        let shift = i32::from(offset) - body.macro_assembler.frame_shift();
-        body.macro_assembler.shift_frame(shift);
+    /// addresses with: its index.
+    fn site_of(point: usize) -> Site {
+        Site::Point(
+            u32::try_from(point).expect("internal: a body's points are numbered in 32 bits"),
+        )
     }
 
     fn block(&mut self, body: &mut BodyAssembler, block_id: BlockId, next: Option<BlockId>) {
@@ -746,15 +766,12 @@ impl Emitter<'_> {
         body.macro_assembler
             .assembler()
             .bind(self.labels[block_id.index()]);
-        // Every way into a block brings the frame register at the physical
-        // register 0.
-        body.macro_assembler.assume_frame_shift(0);
-        self.record_position(body, Some((block.scope, block.program_counter)));
+        self.record_position(body, Some((block.scope, block.first_instruction())));
         // A debug build's refusal of a dead register names the instruction
         // being run: the block's first, then each frame node's.
-        body.program_counter = block.program_counter;
+        body.program_counter = block.first_instruction();
         body.macro_assembler
-            .set_program_counter(block.program_counter);
+            .set_program_counter(block.first_instruction());
         self.moves(body, positions.entry(block_id));
         self.moves(body, positions.phi_definition(block_id));
         for (index, node) in block.nodes.iter().enumerate() {
@@ -787,22 +804,38 @@ impl Emitter<'_> {
     fn moves(&self, body: &mut BodyAssembler, position: u32) {
         let macro_assembler = &mut body.macro_assembler;
         let scratch = macro_assembler.roles().idiom_scratch;
+        let spot = |spot: Spot| match spot {
+            Spot::Machine(register) => register,
+            Spot::Scratch => scratch,
+        };
+        // Whether the scratch register holds the value a cycle of moves saved.
+        let mut saved = false;
         for each in self.allocation.moves_at(position) {
             match *each {
-                Move::Store { from, register, .. } => {
-                    macro_assembler.store_physical_register(register, from);
+                Move::StoreWord { from, slot, .. } => {
+                    saved &= !matches!(from, Spot::Scratch);
+                    macro_assembler.store_physical_register(slot.0, spot(from));
                 }
-                // The frame word was written by this code, or is one the
-                // interpreter reads there: never a dead register's, which
-                // a debug build's check would refuse.
-                Move::Load { register, into, .. } => {
-                    macro_assembler.load_physical_register(into, register);
+                // The word was written by this code, or its caller: never a
+                // dead register's, which a debug build's check refuses. The check
+                // computes in the scratch register.
+                Move::LoadWord { slot, into, .. } if saved => {
+                    macro_assembler.load_physical_unchecked_word(into, slot.0);
+                }
+                Move::LoadWord { slot, into, .. } => {
+                    macro_assembler.load_physical_register(into, slot.0);
+                }
+                Move::LoadConstant { word, into, .. } => {
+                    macro_assembler.load_immediate_word(into, word);
+                }
+                // The constants come last (`allocate::parallel`), when the
+                // idioms' scratch register holds no value of a cycle.
+                Move::StoreConstant { word, slot, .. } => {
+                    macro_assembler.store_physical_word(slot.0, word);
                 }
                 Move::Transfer { from, into, .. } => {
-                    let spot = |spot: Spot| match spot {
-                        Spot::Machine(register) => register,
-                        Spot::Scratch => scratch,
-                    };
+                    saved =
+                        matches!(into, Spot::Scratch) || saved && !matches!(from, Spot::Scratch);
                     let target = match into {
                         Spot::Machine(register) => register,
                         Spot::Scratch => macro_assembler.temporary(scratch),
@@ -813,37 +846,43 @@ impl Emitter<'_> {
                 Move::LoadRaw { slot, into, .. } => macro_assembler.load_float_raw(into, slot),
                 // A slot's word goes through the first float scratch
                 // register; the second holds a cycle's saved slot
-                // (`RawSpot::Scratch`) while the cycle's copies are made.
+                // (`SlotSpot::Scratch`) while the cycle's copies are made.
                 Move::CopyRaw { from, into, .. } => {
                     let [copied, saved, _] = macro_assembler.roles().float_scratch;
-                    match (from, into) {
-                        (RawSpot::Slot(from), RawSpot::Slot(into)) => {
-                            macro_assembler.load_float_raw(copied, from);
-                            macro_assembler.store_float(into, copied);
+                    let through = match from {
+                        SlotSpot::Slot(from) => {
+                            let through = match into {
+                                SlotSpot::Slot(_) => copied,
+                                SlotSpot::Scratch => saved,
+                            };
+                            macro_assembler.load_float_raw(through, from);
+                            through
                         }
-                        (RawSpot::Slot(from), RawSpot::Scratch) => {
-                            macro_assembler.load_float_raw(saved, from);
-                        }
-                        (RawSpot::Scratch, RawSpot::Slot(into)) => {
-                            macro_assembler.store_float(into, saved);
-                        }
-                        (RawSpot::Scratch, RawSpot::Scratch) => {
-                            unreachable!("internal: a raw copy reads another place than it writes")
-                        }
+                        SlotSpot::Scratch => saved,
+                    };
+                    if let SlotSpot::Slot(into) = into {
+                        macro_assembler.store_float(into, through);
                     }
                 }
-                Move::StoreWordRaw { from, slot, .. } => macro_assembler.store_raw_word(slot, from),
-                Move::LoadWordRaw { slot, into, .. } => macro_assembler.load_raw_word(into, slot),
+                Move::CopyWord { from, into, .. } => {
+                    let [copied, saved, _] = macro_assembler.roles().float_scratch;
+                    let through = match from {
+                        SlotSpot::Slot(from) => {
+                            let through = match into {
+                                SlotSpot::Slot(_) => copied,
+                                SlotSpot::Scratch => saved,
+                            };
+                            macro_assembler.load_physical_raw(through, from.0);
+                            through
+                        }
+                        SlotSpot::Scratch => saved,
+                    };
+                    if let SlotSpot::Slot(into) = into {
+                        macro_assembler.store_physical_raw(into.0, through);
+                    }
+                }
                 Move::TransferFloat { from, into, .. } => {
                     macro_assembler.move_float(into, from);
-                }
-                Move::Mark { register } => {
-                    macro_assembler.store_physical_immediate(register, no_shadow_mark());
-                }
-                Move::CopyWord { from, into, .. } => {
-                    let word = macro_assembler.temporary(scratch);
-                    macro_assembler.load_physical_written_word(word, from);
-                    macro_assembler.store_physical_register(into, word);
                 }
             }
         }
@@ -860,15 +899,15 @@ impl Emitter<'_> {
         let definition = use_position + 1;
         let defined_in = |value: ValueId| match self.allocation.location_of(value, definition) {
             Location::Register(register) => Some(register),
-            Location::FrameWord
+            Location::Slot(_)
+            | Location::Constant(_)
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
-            | Location::RawSlot(_)
-            | Location::ShadowOrRawSlot(_) => None,
+            | Location::RawSlot(_) => None,
         };
         match node {
-            // A read only a frame node takes is not loaded: the frame
-            // word holds it.
+            // A read only a frame node takes is not loaded: the frame's
+            // word holds it, and the template is handed that.
             Node::FrameRead { register, value } => {
                 if let Some(target) = defined_in(*value) {
                     body.macro_assembler
@@ -881,8 +920,7 @@ impl Emitter<'_> {
                 }
             }
             // The block is made by the exit that finds it live; until then
-            // every frame word bound to it holds `nil`, a word the
-            // collector may trace.
+            // the code takes it for `nil`.
             Node::EliminatedBlock { value, .. } => {
                 if let Some(target) = defined_in(*value) {
                     body.macro_assembler
@@ -897,8 +935,14 @@ impl Emitter<'_> {
                     body.macro_assembler.load_physical_header(target, receiver);
                 }
             }
-            // A binding, which the write-backs store.
+            // A binding, which the descriptions name.
             Node::Copy { .. } => {}
+            // Where the blocks that name the register read it.
+            Node::StoreShared { register, source } => {
+                let source = self.register_of(*source, use_position);
+                body.macro_assembler
+                    .store_physical_register(*register, source);
+            }
             Node::OwnSlotLoad {
                 value,
                 receiver,
@@ -931,15 +975,12 @@ impl Emitter<'_> {
                     self.register_of(*left, use_position),
                     right.map(|right| self.register_of(right, use_position)),
                 );
-                // The fast path's failure goes to its fallback, entered
-                // with the frame register at the physical register 0, or
-                // else to its trap, whose write-back lies on that way
-                // alone; a mixed operation's box with eden full to the
-                // fallback, or else to the exit that is no trap, which
-                // shares the trap's write-back.
+                // The fast path's failure goes to its fallback, or else to
+                // its trap; a mixed operation's box with eden
+                // full to the fallback, or else to the exit that is no
+                // trap, which shares the trap's interrupt point.
                 let (fallback, eden_full) = match fallback {
                     Some(fallback) => {
-                        Self::shift_to(body, 0);
                         let fallback = self.labels[fallback.index()];
                         (fallback, fallback)
                     }
@@ -1004,7 +1045,6 @@ impl Emitter<'_> {
                     macro_assembler.assembler().bind(done);
                     self.mixed_paths.push(MixedPath {
                         label: failed,
-                        shift: macro_assembler.frame_shift(),
                         position: use_position,
                         operation: *operation,
                         receiver: left,
@@ -1043,9 +1083,8 @@ impl Emitter<'_> {
                     defined_in(*value).map(FloatAnswer::Tagged)
                 };
                 // An operand's decline goes to the trap, a box with eden
-                // full to the exit that is no trap, whose write-backs lie
-                // on those ways alone. A raw answer is boxed nowhere, so
-                // no exit for a full eden is laid out for it.
+                // full to the exit that is no trap. A raw answer is boxed
+                // nowhere, so no exit for a full eden is laid out for it.
                 let scope = self.graph.block(block_id).scope;
                 let trap = self.trap_out_of_line(body, use_position, *program_counter, scope, None);
                 let boxes =
@@ -1095,10 +1134,9 @@ impl Emitter<'_> {
                     Self::new_array(body, class, size, defined_in(*value), (declined, eden_full));
                 }
             }
-            // Its registers are the callee's: what the sender held there
-            // is never stored.
-            Node::Overlay { .. } => {}
-            Node::ResetOwnSlotGuard => self.reset_own_slot_guard(body, block_id),
+            Node::EnterOwnSlotLevel { level } => {
+                self.enter_own_slot_level(body, block_id, *level, use_position);
+            }
             Node::StoreProgramCounter { program_counter } => {
                 Self::store_program_counter(body, *program_counter);
             }
@@ -1370,19 +1408,18 @@ impl Emitter<'_> {
             // A `Float` alone: anything else traps, running the instruction
             // the conversion was placed for again.
             Node::TaggedToFloat {
-                program_counter,
+                stands_at,
                 value,
                 input,
             } => {
                 let input = self.register_of(*input, use_position);
-                let scope = self.graph.block(block_id).scope;
                 // A loop's entry rests on no site: the speculation is the
                 // phi's representation, which no cache records.
                 let declined = self.trap_out_of_line(
                     body,
                     use_position,
-                    *program_counter,
-                    scope,
+                    stands_at.program_counter(),
+                    stands_at.scope(),
                     Some(super::super::NO_SITE),
                 );
                 let target = match self.allocation.location_of(*value, definition) {
@@ -1404,33 +1441,17 @@ impl Emitter<'_> {
             // Tagged, or boxed in eden; a full eden exits, running the
             // instruction the conversion was placed for again, nothing
             // counted against the copy.
-            // The input's shadow where a frame word holds it -- one that
-            // holds the shadow or the mark tested for the mark -- and a box
-            // made otherwise, then stored into every register bound to the
-            // input whose word did not hold the shadow for certain, so that
-            // it is the input's shadow from then on
-            // (`r[vm.machine.float-shadow]`).
+            // A word one of the ways here made is answered instead.
             Node::FloatToTagged {
-                program_counter,
+                stands_at,
                 value,
                 input,
+                cached,
             } => {
-                let tagging = self
-                    .allocation
-                    .taggings
-                    .get(&use_position)
-                    .expect("internal: every tagging is allocated its source and stores");
                 let float = self.float_register_of(*input, use_position);
-                let scope = self.graph.block(block_id).scope;
-                let eden_full = match tagging.source {
-                    Some(source) if source.certain => None,
-                    _ => Some(self.eden_full_out_of_line(
-                        body,
-                        use_position,
-                        *program_counter,
-                        scope,
-                    )),
-                };
+                let cached = cached.map(|cached| self.register_of(cached, use_position));
+                let (counter, scope) = (stands_at.program_counter(), stands_at.scope());
+                let eden_full = self.eden_full_out_of_line(body, use_position, counter, scope);
                 let macro_assembler = &mut body.macro_assembler;
                 let temporaries = macro_assembler.roles().integer_temporaries();
                 let (result, scratch) = (
@@ -1438,21 +1459,11 @@ impl Emitter<'_> {
                     macro_assembler.temporary(temporaries.right),
                 );
                 let taken = macro_assembler.assembler().label();
-                if let Some(source) = tagging.source {
-                    macro_assembler.load_physical_register(result, source.register);
-                    if !source.certain {
-                        let assembler = macro_assembler.assembler();
-                        assembler.compare_immediate(result, no_shadow_mark());
-                        assembler.jump_if(Condition::NotEqual, taken);
-                    }
+                if let Some(cached) = cached {
+                    Self::take_cached(macro_assembler, cached, result, taken);
                 }
-                if let Some(eden_full) = eden_full {
-                    macro_assembler.float_result(float, result, scratch, eden_full);
-                }
+                macro_assembler.float_result(float, result, scratch, eden_full);
                 macro_assembler.assembler().bind(taken);
-                for register in &tagging.stores {
-                    macro_assembler.store_physical_register(*register, result);
-                }
                 if let Some(target) = defined_in(*value) {
                     macro_assembler.move_register(target, result);
                 }
@@ -1461,6 +1472,7 @@ impl Emitter<'_> {
                 scope,
                 program_counter,
                 instruction,
+                written,
                 ..
             } => self.frame_node(
                 body,
@@ -1469,9 +1481,23 @@ impl Emitter<'_> {
                 *scope,
                 *program_counter,
                 instruction,
+                *written,
                 use_position,
             ),
         }
+    }
+
+    /// `result := cached`, and the jump to `taken` where that is no `nil`.
+    fn take_cached(
+        macro_assembler: &mut MacroAssembler,
+        cached: Register,
+        result: Register,
+        taken: Label,
+    ) {
+        macro_assembler.move_register(result, cached);
+        let assembler = macro_assembler.assembler();
+        assembler.compare_immediate(result, Heap::machine_layout().nil_word);
+        assembler.jump_if(Condition::NotEqual, taken);
     }
 
     /// `operation` of the operands in `receiver` and `argument`, which it
@@ -1577,7 +1603,6 @@ impl Emitter<'_> {
         for path in std::mem::take(&mut self.mixed_paths) {
             body.macro_assembler.assembler().bind(path.label);
             self.record_position(body, None);
-            body.macro_assembler.assume_frame_shift(path.shift);
             self.hold(body, path.position);
             Self::float_operation(
                 body,
@@ -1632,32 +1657,50 @@ impl Emitter<'_> {
         macro_assembler.move_register(target, class);
     }
 
-    /// Makes the own-slot guard word of `block_id`'s scope `none`
-    /// (`Node::ResetOwnSlotGuard`), since no push wrote it: the first
-    /// own-slot access the scope's templates make then takes the cold
-    /// check, which records it as the push would, and no guard a frame
-    /// laid there before vouches for this scope's entered level.
-    fn reset_own_slot_guard(&self, body: &mut BodyAssembler, block_id: BlockId) {
+    /// `Node::EnterOwnSlotLevel`: the guard word of `block_id`'s scope
+    /// `none`, so that the first own-slot access its templates make takes
+    /// the cold check, which records it as the push would, and its entered
+    /// level `level`, which that check and every access read.
+    fn enter_own_slot_level(
+        &self,
+        body: &mut BodyAssembler,
+        block_id: BlockId,
+        level: EnteredLevel,
+        use_position: u32,
+    ) {
         let scope = self.scope(self.graph.block(block_id).scope);
-        let (guard, _) = Heap::own_slot_registers(scope.facts.argument_count);
+        let (guard, entered_level) = (scope.words.own_slots)
+            .expect("internal: a scope that enters its own slots' level has words for it");
         let (none_word, _) = Heap::machine_own_slot_words();
-        let none_word = i32::try_from(none_word).expect("internal: the guard none is a small word");
-        body.macro_assembler
-            .store_physical_immediate(scope.offset + guard, none_word);
+        let small = |word: u64| {
+            i32::try_from(word).expect("internal: a dispatch or application id is a small word")
+        };
+        let macro_assembler = &mut body.macro_assembler;
+        macro_assembler.store_physical_immediate(guard, small(none_word));
+        match level {
+            EnteredLevel::Known(application) => macro_assembler.store_physical_immediate(
+                entered_level,
+                small(Heap::machine_level_word(application)),
+            ),
+            EnteredLevel::OfClass(class) => {
+                let class = self.register_of(class, use_position);
+                let word = macro_assembler.roles().integer_temporaries().left;
+                let word = macro_assembler.temporary(word);
+                macro_assembler.load_level_word(word, class);
+                macro_assembler.store_physical_register(entered_level, word);
+            }
+        }
     }
 
     /// `Node::StoreProgramCounter`: the program counter of the body's own
     /// instruction at `program_counter` -- a send or a `MakeClosure` the
     /// copy lowered without its template -- stored where the instruction's
     /// template would store it (`sends::store_program_counter`), into the
-    /// root's header
-    /// wherever the frame register stands: an inlined scope's frame node
-    /// may have left it at that scope's register 0 before the entry of a
-    /// callee the root sends without a test.
+    /// root's header.
     fn store_program_counter(body: &mut BodyAssembler, program_counter: u32) {
         debug_assert!(
             body.reifies,
-            "internal: only an optimized twin's own scope stores its program counter"
+            "internal: only code that may reify its frame stores its program counter"
         );
         let register = Heap::machine_divorce(body.argument_count).program_counter_register;
         let word = Heap::machine_program_counter_word(program_counter);
@@ -1665,34 +1708,57 @@ impl Emitter<'_> {
             .store_physical_immediate(register, word);
     }
 
-    /// `value` into the value register for an optimized twin's
-    /// `End::Return`, its frame divorced first as the interpreter's pop
-    /// divorces it (`sends::divorce_at_return`). The twin's own `Return`s
-    /// are frame nodes, whose template divorces (`build::build_inlined_copy`),
-    /// so an `End::Return` there is the `^` of a block the compile
-    /// eliminated whose home is the body's own scope: it returns from the
-    /// reified frame as surely as the frame's own return. The divorce may
+    /// `value` into the value register for the `End::Return` of code that may
+    /// reify its frame, a reified one divorced first as the interpreter's
+    /// pop divorces it (`sends::divorce_at_return`). The body's own
+    /// `Return`s are frame nodes there, whose template divorces
+    /// (`build::build_inlined_copy`), so an `End::Return` is the `^` of a
+    /// block the compile eliminated whose home is the body's own scope: it
+    /// returns from the frame as surely as the frame's own return. Where
+    /// blocks share registers with the code it is a frame node too
+    /// (`return_from_block`), so that the frame retains none here that a
+    /// block names and the code still holds elsewhere. The divorce may
     /// call a leaf, which keeps no allocatable register, so the value
-    /// waits in the frame word it was read from, `register`, the block's
-    /// own, which the interpreter's frame of the block, pushed where the
-    /// compile laid its scope, holds it in when the home's frame is
-    /// divorced -- the baseline's `Return` reads its value from its frame
-    /// word after the divorce too (`sends::return_from`). The frame register stands at the physical
-    /// register 0, as at every end that goes on nowhere.
-    fn return_divorced(body: &mut BodyAssembler, value: Register, register: u16) {
-        body.macro_assembler
-            .store_physical_register(register, value);
+    /// waits in the frame's first word that is a value's: every other value is
+    /// dead, and the leaf reads none of those words.
+    fn divorce_holding(&self, body: &mut BodyAssembler, value: Register) {
+        let word = u16::try_from(self.graph.first_free_word())
+            .expect("internal: a frame of optimized code is numbered in 16 bits");
+        body.macro_assembler.store_physical_register(word, value);
         body.macro_assembler.hold_values(&[], &[]);
+        // The leaf ends the frame: nothing goes on in it or reads its
+        // registers through the address.
+        body.macro_assembler.set_site(Site::Unrecorded);
         sends::divorce_at_return(body);
+        body.macro_assembler.set_site(Site::Undescribed);
         let leaf_result = body.macro_assembler.roles().leaf_result;
         body.macro_assembler
-            .load_physical_register(leaf_result, register);
+            .load_physical_register(leaf_result, word);
     }
 
-    /// A frame node: the write-back the allocation owes the frame there,
-    /// then the instruction by the template the baseline's arm for it
-    /// emits, with nothing held, the frame register at the register 0 of
-    /// the node's scope and the scope's facts.
+    /// The `^` at `register` of an inlined block whose home is the body's own
+    /// scope, as the frame node it is where blocks share registers with the
+    /// code (`build::build_inlined_copy`).
+    fn return_from_block(
+        &self,
+        body: &mut BodyAssembler,
+        own: &ScopeFacts,
+        register: u16,
+    ) -> Lowering {
+        let value = body.operand(register);
+        let through = body.macro_assembler.roles().leaf_result;
+        let value = body.macro_assembler.operand_in_register(value, through);
+        body.macro_assembler.set_scope_offset(0);
+        body.enter_scope(own);
+        self.divorce_holding(body, value);
+        sends::return_loaded(body);
+        Lowering::Transfer
+    }
+
+    /// A frame node: the instruction by the template the baseline's arm for
+    /// it emits, with nothing held, its registers numbered in the node's scope,
+    /// with the scope's facts, handed where each value it
+    /// reads lies and where its result goes (`BodyAssembler::operands`).
     #[expect(
         clippy::too_many_arguments,
         reason = "the node's fields, as the block's walk hands them over"
@@ -1705,34 +1771,31 @@ impl Emitter<'_> {
         scope: ScopeId,
         program_counter: u32,
         instruction: &SnapshotInstruction,
+        written: Option<(u16, ValueId)>,
         use_position: u32,
     ) {
         let (point_index, point) = self.points[&use_position];
         debug_assert_eq!(
             (point.block, point.kind),
             (block_id, PointKind::Frame { node: index }),
-            "internal: a frame node's write-back is its own"
+            "internal: a frame node's places are its own"
         );
-        // The write-back belongs to the instruction: it is what the frame
-        // owes the template.
         self.record_position(body, Some((scope, program_counter)));
-        for (_, from, slot) in &point.raw_stores {
-            body.macro_assembler.store_float(*slot, *from);
-        }
-        for (register, _, location) in &point.stores {
-            let Location::Register(from) = location else {
-                panic!("internal: a value not in its frame word is in a register");
-            };
-            body.macro_assembler
-                .store_physical_register(*register, *from);
-        }
         body.macro_assembler.hold_values(&[], &[]);
         let emitted = self.scope(scope);
         let (offset, facts, inlined) = (emitted.offset, emitted.facts, scope != ScopeId::ROOT);
-        Self::shift_to(body, offset);
-        body.macro_assembler.set_site(self.site_of(point_index));
+        let own_slots = emitted.words.own_slots;
+        body.macro_assembler.set_scope(offset, own_slots);
+        body.macro_assembler.set_site(Self::site_of(point_index));
         let own = body.enter_scope(&facts);
         body.program_counter = program_counter;
+        body.operands = (point.operands.iter())
+            .map(|(register, place)| (*register, Self::operand_at(*place)))
+            .collect();
+        body.result = written.map(|(register, value)| {
+            let place = self.allocation.location_of(value, use_position + 1);
+            (register, Self::operand_at(place))
+        });
         body.literal_row = emitted
             .snapshot
             .literal_rows
@@ -1740,9 +1803,9 @@ impl Emitter<'_> {
             .copied()
             .flatten();
         body.macro_assembler.set_program_counter(program_counter);
-        // Under the deopt stress mode the point may hand its instruction
-        // to the interpreter here, after the write-back and before the
-        // template, exactly where the template's own exits leave.
+        // Under the stress mode `FORCE_DEOPTS` the point may hand its
+        // instruction to the interpreter here, before the template, exactly
+        // where the template's own exits leave.
         body.macro_assembler
             .count_down_to_deoptimize(program_counter);
         // A template's own jump goes where the graph says: a mirror send's
@@ -1756,19 +1819,7 @@ impl Emitter<'_> {
             let label = match block.end {
                 End::FrameJump {
                     target: entered, ..
-                } if index + 1 == block.nodes.len() => {
-                    let entered = self.labels[entered.index()];
-                    // A block is entered with the frame register at the
-                    // physical register 0.
-                    if offset == 0 {
-                        entered
-                    } else {
-                        let trampoline = body.macro_assembler.assembler().label();
-                        self.trampolines
-                            .push((trampoline, i32::from(offset), entered));
-                        trampoline
-                    }
-                }
+                } if index + 1 == block.nodes.len() => self.labels[entered.index()],
                 // Only the frame node a `FrameJump` ends on jumps elsewhere:
                 // a mirror send's failure that some later change left
                 // before another node would go on after the template
@@ -1785,25 +1836,52 @@ impl Emitter<'_> {
             body.set_start(target, label);
         }
         // The one instruction whose snapshot form lacks what its arm reads,
-        // the block's code: the lean copy never reifies its frame, so its
-        // arm transfers into the baseline twin, as a lean body's does --
-        // the body's own frame's twin, which no inlined scope has: in one
-        // the interpreter makes the closure, once the exit has
-        // materialized the scopes. The optimized twin's own frame is
-        // reified, so its arm makes the closure over it, as the baseline
-        // twin's does. A transfer writes nothing of the frame but its
-        // header, so where a block the compile eliminated is live, whose
-        // registers hold `nil` for it, the exit makes it instead.
-        let eliminated = self.metadata.points[point_index].holds_eliminated_blocks();
+        // the block's code. In the body's own scope the block is made over
+        // the frame, whose object it names, which its first block makes and
+        // every later one shares (`closures::make_closure`): every register
+        // it names is in its frame word (`Node::StoreShared`), and one it
+        // copies is an operand, since the plan lets no block it eliminates
+        // lie in one of them. In an inlined scope,
+        // which has no frame of its own to reify, the interpreter makes it,
+        // once the exit has materialized the scopes.
         let lowering = match instruction {
-            SnapshotInstruction::MakeClosure { .. } if inlined || eliminated => Lowering::Exit,
+            SnapshotInstruction::MakeClosure { .. } if inlined => Lowering::Exit,
+            // A body that gives its frame an object so stays in its baseline
+            // code (`Refusal::MakesItsActivation`); one a test has optimized
+            // leaves for the interpreter.
+            SnapshotInstruction::SendMirror { primitive, .. }
+                if crate::builtins::primitive::mirror_entry(*primitive).machine_call
+                    == crate::builtins::primitive::MachineCall::OwnActivation =>
+            {
+                Lowering::Exit
+            }
             SnapshotInstruction::MakeClosure {
                 destination,
                 copied,
                 retains,
+                reads_by_reference,
+                stands_in,
                 ..
-            } if body.reifies => closures::make_closure(body, *destination, *retains, copied),
-            SnapshotInstruction::MakeClosure { .. } => closures::transfer_to_twin(body),
+            } => {
+                debug_assert!(
+                    body.reifies,
+                    "internal: code that makes a block over its frame tests for its object"
+                );
+                closures::make_closure(
+                    body,
+                    *destination,
+                    closures::MadeClosure {
+                        retains: *retains,
+                        reads_by_reference: *reads_by_reference,
+                        copied,
+                        stands_in: *stands_in,
+                    },
+                )
+            }
+            // An inlined block's `^` from the body's own frame.
+            SnapshotInstruction::NonLocalReturn { register } if inlined => {
+                self.return_from_block(body, &own, *register)
+            }
             other => lower(
                 &other
                     .unsnapshot()
@@ -1812,9 +1890,12 @@ impl Emitter<'_> {
             ),
         };
         body.finish_lowering(lowering);
+        body.operands.clear();
+        body.result = None;
         body.macro_assembler.assembler().bind(after);
+        body.macro_assembler.set_scope_offset(0);
         body.enter_scope(&own);
-        body.macro_assembler.set_site(None);
+        body.macro_assembler.set_site(Site::Undescribed);
     }
 
     fn end(
@@ -1834,12 +1915,6 @@ impl Emitter<'_> {
             }
         };
         let block = graph.block(block_id);
-        // Every block is entered with the frame register at the physical
-        // register 0; a trap leaves at its scope's, and an end that never
-        // goes on leaves it where its frame node did.
-        if !matches!(block.end, End::Trap { .. } | End::Frame) {
-            Self::shift_to(body, 0);
-        }
         match &block.end {
             End::Jump(target) => {
                 if let Some(head) = poll_target(graph, block_id) {
@@ -1847,6 +1922,13 @@ impl Emitter<'_> {
                 }
                 self.moves(body, end_definition);
                 jump_unless_next(body, &self.labels, *target);
+            }
+            End::Arrival { next: always, .. } => {
+                debug_assert!(
+                    self.allocation.moves_at(end_definition).is_empty(),
+                    "internal: neither way out of a fork enters a merge"
+                );
+                jump_unless_next(body, &self.labels, *always);
             }
             End::Branch {
                 program_counter,
@@ -1916,23 +1998,14 @@ impl Emitter<'_> {
                 site,
             } => {
                 let (point, _) = self.points[&end_use];
-                // Every `Float64` the point names raw into its slot, and
-                // every other dirty value into its frame word.
-                for (from, slot) in self.trap_raw_stores(end_use) {
-                    body.macro_assembler.store_float(slot, from);
-                }
-                let stores = self.trap_stores(end_use);
-                for (register, from) in stores {
-                    body.macro_assembler.store_physical_register(register, from);
-                }
-                self.leave_at(body, point);
+                body.macro_assembler.set_site(Self::site_of(point));
                 body.macro_assembler.trap(*program_counter, *site);
-                body.macro_assembler.set_site(None);
+                body.macro_assembler.set_site(Site::Undescribed);
             }
-            End::Return { value, register } => {
+            End::Return { value, .. } => {
                 let value = self.register_of(*value, end_use);
                 if body.reifies {
-                    Self::return_divorced(body, value, *register);
+                    self.divorce_holding(body, value);
                 } else {
                     let macro_assembler = &mut body.macro_assembler;
                     let leaf_result =
@@ -1969,9 +2042,9 @@ impl Emitter<'_> {
             End::FrameJump {
                 next: fall_through, ..
             } => {
-                // The frame node it ends with holds no value past it, so no
-                // way out owes a move: one set of moves here would serve
-                // the template's jump and the fall-through alike.
+                // Neither way enters a merge, so none owes a move: one set
+                // of moves here would serve the template's jump and the
+                // fall-through alike.
                 debug_assert!(
                     self.allocation.moves_at(end_definition).is_empty(),
                     "internal: a frame jump's ways out move nothing"
@@ -2023,19 +2096,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// Moves the frame register to the register 0 of the innermost scope
-    /// the interrupt point `point` stops in, and records the addresses of
-    /// the exit that follows with the point: the frame the exit's walk
-    /// materializes the scopes above.
-    fn leave_at(&self, body: &mut BodyAssembler, point: usize) {
-        let innermost = &self.metadata.points[point].scopes[0];
-        Self::shift_to(body, innermost.offset);
-        body.macro_assembler.set_site(self.site_of(point));
-    }
-
-    /// A back edge's count and poll, whose write-back lies on the way to
-    /// its exit alone: a loop that finds no safepoint requested stores
-    /// nothing.
+    /// A back edge's count and poll, whose exit lies out of line.
     fn back_edge(
         &mut self,
         body: &mut BodyAssembler,
@@ -2047,93 +2108,31 @@ impl Emitter<'_> {
         debug_assert_eq!(
             (point.block, point.kind),
             (block_id, PointKind::Poll),
-            "internal: a back edge's write-back is its poll's"
+            "internal: a back edge's places are its poll's"
         );
         debug_assert!(
-            self.metadata.points[point_index].scopes[0].program_counter
-                == self.graph.block(head).taint_point.1,
+            self.metadata.points[point_index].stands_at == self.graph.block(head).stands_at,
             "internal: a poll exits at its loop head"
         );
-        let stores = point
-            .stores
-            .iter()
-            .map(|(register, _, location)| match location {
-                Location::Register(from) => (*register, *from),
-                Location::FrameWord
-                | Location::EliminatedBlock(_)
-                | Location::FloatRegister(_)
-                | Location::RawSlot(_)
-                | Location::ShadowOrRawSlot(_) => {
-                    panic!("internal: a value not in its frame word is in a register")
-                }
-            })
-            .collect();
-        let raw_stores = point
-            .raw_stores
-            .iter()
-            .map(|(_, from, slot)| (*from, *slot))
-            .collect();
         let label = body.macro_assembler.assembler().label();
         body.macro_assembler.count_back_edge();
-        // The deopt stress mode's exit at a back edge is the poll's own,
-        // whose write-back lies on its way alone.
+        // `FORCE_DEOPTS`'s exit at a back edge is the poll's own.
         body.macro_assembler.count_down_to(label);
         body.macro_assembler.poll_to(label);
         let resume = body.macro_assembler.assembler().label();
         body.macro_assembler.assembler().bind(resume);
         self.polls.push(Poll {
             label,
-            stores,
-            raw_stores,
             point: point_index,
             position: end_use,
             resume,
+            head,
         });
     }
 
-    /// The stores the trap at `position` owes the frame, each from the
-    /// register its value is in.
-    fn trap_stores(&self, position: u32) -> Vec<(u16, Register)> {
-        let (_, point) = self.points[&position];
-        debug_assert!(
-            matches!(point.kind, PointKind::Trap { .. }),
-            "internal: a trap's write-back is its own"
-        );
-        point
-            .stores
-            .iter()
-            .map(|(register, _, location)| match location {
-                Location::Register(from) => (*register, *from),
-                Location::FrameWord
-                | Location::EliminatedBlock(_)
-                | Location::FloatRegister(_)
-                | Location::RawSlot(_)
-                | Location::ShadowOrRawSlot(_) => {
-                    panic!("internal: a value not in its frame word is in a register")
-                }
-            })
-            .collect()
-    }
-
-    /// The raw stores the trap at `position` owes its description, each
-    /// from the float register its value is in.
-    fn trap_raw_stores(&self, position: u32) -> Vec<(FloatRegister, u16)> {
-        // A graph without a `Float64` owes none, and is spared the lookup.
-        if self.graph.float_free {
-            return Vec::new();
-        }
-        let (_, point) = self.points[&position];
-        point
-            .raw_stores
-            .iter()
-            .map(|(_, from, slot)| (*from, *slot))
-            .collect()
-    }
-
     /// The label of the trap at `position`, which runs the instruction at
-    /// `program_counter` of `scope` again, its write-back and exit laid
-    /// out after the body (`emit_traps`), so that a guard that holds
-    /// stores nothing. Its site is `site`, or the one the scope's own
+    /// `program_counter` of `scope` again, its exit laid out after the body
+    /// (`emit_traps`). Its site is `site`, or the one the scope's own
     /// snapshot records at the instruction.
     fn trap_out_of_line(
         &mut self,
@@ -2160,8 +2159,8 @@ impl Emitter<'_> {
 
     /// The label of the exit at `position` for an allocation that found
     /// eden full, which runs the instruction at `program_counter` of
-    /// `scope` again as a trap does, its write-back the trap's, laid out
-    /// after the body (`emit_traps`); but no speculation failed, so the
+    /// `scope` again as a trap does, laid out after the body
+    /// (`emit_traps`); but no speculation failed, so the
     /// run loop counts nothing against the copy (`ExitKind::EdenFull`).
     fn eden_full_out_of_line(
         &mut self,
@@ -2170,11 +2169,21 @@ impl Emitter<'_> {
         program_counter: u32,
         scope: ScopeId,
     ) -> Label {
-        self.push_trap(body, position, program_counter, scope, TrapExit::EdenFull)
+        // Every caller asks for the label before it emits any of the node,
+        // whose operands stay where they are until its result is written.
+        let again = body.macro_assembler.assembler().label();
+        body.macro_assembler.assembler().bind(again);
+        self.push_trap(
+            body,
+            position,
+            program_counter,
+            scope,
+            TrapExit::EdenFull { again },
+        )
     }
 
-    /// Lays out, after the body, the write-back of the trap point at
-    /// `position` and `exit`, answering the label that reaches them.
+    /// Lays out, after the body, `exit` at the trap point at `position`,
+    /// answering the label that reaches it.
     fn push_trap(
         &mut self,
         body: &mut BodyAssembler,
@@ -2184,13 +2193,15 @@ impl Emitter<'_> {
         exit: TrapExit,
     ) -> Label {
         let label = body.macro_assembler.assembler().label();
-        let (point, _) = self.points[&position];
+        let (point, dirty) = self.points[&position];
+        debug_assert!(
+            matches!(dirty.kind, PointKind::Trap { .. }),
+            "internal: a trap exits at a point of its own"
+        );
         self.traps.push(Trap {
             label,
-            shift: body.macro_assembler.frame_shift(),
-            stores: self.trap_stores(position),
-            raw_stores: self.trap_raw_stores(position),
             point,
+            position,
             scope,
             program_counter,
             exit,
@@ -2199,8 +2210,10 @@ impl Emitter<'_> {
     }
 
     /// Each guard's way to its trap, and each allocation's to its exit for
-    /// a full eden: the write-back, then the exit, which runs the
-    /// instruction again in the interpreter.
+    /// a full eden, which runs the instruction again in the interpreter.
+    /// Nothing is stored on the way: the point's description says where
+    /// each value is, in a machine register as well, and the exit reads it
+    /// there (`materialize::rebuild`).
     fn emit_traps(&mut self, body: &mut BodyAssembler) {
         for trap in std::mem::take(&mut self.traps) {
             body.macro_assembler.assembler().bind(trap.label);
@@ -2211,182 +2224,175 @@ impl Emitter<'_> {
                 "internal: a trap runs again the instruction its point stops at"
             );
             self.record_position(body, Some((trap.scope, trap.program_counter)));
-            body.macro_assembler.assume_frame_shift(trap.shift);
-            for (from, slot) in trap.raw_stores {
-                body.macro_assembler.store_float(slot, from);
-            }
-            for (register, from) in trap.stores {
-                body.macro_assembler.store_physical_register(register, from);
-            }
-            self.leave_at(body, trap.point);
+            body.macro_assembler.set_site(Self::site_of(trap.point));
             match trap.exit {
                 TrapExit::Speculation { site } => {
                     body.macro_assembler.trap(trap.program_counter, site);
                 }
-                TrapExit::EdenFull => body
-                    .macro_assembler
-                    .exit(ExitKind::EdenFull, trap.program_counter),
+                TrapExit::EdenFull { again } => {
+                    let exit = body
+                        .macro_assembler
+                        .exit_naming_its_address(ExitKind::EdenFull, trap.program_counter);
+                    let resume = body.macro_assembler.assembler().label();
+                    body.macro_assembler.assembler().bind(resume);
+                    body.macro_assembler.assembler().jump(again);
+                    self.stands.push(EmittedStandingExit {
+                        exit,
+                        resume,
+                        point: trap.point,
+                        position: trap.position,
+                    });
+                }
             }
-            body.macro_assembler.set_site(None);
+            body.macro_assembler.set_site(Site::Undescribed);
         }
     }
 
-    /// Each back edge's way to its exit: the write-back, then the exit at
-    /// the loop's head, where the interpreter takes the safepoint; and
-    /// the poll's entry, where the frame goes back into the code once the
-    /// safepoint is served (`PollEntry`), for a poll whose every live
-    /// value it can restore (`metadata::poll_restores`).
+    /// Each back edge's way to its exit at the loop's head, where the
+    /// interpreter takes the safepoint; and past
+    /// all of them each head's entry (`emit_head_entries`).
     fn emit_polls(&mut self, body: &mut BodyAssembler) {
+        let mut exits = Vec::new();
         for poll in std::mem::take(&mut self.polls) {
             body.macro_assembler.assembler().bind(poll.label);
             // The poll exits in its point's innermost scope, at the loop's
-            // head, and its entry goes back in there.
+            // head.
             let innermost = &self.metadata.points[poll.point].scopes[0];
             let position = Some((innermost.scope, innermost.program_counter));
             self.record_position(body, position);
-            body.macro_assembler.assume_frame_shift(0);
-            for (from, slot) in poll.raw_stores {
-                body.macro_assembler.store_float(slot, from);
-            }
-            for (register, from) in poll.stores {
-                body.macro_assembler.store_physical_register(register, from);
-            }
-            self.leave_at(body, poll.point);
+            body.macro_assembler.set_site(Self::site_of(poll.point));
             let program_counter = self.metadata.points[poll.point].scopes[0].program_counter;
             let exit = body
                 .macro_assembler
                 .exit_naming_its_address(ExitKind::Safepoint, program_counter);
-            body.macro_assembler.set_site(None);
-            // A test's way to the exit of a poll without an entry, which
-            // only a value no restore rebuilds makes otherwise.
-            #[cfg(test)]
-            if body.macro_assembler.refuses_poll_entries() {
-                continue;
-            }
-            let Some(restores) = super::metadata::poll_restores(
+            body.macro_assembler.set_site(Site::Undescribed);
+            self.stands.push(EmittedStandingExit {
+                exit,
+                resume: poll.resume,
+                point: poll.point,
+                position: poll.position,
+            });
+            exits.push((poll.head, exit, poll.point));
+        }
+        // A test's way to the exit of a poll without an entry, which only a
+        // value no word of the frame holds makes otherwise.
+        #[cfg(test)]
+        if body.macro_assembler.refuses_poll_entries() {
+            return;
+        }
+        self.emit_head_entries(body, exits);
+    }
+
+    /// The entry of each loop's head a frame can enter at, for the polls
+    /// `exits` names by their head, their exit and their interrupt point: what
+    /// it brings (`metadata::head_restores`), then the jump to the head. The
+    /// head's own label takes the frame as the back edge leaves it.
+    fn emit_head_entries(&mut self, body: &mut BodyAssembler, exits: Vec<(BlockId, Label, usize)>) {
+        let mut heads: std::collections::BTreeMap<BlockId, Vec<(Label, usize)>> =
+            std::collections::BTreeMap::new();
+        for (head, exit, point) in exits {
+            heads.entry(head).or_default().push((exit, point));
+        }
+        let mut live = LiveBlocks::default();
+        for (head, polls) in heads {
+            // Every poll of a head stands where the head does.
+            let described = &self.metadata.points[polls[0].1];
+            let Some(restores) = super::metadata::head_restores(
                 self.graph,
                 self.allocation,
-                &self.metadata.points[poll.point],
-                poll.position,
+                described,
+                head,
+                &mut live,
             ) else {
                 continue;
             };
+            let innermost = &described.scopes[0];
+            self.record_position(body, Some((innermost.scope, innermost.program_counter)));
             let entry = body.macro_assembler.assembler().label();
             body.macro_assembler.assembler().bind(entry);
-            // The run loop enters the physical frame at its register 0,
-            // where the frame register stood at the poll, and at its
-            // return address, below which the frame's raw area goes again.
-            body.macro_assembler.assume_frame_shift(0);
-            let raw_words = body.macro_assembler.raw_words();
-            body.macro_assembler.reserve_raw_area(raw_words);
-            self.hold(body, poll.position);
+            // The run loop enters the physical frame at its register 0.
+            // The registers the values at the head lie in, its phis' among
+            // them, are no temporary's.
+            self.hold(body, self.allocation.positions.phi_definition(head));
             #[cfg(test)]
-            let rewrites_lost_words = restores.iter().any(|restore| !restore.lost.is_empty());
-            #[cfg(test)]
-            let machine_sources = restores
+            let machine_sources: Vec<u16> = restores
                 .iter()
-                .filter(|restore| restore.machine.is_some())
-                .filter_map(|restore| match restore.source {
-                    PollSource::Frame(register) => Some(register),
-                    PollSource::Word(_) | PollSource::Nil => None,
+                .filter(|restore| restore.register.is_some())
+                .filter_map(|restore| match &restore.source {
+                    HeadSource::Frame(register) => Some(*register),
+                    HeadSource::Word(_) => None,
                 })
                 .collect();
-            for restore in restores {
-                Self::restore(body, restore);
+            let through = body.macro_assembler.roles().integer_temporaries().left;
+            let through = body.macro_assembler.temporary(through);
+            for (from, into) in super::metadata::head_scope_words(self.graph, described) {
+                body.macro_assembler.load_entering_word(through, from);
+                (body.macro_assembler).store_physical_register(into, through);
             }
-            body.macro_assembler.assembler().jump(poll.resume);
-            self.poll_entries.push(EmittedPoll {
-                exit,
-                entry,
-                point: u32::try_from(poll.point)
-                    .expect("internal: a body's points are numbered in 32 bits"),
-                position: poll.position,
-                #[cfg(test)]
-                rewrites_lost_words,
-                #[cfg(test)]
-                machine_sources,
-            });
-        }
-    }
-
-    /// Emits `restore`: its value into its machine register, if it has
-    /// one, then into each frame word lost; a `Float64`'s decoded into its
-    /// float register and its raw slot (`decode_float`).
-    fn restore(body: &mut BodyAssembler, restore: super::metadata::PollRestore) {
-        if restore.decode {
-            Self::decode_float(body, &restore);
-            return;
-        }
-        let macro_assembler = &mut body.macro_assembler;
-        let held = match restore.machine {
-            Some(register) => register,
-            None => macro_assembler.temporary(macro_assembler.roles().integer_temporaries().left),
-        };
-        match restore.source {
-            PollSource::Frame(register) => macro_assembler.load_physical_register(held, register),
-            PollSource::Word(word) => macro_assembler.assembler().move_immediate(held, word),
-            PollSource::Nil => macro_assembler
+            for restore in restores {
+                Self::restore(body, &restore);
+            }
+            body.macro_assembler.stand_at_extent();
+            body.macro_assembler
                 .assembler()
-                .move_immediate(held, Immediate::NIL.bits()),
-        }
-        for register in restore.lost {
-            macro_assembler.store_physical_register(register, held);
+                .jump(self.labels[head.index()]);
+            for (exit, point) in polls {
+                self.poll_entries.push(EmittedPoll {
+                    exit,
+                    entry,
+                    point: u32::try_from(point)
+                        .expect("internal: a body's points are numbered in 32 bits"),
+                    head,
+                    #[cfg(test)]
+                    machine_sources: machine_sources.clone(),
+                });
+            }
         }
     }
 
-    /// Emits the restore of a `Float64`: its `Float`'s word, from the
-    /// frame or the constant, decoded as a float operation decodes an
-    /// operand, into its float register -- or a float scratch register
-    /// where it has none -- and stored into its raw slot where the code
-    /// holds it there. The decode cannot decline (`PollRestore::decode`):
-    /// a decline is a defect, which stops the program.
-    fn decode_float(body: &mut BodyAssembler, restore: &super::metadata::PollRestore) {
+    /// Emits `restore`: its word from the frame or its constant into the
+    /// machine register and the slot the head holds the value in; a
+    /// `Float64`'s, decoded as a float operation decodes an operand, into its
+    /// slot. The decode cannot decline (`HeadSlot::Raw`): a decline is a
+    /// defect, which stops the program.
+    fn restore(body: &mut BodyAssembler, restore: &super::metadata::HeadRestore) {
         let macro_assembler = &mut body.macro_assembler;
         let temporaries = macro_assembler.roles().integer_temporaries();
-        let (word, scratch) = (
-            macro_assembler.temporary(temporaries.left),
-            macro_assembler.temporary(temporaries.right),
-        );
-        match restore.source {
-            PollSource::Frame(register) => macro_assembler.load_physical_register(word, register),
-            PollSource::Word(bits) => macro_assembler.assembler().move_immediate(word, bits),
-            PollSource::Nil => unreachable!("internal: a Float64 is restored from a Float's word"),
+        let word = match restore.register {
+            Some(register) => register,
+            None => macro_assembler.temporary(temporaries.left),
+        };
+        let scratch = macro_assembler.temporary(temporaries.right);
+        match &restore.source {
+            HeadSource::Frame(register) => macro_assembler.load_entering_register(word, *register),
+            HeadSource::Word(bits) => macro_assembler.assembler().move_immediate(word, *bits),
         }
-        let target = restore
-            .float
-            .unwrap_or(macro_assembler.roles().float_scratch[0]);
+        let slot = match restore.slot {
+            None => return,
+            Some(HeadSlot::Word(slot)) => {
+                macro_assembler.store_physical_register(slot.0, word);
+                return;
+            }
+            Some(HeadSlot::Raw(slot)) => slot,
+        };
+        let double = macro_assembler.roles().float_scratch[0];
         let (declined, decoded) = (
             macro_assembler.assembler().label(),
             macro_assembler.assembler().label(),
         );
         macro_assembler.load_float(
             word,
-            target,
+            double,
             scratch,
             crate::jit::macro_assembler::FloatOperand::Float,
             declined,
         );
+        macro_assembler.store_float(slot, double);
         let assembler = macro_assembler.assembler();
         assembler.jump(decoded);
         assembler.bind(declined);
         assembler.trap();
         assembler.bind(decoded);
-        if let Some(slot) = restore.slot {
-            macro_assembler.store_float(slot, target);
-        }
-    }
-
-    /// Each template's jump into a block made with the frame register at
-    /// an inlined scope's register 0: the frame register moved back, then
-    /// the block.
-    fn emit_trampolines(&mut self, body: &mut BodyAssembler) {
-        for (label, shift, block) in std::mem::take(&mut self.trampolines) {
-            body.macro_assembler.assembler().bind(label);
-            self.record_position(body, None);
-            body.macro_assembler.assume_frame_shift(shift);
-            body.macro_assembler.shift_frame(-shift);
-            body.macro_assembler.assembler().jump(block);
-        }
     }
 }
 
@@ -2452,41 +2458,103 @@ mod tests {
         let mut machine = Machine::new();
         let start = machine.install(&optimized.code);
         let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
+        machine.lay_frames(snapshot.facts.argument_count, optimized.layout.extent);
         machine.run(entry, frame, 0, false, &mut (), &[]).0
     }
 
-    /// `r13 := 0; loop: r13 := r13 + 1; r14 := r13 < 1000; BranchIfTrue
-    /// r14 loop; Return r13`, each fast path's fallback an uncached send.
-    /// Registers 13 on are a method's locals past its header.
+    /// `run` of `snapshot`, which leaves its code, and what the description of
+    /// the address it left at says each register of its frame holds
+    /// (`held_at`).
+    fn run_described(
+        snapshot: &Snapshot,
+        frame: &mut [u64],
+        exit_at_every_poll: bool,
+    ) -> (MachineExit, Vec<(u16, u64)>) {
+        let mut macro_assembler = MacroAssembler::new(Abi::host());
+        macro_assembler.set_exit_at_every_poll(exit_at_every_poll);
+        let optimized = compile(
+            snapshot,
+            macro_assembler,
+            BodyRole::Method,
+            false,
+            Speculation::Traps,
+        )
+        .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+        let mut machine = Machine::new();
+        let start = machine.install(&optimized.code);
+        let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
+        machine.lay_frames(snapshot.facts.argument_count, optimized.layout.extent);
+        let (exit, block) = machine.run(entry, frame, 0, false, &mut (), &[]);
+        let left_at = block[BlockWord::ExitCodeAddress.index()] - machine.executable_address(start);
+        let held = held_at(&optimized, left_at, |word| block[word], frame);
+        (exit, held)
+    }
+
+    /// What the description of `optimized`'s code at `left_at` says each
+    /// register of the body's frame holds, each place read as the exit reads
+    /// it: a frame word, a constant or a machine register the exit stub saved
+    /// in the block.
+    fn held_at(
+        optimized: &crate::jit::optimizing::emit::OptimizedBody,
+        left_at: u64,
+        block: impl Fn(usize) -> u64,
+        frame: &[u64],
+    ) -> Vec<(u16, u64)> {
+        use crate::jit::optimizing::description::DescribedPlace;
+        use crate::jit::stubs::SavedRegisters;
+
+        let point = optimized
+            .descriptions
+            .point(u32::try_from(left_at).expect("inside the body"))
+            .expect("every address the code is left at is described");
+        point.scopes[0]
+            .registers
+            .iter()
+            .map(|(register, place)| {
+                let bits = match place {
+                    DescribedPlace::Tagged(slot) => frame[usize::from(slot.0)],
+                    DescribedPlace::Constant(bits) => *bits,
+                    DescribedPlace::Register(number) => block(SavedRegisters::word_of(*number)),
+                    other => panic!("no float is here: {other:?}"),
+                };
+                (*register, bits)
+            })
+            .collect()
+    }
+
+    /// `r14 := 0; loop: r14 := r14 + 1; r15 := r14 < 1000; BranchIfTrue
+    /// r15 loop; Return r14`, each fast path's fallback an uncached send laid
+    /// out beside it, as the compiler lays one.
+    /// Registers 14 on are a method's locals past its header.
     fn counting_loop() -> Snapshot {
         test_snapshot_with_arguments(
             vec![
-                literal(13, 0),
-                literal(15, 1),
-                literal(16, 1000),
+                literal(14, 0),
+                literal(16, 1),
+                literal(17, 1000),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 13,
-                    left: 13,
-                    right: 15,
-                    target: 7,
+                    destination: 14,
+                    left: 14,
+                    right: 16,
+                    target: 5,
                 },
+                Instruction::Jump { target: 6 },
+                test_send(14, 16, 14),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Less,
-                    destination: 14,
-                    left: 13,
-                    right: 16,
-                    target: 9,
+                    destination: 15,
+                    left: 14,
+                    right: 17,
+                    target: 8,
                 },
+                Instruction::Jump { target: 9 },
+                test_send(14, 17, 15),
                 Instruction::BranchIfTrue {
-                    register: 14,
+                    register: 15,
                     target: 3,
                 },
-                Instruction::Return { register: 13 },
-                test_send(13, 15, 13),
-                Instruction::Jump { target: 4 },
-                test_send(13, 16, 14),
-                Instruction::Jump { target: 5 },
+                Instruction::Return { register: 14 },
             ],
             0,
         )
@@ -2503,77 +2571,77 @@ mod tests {
         );
     }
 
+    // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
-    fn an_optimized_loop_writes_its_counter_back_before_its_poll_exits() {
+    fn an_optimized_loop_s_poll_says_where_its_counter_is() {
         let mut frame = [0u64; 64];
-        assert_eq!(
-            run(&counting_loop(), &mut frame, true),
-            MachineExit::Safepoint { program_counter: 3 }
-        );
-        assert_eq!(frame[13], small_integer(1), "written back");
-        assert_eq!(frame[14], boolean(true), "written back");
+        let (exit, held) = run_described(&counting_loop(), &mut frame, true);
+        assert_eq!(exit, MachineExit::Safepoint { program_counter: 3 });
+        assert!(held.contains(&(14, small_integer(1))), "{held:x?}");
+        // The condition is read before the poll and not again.
+        assert!(held.iter().all(|(register, _)| *register != 15));
+        assert_eq!(frame[14], 0, "the counter is stored nowhere");
     }
 
+    // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
-    fn an_overflow_takes_the_fallback_send_with_the_operands_in_their_frame_words() {
+    fn an_overflow_takes_the_fallback_send_which_says_where_its_operands_are() {
         let snapshot = test_snapshot_with_arguments(
             vec![
-                literal(13, SMALL_INTEGER_MAX),
+                literal(14, SMALL_INTEGER_MAX),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 14,
-                    left: 13,
-                    right: 13,
+                    destination: 15,
+                    left: 14,
+                    right: 14,
                     target: 3,
                 },
-                Instruction::Return { register: 14 },
-                test_send(13, 13, 14),
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
+                test_send(14, 14, 15),
+                Instruction::Return { register: 15 },
             ],
             0,
         );
         let mut frame = [0u64; 64];
-        frame[14] = 0x5A5A;
-        assert_eq!(
-            run(&snapshot, &mut frame, false),
-            MachineExit::Reexecute { program_counter: 3 }
+        frame[15] = 0x5A5A;
+        let (exit, held) = run_described(&snapshot, &mut frame, false);
+        assert_eq!(exit, MachineExit::Reexecute { program_counter: 3 });
+        assert!(
+            held.contains(&(14, small_integer(SMALL_INTEGER_MAX))),
+            "{held:x?}"
         );
-        assert_eq!(frame[13], small_integer(SMALL_INTEGER_MAX));
-        assert_eq!(frame[14], 0x5A5A, "the fast path wrote nothing");
+        assert_eq!(frame[15], 0x5A5A, "the fast path wrote nothing");
     }
 
     /// An operation whose fallback is the way the program takes is its
     /// send alone: on operands its fast path would answer, the code goes
     /// to the send at the fallback's own program counter, the operand
-    /// written back and the destination untouched, as the interpreter's
-    /// failing instruction leaves the frame there.
+    /// where the send's description says and the destination untouched.
     #[test]
     fn a_taken_fallback_is_sent_at_its_own_program_counter_without_the_fast_path() {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
-                literal(13, 1),
+                literal(14, 1),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 14,
-                    left: 13,
-                    right: 13,
+                    destination: 15,
+                    left: 14,
+                    right: 14,
                     target: 3,
                 },
-                Instruction::Return { register: 14 },
-                test_send(13, 13, 14),
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
+                test_send(14, 14, 15),
+                Instruction::Return { register: 15 },
             ],
             0,
         );
         snapshot.fallback_taken[1] = true;
         let mut frame = [0u64; 64];
-        frame[14] = 0x5A5A;
-        assert_eq!(
-            run(&snapshot, &mut frame, false),
-            MachineExit::Reexecute { program_counter: 3 }
-        );
-        assert_eq!(frame[13], small_integer(1), "written back for the send");
-        assert_eq!(frame[14], 0x5A5A, "no fast path wrote it");
+        frame[15] = 0x5A5A;
+        let (exit, held) = run_described(&snapshot, &mut frame, false);
+        assert_eq!(exit, MachineExit::Reexecute { program_counter: 3 });
+        assert!(held.contains(&(14, small_integer(1))), "{held:x?}");
+        assert_eq!(frame[15], 0x5A5A, "no fast path wrote it");
     }
 
     #[cfg(debug_assertions)]
@@ -2635,14 +2703,14 @@ mod tests {
             let instructions = vec![
                 Instruction::IntegerBinary {
                     operation,
-                    destination: 15,
+                    destination: 16,
                     left: 0,
                     right: 1,
                     target: 2,
                 },
-                Instruction::Return { register: 15 },
-                test_send(0, 1, 15),
-                Instruction::Return { register: 15 },
+                Instruction::Return { register: 16 },
+                test_send(0, 1, 16),
+                Instruction::Return { register: 16 },
             ];
             let optimized = test_snapshot_with_arguments(instructions.clone(), 2);
             let baseline = crate::bytecode::CompiledCode::new(
@@ -2666,6 +2734,7 @@ mod tests {
             .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
             let mut machine = Machine::new();
             let baseline_start = machine.install(&baseline_body.code);
+            machine.lay_frames(baseline.argument_count, baseline.register_count.into());
             let baseline_entry = ns_memory::CodeOffset(
                 baseline_start.0 + baseline_body.map.machine_offset(0).expect("mapped"),
             );
@@ -2695,13 +2764,13 @@ mod tests {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
                 Instruction::ReturnSlotIfFilled { own_index: 1 },
-                Instruction::LoadSelf { destination: 13 },
-                test_send(13, 13, 14),
+                Instruction::LoadSelf { destination: 14 },
+                test_send(14, 14, 15),
                 Instruction::InitializeSlot {
-                    source: 14,
+                    source: 15,
                     own_index: 1,
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ],
             0,
         );
@@ -2712,6 +2781,7 @@ mod tests {
                 entered: id,
             },
             own_slot_base: 3,
+            levels_above: 0,
             entered_level: crate::jit::optimizing::snapshot::KnownLevel {
                 word: 0x39,
                 length: 3,
@@ -2721,8 +2791,9 @@ mod tests {
     }
 
     /// `customized_lazy_getter` run on a receiver whose field 4 holds
-    /// `slot`, in an object space of its own.
-    fn run_lazy_getter(slot: u64) -> (MachineExit, [u64; 64]) {
+    /// `slot`, in an object space of its own: the exit and what each register
+    /// holds there (`held_at`), none where the code returned.
+    fn run_lazy_getter(slot: u64) -> (MachineExit, Vec<(u16, u64)>) {
         let optimized = compile(
             &customized_lazy_getter(),
             MacroAssembler::new(Abi::host()),
@@ -2743,11 +2814,19 @@ mod tests {
         );
         let start = machine.install(&optimized.code);
         let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
+        machine.lay_frames(0, optimized.layout.extent);
         let mut frame = [0u64; 64];
         frame[usize::from(crate::heap::Heap::receiver_register(0))] =
             u64::try_from(receiver).expect("small");
-        let exit = machine.run(entry, &mut frame, 0, false, &mut (), &[]).0;
-        (exit, frame)
+        let (exit, block) = machine.run(entry, &mut frame, 0, false, &mut (), &[]);
+        let held = if matches!(exit, MachineExit::Returned { .. }) {
+            Vec::new()
+        } else {
+            let left_at =
+                block[BlockWord::ExitCodeAddress.index()] - machine.executable_address(start);
+            held_at(&optimized, left_at, |word| block[word], &frame)
+        };
+        (exit, held)
     }
 
     /// A copy's lazy getter reads its slot at the fixed field its key's
@@ -2761,9 +2840,9 @@ mod tests {
                 value: small_integer(42)
             }
         );
-        let (exit, frame) = run_lazy_getter(Immediate::NIL.bits());
+        let (exit, held) = run_lazy_getter(Immediate::NIL.bits());
         assert_eq!(exit, MachineExit::Reexecute { program_counter: 2 });
-        assert_eq!(frame[13], 64, "the receiver, written back for the send");
+        assert!(held.contains(&(14, 64)), "the receiver: {held:x?}");
     }
 
     /// Every body of the corpus and of the shipped library that reads an
@@ -2859,8 +2938,8 @@ mod tests {
                 }
                 assert!(optimized.push_entry < length);
                 assert!(
-                    optimized.twin_transfers.len() <= closures,
-                    "a transfer per closure at most, an unreachable one making none"
+                    !optimized.reifies || closures > 0,
+                    "only a copy that makes a closure may reify its frame"
                 );
                 assert!(optimized.metadata.points.iter().all(|point| {
                     (point.scopes[0].program_counter as usize) < snapshot.instructions.len()
@@ -2878,7 +2957,7 @@ mod tests {
     /// eliminates both of its blocks, each passed to an inlined callee
     /// that only sends it `value:` (`TWO_ELIMINATED_BLOCKS`), which
     /// compiles with both eliminated. The corpus's synthetic feedback is
-    /// drawn by the index of each body among those of the JIT's goldens
+    /// drawn from the content of the JIT's goldens' bodies
     /// (`inlining_corpus`), so how many blocks it eliminates is no
     /// property of the compiler: the dedicated tree is.
     #[test]
@@ -2895,12 +2974,7 @@ mod tests {
             let length = u32::try_from(optimized.code.bytes.len()).expect("small");
             for (offset, point) in &optimized.sites {
                 assert!(*offset <= length);
-                let described = &optimized.metadata.points[*point as usize];
-                assert!(
-                    described.scopes.len() > 1
-                        || described.holds_eliminated_blocks()
-                        || described.holds_raw_slots()
-                );
+                assert!((*point as usize) < optimized.metadata.points.len());
             }
             optimized
         };
@@ -2935,6 +3009,45 @@ mod tests {
           )
         )
     "};
+
+    /// Annotating changes no byte of optimized code, over two bodies: one of
+    /// inlined scopes and eliminated blocks, and a loop of inlined sends that
+    /// multiply and add floats. `positions_ascend_and_cover_the_code` says it of the whole
+    /// corpus, which the commit gate leaves to GitHub.
+    #[test]
+    fn annotating_changes_no_byte_of_optimized_code() {
+        const LOOP_OF_FLOATS: &str = indoc::indoc! {"
+            class LoopOfFloats = () (
+              public half: value = (
+                ^value * 0.5
+              )
+              public run = (
+                | sum ::= 0.0. |
+                1 to: 20 do: [:index | sum:: sum + (self half: index)].
+                ^sum
+              )
+            )
+        "};
+        for source in [TWO_ELIMINATED_BLOCKS, LOOP_OF_FLOATS] {
+            let tree = crate::jit::optimizing::tree_of_run(source, "run");
+            let compiled = |annotating: bool| {
+                let mut macro_assembler = MacroAssembler::new(Abi::host());
+                macro_assembler.set_annotating(annotating);
+                crate::jit::optimizing::compile_tree(
+                    &tree,
+                    macro_assembler,
+                    role_of(&tree.root),
+                    false,
+                    Speculation::Traps,
+                )
+                .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"))
+            };
+            let (plain, listed) = (compiled(false), compiled(true));
+            assert!(plain.deepest_chain > 0, "a send is inlined");
+            assert_eq!(plain.code.bytes, listed.code.bytes);
+            assert!(plain.annotations.is_empty() && !listed.annotations.is_empty());
+        }
+    }
 
     /// A listing's positions cover the code: annotated, every tree of the
     /// inlining corpus lists a position at its first byte, then one at
@@ -3003,36 +3116,36 @@ mod tests {
         assert!(inlined_positions > 0, "the corpus inlines");
     }
 
-    /// `r15 := r0 + r1. r16 := r15 < r2. ^r16`, each operation's fallback
+    /// `r17 := r0 + r1. r18 := r17 < r2. ^r18`, each operation's fallback
     /// an uncached send, whose site `unrun` records as never run.
     fn add_then_compare(unrun: bool) -> Snapshot {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 15,
+                    destination: 17,
                     left: 0,
                     right: 1,
-                    target: 3,
+                    target: 2,
                 },
+                Instruction::Jump { target: 3 },
+                test_send(0, 1, 17),
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Less,
-                    destination: 16,
-                    left: 15,
+                    destination: 18,
+                    left: 17,
                     right: 2,
                     target: 5,
                 },
-                Instruction::Return { register: 16 },
-                test_send(0, 1, 15),
-                Instruction::Jump { target: 1 },
-                test_send(15, 2, 16),
-                Instruction::Return { register: 16 },
+                Instruction::Jump { target: 6 },
+                test_send(17, 2, 18),
+                Instruction::Return { register: 18 },
             ],
             3,
         );
         if unrun {
             unrun_site(&mut snapshot, 0, 0);
-            unrun_site(&mut snapshot, 1, 1);
+            unrun_site(&mut snapshot, 3, 1);
         }
         snapshot
     }
@@ -3061,25 +3174,27 @@ mod tests {
         assert_eq!(tag_tests(&add_then_compare(true), Speculation::None), 4);
     }
 
-    /// A trap goes where the fallback would: the frame written back, the
-    /// destination untouched, and the exit naming the instruction to run
-    /// again and the site the speculation rested on.
+    /// A trap goes where the fallback would: every register the frame needs
+    /// where the description says, the destination untouched, and the exit
+    /// naming the instruction to run again and the site the speculation
+    /// rested on. Nothing is stored on the way.
+    // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
-    fn an_overflow_whose_fallback_never_ran_traps_with_the_frame_written_back() {
+    fn an_overflow_whose_fallback_never_ran_traps_with_the_frame_described() {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
-                literal(13, SMALL_INTEGER_MAX),
-                Instruction::LoadSelf { destination: 14 },
+                literal(14, SMALL_INTEGER_MAX),
+                Instruction::LoadSelf { destination: 15 },
                 Instruction::IntegerBinary {
                     operation: IntegerOperation::Add,
-                    destination: 15,
-                    left: 13,
-                    right: 13,
+                    destination: 16,
+                    left: 14,
+                    right: 14,
                     target: 4,
                 },
-                Instruction::Return { register: 15 },
-                test_send(13, 13, 15),
-                Instruction::Return { register: 15 },
+                Instruction::Return { register: 16 },
+                test_send(14, 14, 16),
+                Instruction::Return { register: 16 },
             ],
             0,
         );
@@ -3087,20 +3202,25 @@ mod tests {
         let mut frame = [0u64; 64];
         let receiver = usize::from(crate::heap::Heap::receiver_register(0));
         frame[receiver] = 0x40;
-        frame[15] = 0x5A5A;
+        frame[16] = 0x5A5A;
+        frame[14] = 0x5A5A;
+        let (exit, held) = run_described(&snapshot, &mut frame, false);
         assert_eq!(
-            run(&snapshot, &mut frame, false),
+            exit,
             MachineExit::Trap {
                 program_counter: 2,
                 site: 5
             }
         );
-        assert_eq!(frame[13], small_integer(SMALL_INTEGER_MAX), "written back");
-        assert_eq!(frame[14], 0x40, "written back");
-        assert_eq!(frame[15], 0x5A5A, "the fast path wrote nothing");
+        assert!(
+            held.contains(&(14, small_integer(SMALL_INTEGER_MAX))),
+            "{held:x?}"
+        );
+        assert_eq!(frame[14], 0x5A5A, "the way out stores nothing");
+        assert_eq!(frame[16], 0x5A5A, "the fast path wrote nothing");
         // On operands it answers, it answers.
         snapshot.instructions[0] =
-            SnapshotInstruction::of_unclosed(&literal(13, 20)).expect("a literal");
+            SnapshotInstruction::of_unclosed(&literal(14, 20)).expect("a literal");
         let mut frame = [0u64; 64];
         assert_eq!(
             run(&snapshot, &mut frame, false),
@@ -3124,12 +3244,12 @@ mod tests {
                     register: 0,
                     target: 4,
                 },
-                literal(15, 1),
-                Instruction::Return { register: 15 },
-                literal(15, 2),
-                Instruction::Return { register: 15 },
-                test_send(0, 0, 15),
-                Instruction::Return { register: 15 },
+                literal(16, 1),
+                Instruction::Return { register: 16 },
+                literal(16, 2),
+                Instruction::Return { register: 16 },
+                test_send(0, 0, 16),
+                Instruction::Return { register: 16 },
             ],
             1,
         );
@@ -3155,28 +3275,85 @@ mod tests {
         );
     }
 
-    /// A send never executed is not made: its block writes the frame back
-    /// and traps at it.
+    /// A send never executed is not made: its block traps at it, its
+    /// arguments where the description says.
+    // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
-    fn a_send_never_executed_traps_with_its_arguments_written_back() {
+    fn a_send_never_executed_traps_with_its_arguments_described() {
         let mut snapshot = test_snapshot_with_arguments(
             vec![
-                literal(13, 7),
-                test_send(13, 13, 14),
-                Instruction::Return { register: 14 },
+                literal(14, 7),
+                test_send(14, 14, 15),
+                Instruction::Return { register: 15 },
             ],
             0,
         );
         unrun_site(&mut snapshot, 1, 2);
         let mut frame = [0u64; 64];
+        let (exit, held) = run_described(&snapshot, &mut frame, false);
         assert_eq!(
-            run(&snapshot, &mut frame, false),
+            exit,
             MachineExit::Trap {
                 program_counter: 1,
                 site: 2
             }
         );
-        assert_eq!(frame[13], small_integer(7), "written back");
+        assert!(held.contains(&(14, small_integer(7))), "{held:x?}");
+    }
+
+    /// A send's arguments -- one the frame's caller laid, one the code
+    /// computed, a constant and one twice -- are each stored once, into the
+    /// frame's last words, where its callee reads them, and the slots the
+    /// interpreter would place them on are written by nothing.
+    // spec: vm.machine.raw-area
+    #[test]
+    fn an_argument_is_stored_once_where_its_callee_reads_it() {
+        const PLACED: u16 = 20;
+        let mut snapshot = test_snapshot_with_arguments(
+            vec![
+                literal(16, 7),
+                Instruction::SendPublic {
+                    selector: crate::Symbol::NEW,
+                    receiver_register: 0,
+                    argument_base: PLACED,
+                    argument_sources: vec![1],
+                    destination: 17,
+                    call_site: crate::bytecode::CallSite { number: 0 },
+                },
+                Instruction::SendPublic {
+                    selector: crate::Symbol::intern("one:two:three:four:"),
+                    receiver_register: 0,
+                    argument_base: PLACED,
+                    argument_sources: vec![1, 17, 16, 17],
+                    destination: 17,
+                    call_site: crate::bytecode::CallSite { number: 1 },
+                },
+                Instruction::Return { register: 17 },
+            ],
+            2,
+        );
+        snapshot.feedback_base = FeedbackBase::from_raw(0);
+        crate::jit::optimizing::ran_site(&mut snapshot, 1, 0);
+        crate::jit::optimizing::ran_site(&mut snapshot, 2, 1);
+        for abi in [Abi::Aapcs64, Abi::Windows64, Abi::SystemV] {
+            crate::jit::macro_assembler::frame_stores::take();
+            let optimized = compile(
+                &snapshot,
+                MacroAssembler::new(abi),
+                BodyRole::Method,
+                false,
+                Speculation::Traps,
+            )
+            .unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+            let stored = crate::jit::macro_assembler::frame_stores::take();
+            let extent = u16::try_from(optimized.layout.extent).expect("a small frame");
+            let stores_of = |word: u16| stored.iter().filter(|each| **each == word).count();
+            let handed: Vec<usize> = (extent - 4..extent).map(stores_of).collect();
+            // The first send's one argument lies in the last word too.
+            assert_eq!(handed, [1, 1, 1, 2], "{abi:?}: {stored:?}");
+            let on_the_slots: Vec<usize> = (PLACED..PLACED + 4).map(stores_of).collect();
+            assert_eq!(on_the_slots, [0; 4], "{abi:?}: {stored:?}");
+        }
     }
 
     /// Every body of the corpus and of the shipped library, every site
@@ -3213,12 +3390,12 @@ mod tests {
                 Instruction::SendPublic {
                     selector: crate::Symbol::intern(selector),
                     receiver_register: 0,
-                    argument_base: 20,
+                    argument_base: 21,
                     argument_sources: arguments,
-                    destination: 14,
+                    destination: 16,
                     call_site: crate::bytecode::CallSite { number: 0 },
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 16 },
             ],
             2,
         );
@@ -3271,6 +3448,7 @@ mod tests {
         }
         let start = machine.install(&optimized.code);
         let entry = ns_memory::CodeOffset(start.0 + optimized.push_entry);
+        machine.lay_frames(tree.root.facts.argument_count, optimized.layout.extent);
         let mut frame = [0u64; 64];
         frame[0] = first;
         frame[1] = second;

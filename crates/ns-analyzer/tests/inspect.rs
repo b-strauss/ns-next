@@ -20,7 +20,7 @@ fn inspect_reports_the_sections_symbols_and_mixins_of_an_image() {
     let (ok, out, error) = ns_next_analyzer(&["inspect".as_ref(), image.as_os_str()]);
     assert!(ok, "{error}");
 
-    assert!(out.contains("format version 1"), "{out}");
+    assert!(out.contains("format version 2"), "{out}");
     assert!(!out.contains("stateless"), "{out}");
     assert!(out.contains("start: yes"), "{out}");
     assert!(out.contains("modules: 1"), "{out}");

@@ -1005,8 +1005,8 @@ pub struct MirrorEntry {
     /// How many arguments `reported` takes, counted once when the table is
     /// built rather than on every mirror send that checks its arguments.
     leaf_arity: usize,
-    /// How machine code runs the row (`MachineCall`): `Exit` unless the
-    /// row's leaf was read and found leaf-safe.
+    /// How machine code runs the row, said for each by the constructor its row
+    /// stands in (`Row`).
     pub machine_call: MachineCall,
 }
 
@@ -1031,11 +1031,41 @@ pub enum MachineCall {
     /// in range -- in machine code and calls the row's leaf for every
     /// other, so that the row's failures stay the leaf's.
     Stub(RowStub),
-    /// Through an exit: the interpreter runs the send. Every row's
-    /// default, and the only call for a row whose leaf answers a step
-    /// other than a value, reads or changes an activation, or depends on
-    /// a safepoint the send's return reaches.
-    Exit,
+    /// By a call the sender waits for as it waits for any callee, with every
+    /// compiled frame standing (`jit::operations`): a row that reads frames,
+    /// writes a register of one or gives one an object, and answers a value,
+    /// or declines before it changed anything. It runs no Newspeak code,
+    /// pushes nothing and collects nothing, as a leaf-safe row; but where
+    /// that one may read no frame, this one has the frames it reads made
+    /// readable first (`jit::held`), which takes a sender that is described
+    /// at its call.
+    Standing,
+    /// As `Standing`, for a row that may end in an unwind, to an activation or
+    /// out of the run: the run loop carries the unwind on, the compiled frames
+    /// still standing, so that those it passes are popped where they lie
+    /// (`jit::operations::leaves_for_the_unwind`). The row has run by then and
+    /// is not run again, so that it may have an effect before it ends so, as a
+    /// write has that finds the output closed.
+    Unwinding,
+    /// In the code itself: `currentActivation`, which gives the frame that
+    /// asks for it its object and so runs only in code that divorces the
+    /// frame, as a `MakeClosure` does (`jit::closures::own_activation`).
+    OwnActivation,
+    /// As `Standing`, for a row that runs a block or sends a message: where its
+    /// leaf answers an activation to push, that is pushed above the compiled
+    /// frames as a callee without machine code is, and returns into the code
+    /// that called the row (`jit::interpreted_calls::RowCall`). Nothing is
+    /// changed before the push, and a value, which a message may answer alone,
+    /// is the call's.
+    Pushing,
+    /// Once machine code has left, its topmost frame made the interpreter's and
+    /// those below it standing: the run loop runs the row and goes on in the
+    /// frame's machine code behind it (`Resumption::AtARow`). For a row that
+    /// reads or writes every frame, changes the program, and so frees code that
+    /// frames stand in, compiles a module, which takes more of the native stack
+    /// than machine code leaves free, or asks for a collection, which is due
+    /// before its value goes on.
+    ByTheLoop,
 }
 
 impl MachineCall {
@@ -1044,6 +1074,20 @@ impl MachineCall {
     /// or without.
     pub fn is_leaf_safe(self) -> bool {
         matches!(self, MachineCall::Leaf | MachineCall::Stub(_))
+    }
+
+    /// Whether a `SendMirror` of the row is a call whose callee would lie on
+    /// its argument slots (`MachineCall::Standing`, `Unwinding`, `Pushing`):
+    /// the return address lies where that callee's header would begin, so that
+    /// a body keeps nothing there across it (`leftovers::taint_start`).
+    pub(crate) fn lies_on_the_slots(self) -> bool {
+        match self {
+            MachineCall::Standing | MachineCall::Unwinding | MachineCall::Pushing => true,
+            MachineCall::Leaf
+            | MachineCall::Stub(_)
+            | MachineCall::OwnActivation
+            | MachineCall::ByTheLoop => false,
+        }
     }
 }
 
@@ -1185,37 +1229,78 @@ impl MirrorEntry {
     }
 }
 
-const fn mirror(
+/// A row whose way out of machine code is yet to be said, which one of the
+/// constructors below does: the table takes no row without it, so that none has
+/// one by default.
+#[derive(Clone, Copy)]
+struct Row {
     selector: &'static str,
     reported: &'static str,
     primitive: Primitive,
-) -> MirrorEntry {
-    MirrorEntry {
+}
+
+impl Row {
+    const fn called(self, machine_call: MachineCall) -> MirrorEntry {
+        MirrorEntry {
+            selector: self.selector,
+            reported: self.reported,
+            primitive: self.primitive,
+            leaf_arity: crate::symbol::selector_arity(self.reported),
+            machine_call,
+        }
+    }
+}
+
+const fn mirror(selector: &'static str, reported: &'static str, primitive: Primitive) -> Row {
+    Row {
         selector,
         reported,
         primitive,
-        leaf_arity: crate::symbol::selector_arity(reported),
-        machine_call: MachineCall::Exit,
     }
 }
 
-/// `entry`, run by machine code through the leaf shim
-/// (`MachineCall::Leaf`): only for a row whose leaf was read and found
-/// leaf-safe; the comment above each use says why it is.
-const fn leaf(entry: MirrorEntry) -> MirrorEntry {
-    MirrorEntry {
-        machine_call: MachineCall::Leaf,
-        ..entry
-    }
+/// `row`, run by the run loop once machine code has left
+/// (`MachineCall::ByTheLoop`).
+const fn by_the_loop(row: Row) -> MirrorEntry {
+    row.called(MachineCall::ByTheLoop)
 }
 
-/// `entry`, leaf-safe as `leaf` makes it, and run through `stub` where it
-/// is a method's fast path (`MachineCall::Stub`).
-const fn stubbed(entry: MirrorEntry, stub: RowStub) -> MirrorEntry {
-    MirrorEntry {
-        machine_call: MachineCall::Stub(stub),
-        ..entry
-    }
+/// `row`, run by machine code through the leaf shim (`MachineCall::Leaf`): only
+/// for a row whose leaf was read and found leaf-safe; the comment above each
+/// use says why it is.
+const fn leaf(row: Row) -> MirrorEntry {
+    row.called(MachineCall::Leaf)
+}
+
+/// `row`, called by machine code with its frames standing
+/// (`MachineCall::Standing`): only for a row whose leaf was read and found to
+/// answer a value or to decline before it changed anything, and to read no
+/// frame before it is readable.
+const fn standing(row: Row) -> MirrorEntry {
+    row.called(MachineCall::Standing)
+}
+
+/// `row`, called as `standing` has it, which may end in an unwind the run loop
+/// carries on (`MachineCall::Unwinding`).
+const fn unwinding(row: Row) -> MirrorEntry {
+    row.called(MachineCall::Unwinding)
+}
+
+/// `row`, called as `standing` has it, which may push an activation above the
+/// compiled frames (`MachineCall::Pushing`).
+const fn pushing(row: Row) -> MirrorEntry {
+    row.called(MachineCall::Pushing)
+}
+
+/// `row`, which has code of its own (`MachineCall::OwnActivation`).
+const fn in_its_own_code(row: Row) -> MirrorEntry {
+    row.called(MachineCall::OwnActivation)
+}
+
+/// `row`, leaf-safe as `leaf` makes it, and run through `stub` where it is a
+/// method's fast path (`MachineCall::Stub`).
+const fn stubbed(row: Row, stub: RowStub) -> MirrorEntry {
+    row.called(MachineCall::Stub(stub))
 }
 
 /// The complete leaf table the VM mirror answers (`docs/design/core-library.md`,
@@ -1287,21 +1372,28 @@ pub const MIRROR: &[MirrorEntry] = &[
         "hash",
         Primitive::Value(ValuePrimitive::Hash),
     )),
-    mirror(
+    // Leaf: looks the asked method up along the class chain and counts its
+    // slots, raises for a slot no initializer reached, or declines; allocates
+    // and writes nothing (`builtins::value`).
+    leaf(mirror(
         "valueSlotCount:asking:of:ifFail:",
         "slotCountAsking:of:",
         Primitive::Value(ValuePrimitive::SlotCount),
-    ),
-    mirror(
+    )),
+    // Leaf: as `valueSlotCount:asking:of:ifFail:`, and reads one slot; an
+    // index outside the range raises before anything is read.
+    leaf(mirror(
         "value:slotAt:asking:of:ifFail:",
         "slotAt:asking:of:",
         Primitive::Value(ValuePrimitive::SlotAt),
-    ),
-    mirror(
+    )),
+    // Leaf: decides what `valueHash:ifFail:` does with one value and draws no
+    // identity hash. Not constant: a String's hash reads the String.
+    leaf(mirror(
         "valueHashUnfolds:ifFail:",
         "hashUnfolds",
         Primitive::Value(ValuePrimitive::HashUnfolds),
-    ),
+    )),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
     // (`builtins::numbers`).
@@ -1789,44 +1881,46 @@ pub const MIRROR: &[MirrorEntry] = &[
         "replaceFrom:to:with:startingAt:",
         Primitive::Collection(CollectionPrimitive::Replace),
     )),
-    mirror(
+    // Pushing, as the three below: it answers the block to activate, or
+    // declines for what is none, changing nothing (`builtins::block`).
+    pushing(mirror(
         "blockValue:ifFail:",
         "value",
         Primitive::Block(BlockPrimitive::Value),
-    ),
-    mirror(
+    )),
+    pushing(mirror(
         "block:value:ifFail:",
         "value:",
         Primitive::Block(BlockPrimitive::Value),
-    ),
-    mirror(
+    )),
+    pushing(mirror(
         "block:value:value:ifFail:",
         "value:value:",
         Primitive::Block(BlockPrimitive::Value),
-    ),
-    mirror(
+    )),
+    pushing(mirror(
         "block:value:value:value:ifFail:",
         "value:value:value:",
         Primitive::Block(BlockPrimitive::Value),
-    ),
+    )),
     // Leaf: reads a closure's parameter count (`builtins::block`).
     leaf(mirror(
         "blockNumArgs:ifFail:",
         "numArgs",
         Primitive::Block(BlockPrimitive::ArgumentCount),
     )),
-    // Exits, never leaves: `platform.rs`'s `write_standard_output` says
-    // why; `the_transcript_rows_leave_machine_code_through_an_exit` pins it.
-    mirror(
+    // Never leaves: `platform.rs`'s `write_standard_output` says why;
+    // `the_transcript_rows_hand_over_how_they_ended` pins it.
+    unwinding(mirror(
         "transcript:show:ifFail:",
         "show:",
         Primitive::Platform(PlatformPrimitive::Show),
-    ),
-    mirror(
+    )),
+    unwinding(mirror(
         "transcriptNewLine:ifFail:",
         "newLine",
         Primitive::Platform(PlatformPrimitive::NewLine),
-    ),
+    )),
     // A row's index never reaches an artifact -- `SendMirror` has no wire tag
     // and a decoded method carries no fast path -- so a row may be removed;
     // new rows are appended all the same, so a diff shows what was added.
@@ -1865,63 +1959,73 @@ pub const MIRROR: &[MirrorEntry] = &[
         "superclass",
         Primitive::Behavior(BehaviorPrimitive::Superclass),
     )),
-    mirror(
+    in_its_own_code(mirror(
         "currentActivation:ifFail:",
         "currentActivation",
         Primitive::Activation(ActivationPrimitive::Current),
-    ),
-    mirror(
+    )),
+    // Standing, as the five after it: each has the frame its subject names
+    // made readable before it reads it, and the handler search each it passes
+    // (`builtins::activation`).
+    standing(mirror(
         "activationSender:ifFail:",
         "sender",
         Primitive::Activation(ActivationPrimitive::Sender),
-    ),
-    mirror(
+    )),
+    standing(mirror(
         "activationMethodName:ifFail:",
         "methodName",
         Primitive::Activation(ActivationPrimitive::MethodName),
-    ),
-    mirror(
+    )),
+    standing(mirror(
         "activationNextHandler:ifFail:",
         "nextHandler",
         Primitive::Activation(ActivationPrimitive::NextHandler),
-    ),
-    mirror(
+    )),
+    standing(mirror(
         "activationHandlerClass:ifFail:",
         "handlerClass",
         Primitive::Activation(ActivationPrimitive::HandlerClass),
-    ),
-    mirror(
+    )),
+    standing(mirror(
         "activation:handlerActive:ifFail:",
         "handlerActive:",
         Primitive::Activation(ActivationPrimitive::SetHandlerActive),
-    ),
-    mirror(
+    )),
+    unwinding(mirror(
         "activation:returnValue:ifFail:",
         "returnValue:",
         Primitive::Activation(ActivationPrimitive::ReturnValue),
-    ),
-    mirror(
+    )),
+    unwinding(mirror(
         "activationRestart:ifFail:",
         "restart",
         Primitive::Activation(ActivationPrimitive::Restart),
-    ),
-    mirror(
+    )),
+    // Leaf: walks the subject's class chain and compares mixins, and answers a
+    // Boolean, or declines for an argument that is no class and for a future,
+    // writing nothing and reading no activation (`builtins::activation`).
+    leaf(mirror(
         "object:inheritsMixinOf:ifFail:",
         "inheritsMixinOf:",
         Primitive::Activation(ActivationPrimitive::InheritsMixinOf),
-    ),
-    mirror(
+    )),
+    unwinding(mirror(
         "terminate:selector:receiver:description:ifFail:",
         // Named with its three arguments, since a row's arity is counted
         // from its reported selector; it raises no error text of its own.
         "terminateSelector:receiver:description:",
         Primitive::Activation(ActivationPrimitive::Terminate),
-    ),
-    mirror(
+    )),
+    // Pushing: it decides the message's send, which may push a method's, a
+    // block's or a factory's activation or answer a value. A send that would do
+    // anything else is left to the interpreter before it is decided
+    // (`builtins::message::decide_for_machine_code`).
+    pushing(mirror(
         "message:sendTo:ifFail:",
         "sendTo:",
         Primitive::Message(MessagePrimitive::SendTo),
-    ),
+    )),
     // Leaf: reads or allocates an Array, and stores into one, through the
     // write barrier, only once the index or the range is checked, so that a
     // decline and every error write nothing (`builtins::collections`). Its
@@ -1934,25 +2038,31 @@ pub const MIRROR: &[MirrorEntry] = &[
         ),
         RowStub::ArrayNew,
     ),
-    mirror(
+    // Leaf: looks a name up among the instances recorded, or declines.
+    leaf(mirror(
         "moduleInstanceNamed:ifFail:",
         // Unary: the module's name is the row's subject.
         "moduleInstanceNamed",
         Primitive::Module(ModulePrimitive::InstanceNamed),
-    ),
-    mirror(
+    )),
+    // By the loop: it decodes or compiles a whole module and resolves a
+    // pending breakpoint in it, which frees machine code (`builtins::module`).
+    by_the_loop(mirror(
         "shippedModuleClassNamed:ifFail:",
         // Unary: the module's name is the row's subject.
         "shippedModuleClassNamed",
         Primitive::Module(ModulePrimitive::ClassNamed),
-    ),
-    mirror(
+    )),
+    // Leaf: declines before it records, then names the module and the classes
+    // it has built in the shipped world's tables, which no machine code reads;
+    // once a module, its cost the module's classes.
+    leaf(mirror(
         "recordShippedModule:ifFail:",
         // Unary: the instance the module's factory answered is the row's
         // subject.
         "recordShippedModule",
         Primitive::Module(ModulePrimitive::Record),
-    ),
+    )),
     // Leaf: each of the five reads or writes only its future's two fields,
     // through the write barrier, allocates nothing and pushes nothing, and
     // declines -- for a non-future, or `TakeOver` for a future that is not
@@ -2104,11 +2214,12 @@ pub const MIRROR: &[MirrorEntry] = &[
         "parse:",
         Primitive::Float(FloatPrimitive::Parse),
     )),
-    mirror(
+    // Leaf: reads the host's clock.
+    leaf(mirror(
         "clockMonotonicNanoseconds:ifFail:",
         "currentMonotonicNanoseconds",
         Primitive::Platform(PlatformPrimitive::MonotonicNanoseconds),
-    ),
+    )),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
     // (`builtins::numbers`). Its stub answers two `SmallInteger`s whose
@@ -2637,14 +2748,16 @@ pub const MIRROR: &[MirrorEntry] = &[
         "asFloat",
         Primitive::Number(NumberPrimitive::AsFloat),
     )),
-    mirror(
+    // Leaf: notes that the program has made a future, in the word machine code
+    // reads at each test for one, and declines nothing.
+    leaf(mirror(
         "futureMade:ifFail:",
         // Unary: the new future is the row's subject, as the future is
         // `futureState:ifFail:`'s. It never fails, so the selector names
         // what the program sent.
         "computing",
         Primitive::Future(FuturePrimitive::Made),
-    ),
+    )),
     // Leaf: reads or allocates a ByteArray, and writes its bytes only once
     // every index, range and value is checked, so that a decline and every
     // error write nothing (`builtins::bytes`).
@@ -3259,11 +3372,13 @@ pub const MIRROR: &[MirrorEntry] = &[
         "at:put:",
         Primitive::Weak(WeakPrimitive::ElementAtPut),
     )),
-    mirror(
+    // By the loop: the collection it asks for has run before its value goes on
+    // (`builtins::weak`'s `collect`).
+    by_the_loop(mirror(
         "garbageCollect:ifFail:",
         "garbageCollect",
         Primitive::Weak(WeakPrimitive::Collect),
-    ),
+    )),
     // Reported `isValue`, no kernel selector: a row's arity is its
     // reported selector's and this leaf takes its subject alone. Its one
     // error, the refusal of an instance under construction, names the
@@ -3324,117 +3439,127 @@ pub const MIRROR: &[MirrorEntry] = &[
         "finalizer:",
         Primitive::Weak(WeakPrimitive::EphemeronSetFinalizer),
     )),
-    mirror(
+    // Leaves, the reads of classes, mixins and objects down to
+    // `reflectionSymbolText:ifFail:`: each declines for a subject of another
+    // shape before it allocates, and allocates at most its answer and the one
+    // reified mixin there is of a mixin, which runs nothing. Those that answer
+    // a list, a name or a source cost what that is long
+    // (`builtins::reflection`).
+    leaf(mirror(
         "reflectionMixinOf:ifFail:",
         "mixin",
         Primitive::Reflection(ReflectionPrimitive::MixinOf),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionIsMetaclass:ifFail:",
         "isMeta",
         Primitive::Reflection(ReflectionPrimitive::IsMetaclass),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionEnclosingObjectOf:ifFail:",
         "enclosingObject",
         Primitive::Reflection(ReflectionPrimitive::EnclosingObjectOf),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionSlotNamesOf:ifFail:",
         "slots",
         Primitive::Reflection(ReflectionPrimitive::SlotNamesOf),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionSlotOf:named:ifFail:",
         "getSlot:",
         Primitive::Reflection(ReflectionPrimitive::SlotNamed),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinName:ifFail:",
         "name",
         Primitive::Reflection(ReflectionPrimitive::MixinName),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinIsMeta:ifFail:",
         "isMeta",
         Primitive::Reflection(ReflectionPrimitive::MixinIsMeta),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinEnclosing:ifFail:",
         "enclosingMixin",
         Primitive::Reflection(ReflectionPrimitive::MixinEnclosing),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinInstanceSide:ifFail:",
         "instanceMixin",
         Primitive::Reflection(ReflectionPrimitive::MixinInstanceSide),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinClassSide:ifFail:",
         "classMixin",
         Primitive::Reflection(ReflectionPrimitive::MixinClassSide),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinSlots:ifFail:",
         "slots",
         Primitive::Reflection(ReflectionPrimitive::MixinSlots),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinMethods:ifFail:",
         "methods",
         Primitive::Reflection(ReflectionPrimitive::MixinMethods),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinNested:ifFail:",
         "nestedClasses",
         Primitive::Reflection(ReflectionPrimitive::MixinNested),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinAccess:ifFail:",
         "accessModifier",
         Primitive::Reflection(ReflectionPrimitive::MixinAccess),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixin:methodSource:ifFail:",
         "methodSource:",
         Primitive::Reflection(ReflectionPrimitive::MethodSource),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinSource:ifFail:",
         "source",
         Primitive::Reflection(ReflectionPrimitive::MixinSource),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionMixinIsShipped:ifFail:",
         "isShipped",
         Primitive::Reflection(ReflectionPrimitive::MixinIsShipped),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionObject:identicalTo:ifFail:",
         "==",
         Primitive::Reflection(ReflectionPrimitive::Identical),
-    ),
-    mirror(
+    )),
+    leaf(mirror(
         "reflectionSymbolText:ifFail:",
         "asString",
         Primitive::Reflection(ReflectionPrimitive::SymbolText),
-    ),
+    )),
     // Reported `forwardIdentityTo:`, no kernel selector: a row's arity is
     // its reported selector's, this leaf takes the subject and one
     // argument, and it raises nothing whose text the selector would name.
-    mirror(
+    //
+    // By the loop: it rewrites every frame's words and ends all optimized code.
+    by_the_loop(mirror(
         "elementsOf:forwardIdentityToElementsOf:ifFail:",
         "forwardIdentityTo:",
         Primitive::Reflection(ReflectionPrimitive::ForwardIdentity),
-    ),
+    )),
     // Reported `checkEdit:`, no kernel selector, for the forward's
     // reason: the subject and one argument, and no error raised whose
     // text names it.
-    mirror(
+    //
+    // By the loop: it parses and compiles a module.
+    by_the_loop(mirror(
         "reflectionMixin:checkEdit:ifFail:",
         "checkEdit:",
         Primitive::Reflection(ReflectionPrimitive::CheckEdit),
-    ),
+    )),
     // Leaf: reads a class object's name, application, enclosing object or
     // superclass, allocating at most the name's String (`builtins::behavior`).
     leaf(mirror(
@@ -3453,42 +3578,44 @@ pub const MIRROR: &[MirrorEntry] = &[
         "exceptionUnhandled",
         Primitive::Activation(ActivationPrimitive::ExceptionUnhandled),
     )),
-    // An exit: it answers the handler of the `on:do:` activation, its
-    // argument, which it reads off that activation, and so is no leaf.
-    // The search reads the handler through it, so that reporting the
-    // catch costs no send of its own.
-    mirror(
+    // Standing: it answers the handler of the `on:do:` activation, its
+    // argument, which it reads off that activation. The search reads the
+    // handler through it, so that reporting the catch costs no send of its
+    // own. With a debugger attached the interpreter runs it, whose next
+    // safepoint the stop is taken at (`jit::operations`).
+    standing(mirror(
         "exceptionCaught:at:ifFail:",
         "exceptionCaughtAt:",
         Primitive::Activation(ActivationPrimitive::ExceptionCaught),
-    ),
-    // An exit, as `value`'s rows: it activates the block, with the
+    )),
+    // Pushing, as `value`'s rows: it activates the block, with the
     // elements of an Array as its arguments (`builtins::block`).
-    mirror(
+    pushing(mirror(
         "block:valueWithArguments:ifFail:",
         "valueWithArguments:",
         Primitive::Block(BlockPrimitive::ValueWithArguments),
-    ),
+    )),
     // The install's three rows, reported by no kernel selector, for the
     // forward's reason: the subject, the entries, and the arguments of
-    // each, and no error raised whose text names them. No leaf: the
-    // commit allocates migrated instances and forwards them, and the
-    // clause's row activates a clause body.
-    mirror(
+    // each, and no error raised whose text names them. By the loop: the first
+    // two parse and compile modules, the clause's row then activates a clause
+    // body, and the commit changes classes, frees code and forwards the
+    // instances it migrated.
+    by_the_loop(mirror(
         "reflectionPrepareInstall:ifFail:",
         "prepareInstall",
         Primitive::Reflection(ReflectionPrimitive::PrepareInstall),
-    ),
-    mirror(
+    )),
+    by_the_loop(mirror(
         "reflectionInstall:evaluateClause:epoch:ifFail:",
         "evaluateClause:epoch:",
         Primitive::Reflection(ReflectionPrimitive::EvaluateClause),
-    ),
-    mirror(
+    )),
+    by_the_loop(mirror(
         "reflectionInstall:commitEpoch:superclasses:ifFail:",
         "commitEpoch:superclasses:",
         Primitive::Reflection(ReflectionPrimitive::CommitInstall),
-    ),
+    )),
 ];
 
 const _: () = assert!(MIRROR.len() <= u16::MAX as usize + 1);
@@ -3566,16 +3693,16 @@ mod tests {
 
     /// A transcript write that finds the standard output closed answers a
     /// termination once and drops every later write, so machine code must
-    /// hand the send to the interpreter through an exit: a leaf's
-    /// termination would make the interpreter run the send again, which
-    /// would be dropped, and the run would go on writing to nobody.
+    /// hand that termination over: a leaf's would make the interpreter run the
+    /// send again, which would be dropped, and the run would go on writing to
+    /// nobody.
     #[test]
-    fn the_transcript_rows_leave_machine_code_through_an_exit() {
+    fn the_transcript_rows_hand_over_how_they_ended() {
         for selector in ["transcript:show:ifFail:", "transcriptNewLine:ifFail:"] {
             let primitive = mirror_primitive_named(selector).expect("row exists");
             assert_eq!(
                 mirror_entry(primitive).machine_call,
-                MachineCall::Exit,
+                MachineCall::Unwinding,
                 "{selector}"
             );
         }

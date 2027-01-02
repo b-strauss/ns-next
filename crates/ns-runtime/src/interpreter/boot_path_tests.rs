@@ -8,13 +8,18 @@
 //! acts in every boot here too, and its schedule starts afresh at each
 //! boot's end.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::compiler::Lowering;
 use crate::jit::JitStatistics;
 use crate::shipped_code::ShippedCodePath;
+use crate::trace_events::{BytecodeListing, Listing, Printing, TraceSettings};
 use crate::types::SourceOrigin;
-use crate::{HostResult, HostSignal, Interpreter, Root, Symbol};
+use crate::{
+    HostResult, HostSignal, Interpreter, Root, StressMode, Symbol, TraceCategories, TraceEvent,
+    TraceFilter, TraceSink,
+};
 
 /// A program that builds two of the lazily built shipped modules in its
 /// run -- the collections and the mirrors -- allocates past a few
@@ -66,67 +71,16 @@ const PROGRAM: &str = indoc::indoc! {"
     )
 "};
 
-/// The stress modes a test switches on for one interpreter after its boot,
-/// each through its setter, beside whatever mode the environment asks for.
-/// The wide, exit and install stress modes have no schedule and no setter
-/// a run could start differently from, and are left to the environment.
-#[derive(Clone, Copy, Debug)]
-enum Mode {
-    Plain,
-    Moves,
-    Caches,
-    Collect,
-    Scavenge,
-    Suspend,
-    Zone,
-    Pause,
-    Breakpoints,
-    Step,
-    Jit,
-    Optimize,
-    Deopt,
-    Invalidate,
-    Switch,
-}
-
-const MODES: [Mode; 15] = [
-    Mode::Plain,
-    Mode::Moves,
-    Mode::Caches,
-    Mode::Collect,
-    Mode::Scavenge,
-    Mode::Suspend,
-    Mode::Zone,
-    Mode::Pause,
-    Mode::Breakpoints,
-    Mode::Step,
-    Mode::Jit,
-    Mode::Optimize,
-    Mode::Deopt,
-    Mode::Invalidate,
-    Mode::Switch,
-];
-
-impl Mode {
-    fn switch_on(self, interpreter: &mut Interpreter) {
-        match self {
-            Mode::Plain => {}
-            Mode::Moves => interpreter.set_stress_moves(true),
-            Mode::Caches => interpreter.set_stress_caches(true),
-            Mode::Collect => interpreter.set_stress_collect(true),
-            Mode::Scavenge => interpreter.set_stress_scavenge(true),
-            Mode::Suspend => interpreter.set_stress_suspend(true),
-            Mode::Zone => interpreter.set_stress_zone(true),
-            Mode::Pause => interpreter.set_stress_pause(true),
-            Mode::Breakpoints => interpreter.set_stress_breakpoints(true),
-            Mode::Step => interpreter.set_stress_step(true),
-            Mode::Jit => interpreter.set_jit_stress(true),
-            Mode::Optimize => interpreter.set_optimize_stress(true),
-            Mode::Deopt => interpreter.set_deopt_stress(true),
-            Mode::Invalidate => interpreter.set_invalidate_stress(true),
-            Mode::Switch => interpreter.set_switch_stress(true),
-        }
-    }
+/// The stress modes the test switches on for one interpreter after its boot,
+/// none first, beside whatever mode the environment asks for. The two decided
+/// per process are left to the environment.
+fn modes() -> impl Iterator<Item = Option<StressMode>> {
+    std::iter::once(None).chain(
+        StressMode::ALL
+            .into_iter()
+            .filter(|mode| !matches!(mode, StressMode::ExitLoops | StressMode::WidenInstructions))
+            .map(Some),
+    )
 }
 
 /// What a run lets a program or a test see: the boot's world before the
@@ -151,43 +105,28 @@ fn expect_ok(result: HostResult, step: &str) -> Root {
     }
 }
 
-/// What each stress mode counts: the move stress mode's safepoints, the
-/// moves and collections' compactions made, which a boot's own advance,
-/// and each schedule's firings.
+/// What each stress mode counts, and what else a test asks of the modes:
+/// `MOVE_OBJECTS`'s safepoints, the steps ended, and the moves and collections'
+/// compactions made, which a boot's own advance. `WIDEN_INSTRUCTIONS`'s count
+/// is the thread's, each of whose interpreters here runs alone, and holds the
+/// shipped code's decoder to building the bodies the compiler builds, none
+/// twice.
 fn stress_counts(interpreter: &mut Interpreter) -> Vec<(&'static str, usize)> {
-    vec![
+    let mut counts = vec![
         ("move safepoints", interpreter.stress_safepoints()),
         ("moves", interpreter.moves() as usize),
-        ("collections", interpreter.stress_collections()),
-        ("scavenges", interpreter.stress_scavenges()),
-        ("suspensions", interpreter.stress_suspensions()),
-        ("zone compactions", interpreter.stress_zone_compactions()),
-        ("pauses", interpreter.stress_pauses()),
-        ("steps", interpreter.stress_steps()),
         ("steps ended", interpreter.stress_steps_ended()),
-        ("breakpoint hits", interpreter.stress_breakpoint_hits()),
-        ("cache invalidations", interpreter.cache_invalidations()),
-    ]
+    ];
+    counts.extend(
+        StressMode::ALL
+            .into_iter()
+            .map(|mode| (mode.name(), interpreter.stress_count(mode))),
+    );
+    counts
 }
 
-/// Boots by `path`, runs `PROGRAM` under `mode` and observes it.
-fn observe(path: ShippedCodePath, mode: Mode) -> Observation {
-    let mut interpreter = Interpreter::bootstrap_on(Lowering::Optimized, path);
-    let booted = interpreter.enter(|mutator| mutator.heap.history_independent_state());
-    // A mode the environment asks for acted in the boot; its schedule
-    // counts from here.
-    assert_eq!(
-        stress_counts(&mut interpreter)
-            .iter()
-            .filter(|(name, _)| *name != "moves")
-            .map(|(_, count)| count)
-            .sum::<usize>(),
-        0,
-        "{path:?}: every stress schedule starts afresh at the boot's end"
-    );
-    // A small eden, so that the run scavenges.
-    interpreter.set_scavenge_threshold(64 * 1024);
-    mode.switch_on(&mut interpreter);
+/// Loads `PROGRAM`, runs it and answers what it answered.
+fn run_program(interpreter: &mut Interpreter) -> String {
     let module = ns_syntax::parse(PROGRAM).expect("the program parses");
     let origin = SourceOrigin::File(std::path::PathBuf::from("boot_path.ns"));
     let Ok(resolved) = crate::resolve(module, Rc::from(PROGRAM), origin) else {
@@ -204,7 +143,30 @@ fn observe(path: ShippedCodePath, mode: Mode) -> Observation {
         ),
         "BootPath run:",
     );
-    let answer = interpreter.enter(|mutator| mutator.heap().describe(mutator.fetch(&answer)));
+    interpreter.enter(|mutator| mutator.heap().describe(mutator.fetch(&answer)))
+}
+
+/// Boots by `path`, runs `PROGRAM` under `mode` and observes it.
+fn observe(path: ShippedCodePath, mode: Option<StressMode>) -> Observation {
+    let mut interpreter = Interpreter::bootstrap_on(Lowering::Optimized, path);
+    let booted = interpreter.enter(|mutator| mutator.heap.history_independent_state());
+    // A mode the environment asks for acted in the boot; its schedule
+    // counts from here.
+    assert_eq!(
+        stress_counts(&mut interpreter)
+            .iter()
+            .filter(|(name, _)| *name != "moves")
+            .map(|(_, count)| count)
+            .sum::<usize>(),
+        0,
+        "{path:?}: every stress schedule starts afresh at the boot's end"
+    );
+    // A small eden, so that the run scavenges.
+    interpreter.set_scavenge_threshold(64 * 1024);
+    if let Some(mode) = mode {
+        interpreter.set_stress(mode, true);
+    }
+    let answer = run_program(&mut interpreter);
     let heap = interpreter.enter(|mutator| mutator.heap.history_independent_state());
     let stress = stress_counts(&mut interpreter);
     let mut jit = interpreter.jit_statistics();
@@ -221,10 +183,96 @@ fn observe(path: ShippedCodePath, mode: Mode) -> Observation {
 
 /// Observes a boot by each path in `paths`, one after another on a thread
 /// of their own, whose symbol numbers start afresh.
-fn observe_on_a_new_thread(paths: [ShippedCodePath; 2], mode: Mode) -> Vec<Observation> {
+fn observe_on_a_new_thread(
+    paths: [ShippedCodePath; 2],
+    mode: Option<StressMode>,
+) -> Vec<Observation> {
     std::thread::spawn(move || paths.map(|path| observe(path, mode)).into())
         .join()
         .unwrap_or_else(|_| panic!("{mode:?}: a run panicked"))
+}
+
+/// Keeps every bytecode listing it receives.
+struct Listings(Rc<RefCell<Vec<BytecodeListing>>>);
+
+impl TraceSink for Listings {
+    fn event(&mut self, _event: &TraceEvent) {}
+
+    fn listing(&mut self, listing: &Listing) {
+        if let Listing::Bytecode(listing) = listing {
+            self.0.borrow_mut().push(listing.clone());
+        }
+    }
+}
+
+/// Every bytecode listing of a boot by `path` and a run of `PROGRAM`, the
+/// shipped modules' among them.
+fn listed_after(path: ShippedCodePath) -> Vec<BytecodeListing> {
+    let mut interpreter = Interpreter::bootstrap_on(Lowering::Optimized, path);
+    let listings = Rc::new(RefCell::new(Vec::new()));
+    interpreter.set_trace(
+        TraceSettings {
+            categories: TraceCategories::default(),
+            filter: TraceFilter::everything(),
+            printing: Printing {
+                bytecode: true,
+                ..Printing::default()
+            },
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Listings(Rc::clone(&listings))),
+    );
+    run_program(&mut interpreter);
+    drop(interpreter);
+    Rc::try_unwrap(listings)
+        .expect("the interpreter held the sink")
+        .into_inner()
+}
+
+/// `--print-bytecode` lists the same bodies in the same order, numbered
+/// alike, after either boot, whichever ran first on the thread.
+// spec: vm.compiler.boot-path-invisible
+#[test]
+fn the_bytecode_is_listed_alike_after_either_boot_path() {
+    if !both_boots_are_possible("the_bytecode_is_listed_alike_after_either_boot_path") {
+        return;
+    }
+    let listed = |paths: [ShippedCodePath; 2]| {
+        std::thread::spawn(move || paths.map(listed_after))
+            .join()
+            .expect("both runs end")
+    };
+    let (embedded, source) = (ShippedCodePath::Embedded, ShippedCodePath::Source);
+    let [first, second] = listed([embedded, source]);
+    let [third, fourth] = listed([source, embedded]);
+    assert!(first.len() > 500, "{} bodies", first.len());
+    for other in [second, third, fourth] {
+        for (position, (one, another)) in first.iter().zip(&other).enumerate() {
+            assert_eq!(one, another, "listing {position}");
+        }
+        assert_eq!(first.len(), other.len());
+    }
+}
+
+/// Whether a boot can take either path here; says why not where `test`
+/// compares nothing.
+fn both_boots_are_possible(test: &str) -> bool {
+    if !crate::shipped_code::usable(crate::shipped_code::embedded()) {
+        eprintln!(
+            "{test} compared nothing: the embedded shipped code is missing or stale, so no boot \
+             can decode it; run `cargo xtask shipped-code`"
+        );
+        return false;
+    }
+    if crate::compiler::primitive_method::disabled() {
+        eprintln!(
+            "skipped: NS_NEXT_NO_PRIMITIVE_METHODS=1 is set, under which no boot decodes the \
+             embedded shipped code"
+        );
+        return false;
+    }
+    true
 }
 
 /// Under every stress mode a test can switch on, the program runs alike
@@ -240,23 +288,11 @@ fn observe_on_a_new_thread(paths: [ShippedCodePath; 2], mode: Mode) -> Vec<Obser
 // spec: vm.compiler.boot-path-invisible
 #[test]
 fn a_run_is_the_same_after_either_boot_path() {
-    if !crate::shipped_code::usable(crate::shipped_code::embedded()) {
-        eprintln!(
-            "a_run_is_the_same_after_either_boot_path compared nothing: the embedded \
-             shipped code is missing or stale, so no boot can decode it; run \
-             `cargo xtask shipped-code`"
-        );
-        return;
-    }
-    if crate::compiler::primitive_method::disabled() {
-        eprintln!(
-            "skipped: NS_NEXT_NO_PRIMITIVE_METHODS=1 is set, under which no boot decodes the \
-             embedded shipped code"
-        );
+    if !both_boots_are_possible("a_run_is_the_same_after_either_boot_path") {
         return;
     }
     let (embedded, source) = (ShippedCodePath::Embedded, ShippedCodePath::Source);
-    for mode in MODES {
+    for mode in modes() {
         let mut observations = observe_on_a_new_thread([embedded, source], mode);
         observations.extend(observe_on_a_new_thread([source, embedded], mode));
         let first = &observations[0];

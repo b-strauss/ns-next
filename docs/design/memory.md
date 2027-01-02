@@ -59,7 +59,7 @@
 > or writes by address lies at a fixed offset of one aligned reservation
 > at a random base, the cage, a region the system does not take back
 > whole staying claimed until the cage is released ("The cage"). The
-> collector's pre-pass nils what a frame does not read before it writes
+> collector's pre-pass drops what a frame does not read before it writes
 > it -- a callee's leftovers and an inlined block's registers outside the
 > body's inlined lifetimes -- before it traces the frame ("What the
 > collector traces").
@@ -198,9 +198,10 @@ write. A register access is now a slice index into an owned `Vec`. Over
 16.4–16.8 ms after** — about 15%. The rest of the cost of an activation nothing
 captures — a `Vec` apiece for its arguments and temporaries, and a heap entry
 — went with the activation stack. A reified activation takes one object in
-the space, its frame object, allocated with room for its whole register file, into
-which it copies its registers on return — which, since closure conversion,
-only an activation whose block can still reach them by reference does. [execution.md](execution.md) has both:
+the space, its frame object of ten fields; its registers are kept past its
+return — which, since closure conversion, only an activation whose block can
+still reach them by reference does — in fields of that object or in an
+`Array`. [execution.md](execution.md) has both:
 "Lifecycle" for when the registers are copied, "What the activation stack
 moved" for the figures.
 
@@ -245,9 +246,9 @@ id of the heap that minted it, and every accessor in `heap.rs` that takes a
 handle asserts the two match. The check of an `ActivationReference` also
 compares a generation, because a stack offset is reused as soon as its frame
 is popped. An `ObjectReference` or a `FrameReference` also carries the heap's
-move epoch, which the same check compares ("The move stress mode" below). In
-a release build neither the fields nor the checks exist, and a handle is
-exactly its 64-bit offset, a `NonZeroU64`, so an `Option` of a handle is one
+move epoch, which the same check compares ("The stress mode `MOVE_OBJECTS`"
+below). In a release build neither the fields nor the checks exist, and a handle
+is exactly its 64-bit offset, a `NonZeroU64`, so an `Option` of a handle is one
 word too (`a_handle_and_an_optional_handle_are_one_word`, `heap.rs`, a
 release-build test). The offset is never 0 (`r[vm.handle.never-zero]`): the
 first object starts at byte 16 ("The object space").
@@ -483,18 +484,19 @@ safepoint of the run loop (`r[vm.heap.collection-only-at-safepoint]`).
 `vm::run` polls one at every switch
 to another activation — a push, or a caller resumed — and at every backward
 jump, so every call and every loop iteration passes one, a loop that makes no
-send included; a forward jump does not poll. Across a safepoint `run`
-holds `FrameRegisters` — the running `ActivationReference`, its
-`Rc<CompiledCode>`, its `program_counter`, its `FeedbackBase` and its
-`RegisterBase` — and no handle the collector would move: each stretch of
-instructions between two safepoints is an entry of its own, and the
-safepoint is outside every one, so the compiler refuses anything else ("The
-brand" below); every live value is in a register
-on the activation stack or in one of the places "What the collector traces"
-below lists. A send's arguments are read in its slots, on the activation
-stack, while it is decided and pushed ([execution.md](execution.md), "No
-re-entry from Rust"), so the step state keeps no argument buffer that
-would have to be empty there.
+send included; a forward jump does not poll. Machine code that finds a request
+at its own poll goes back to the run loop for it, its frames standing where a
+collection is all that is asked for ([execution.md](execution.md), "Frames stand
+through a collection"). Across a safepoint `run` holds `FrameRegisters` — the
+running `ActivationReference`, its `Rc<CompiledCode>`, its `program_counter`,
+its `FeedbackBase` and its `RegisterBase` — and no handle the collector would
+move: each stretch of instructions between two safepoints is an entry of its
+own, and the safepoint is outside every one, so the compiler refuses anything
+else ("The brand" below); every live value is in a register on the activation
+stack or in one of the places "What the collector traces" below lists. A send's
+arguments are read in its slots, on the activation stack, while it is decided
+and pushed ([execution.md](execution.md), "No re-entry from Rust"), so the step
+state keeps no argument buffer that would have to be empty there.
 
 The one other place a collection is sound is between entries, where only
 roots hold values and no step is running: `Interpreter::collect_now`
@@ -519,15 +521,15 @@ elsewhere, and their right-hand column is what that costs their runtime code:
 Allocation as a collection point is rejected. Every allocating Rust path — each
 native, the compiler, the image decoder with its maps of placeholders — would
 have to root what it holds across every allocation, which is the burden V8 and
-HotSpot's runtime carry with handles and verifiers; and a JIT would need a
-stack map at every inline allocation and could not keep a handle in a register
-across one. HotSpot affords it for Java code only because its JIT emits the
-maps, and ns-next's Rust code has none. What the run-loop placement costs is
-overshoot: a request made during a step waits for the next safepoint, so the
-heap can pass its threshold by what one step allocates. A large object going
-straight to the old space and eden's reserve past its scavenge threshold
-absorb that, as they do in Cog and Primordial Soup, and an allocation that
-finds even the reserve spent goes old ("Generations").
+HotSpot's runtime carry with handles and verifiers; ns-next's Rust code has no
+maps, which HotSpot's JIT emits for Java code. Optimized code has one at each
+allocation it makes inline, by which its frame stands while the run loop
+collects. What the run-loop placement costs is overshoot: a request made during
+a step waits for the next safepoint, so the heap can pass its threshold by what
+one step allocates. A large object going straight to the old space and eden's
+reserve past its scavenge threshold absorb that, as they do in Cog and
+Primordial Soup, and an allocation that finds even the reserve spent goes old
+("Generations").
 
 **The poll** (in `vm::run_stretch`, forced inline into `vm::run`) is one
 compare with zero of the request word the heap owns
@@ -841,89 +843,217 @@ check").
 - The activation stack, every tagged word of `[0, top)`: every frame's
   header -- its receiver, `current_class`, the closure object or class its
   kind's operand names, the frame object it is married to, and numbers
-  the tracer passes over -- and its registers, with no stack map. The
-  words above the top are not traced, and
-  no push or pop writes a scratch register: a push writes its frame's
-  header and named locals only, a pop nothing, and a push laid on its
-  sender's slots never lowers the top, so a sender's registers past a
-  shorter callee stay below it ([execution.md](execution.md),
-  "Representation"). A word below the top may so be one a callee or a
-  popped frame left, and the pre-pass below nils each before the trace
-  reads it (`r[vm.activation.dead-registers-nilled]`,
+  the tracer passes over -- and its registers, with no stack map; of the
+  compiled frames that stand above it, what their maps name (below). The words
+  above the top are not traced, and no push or pop writes a scratch register: a
+  push writes its frame's header and named locals only, a pop nothing, and a
+  push laid on its sender's slots never lowers the top, so a sender's registers
+  past a shorter callee stay below it ([execution.md](execution.md),
+  "Representation"). A word below the top may so be one a callee or a popped
+  frame left, and the pre-pass below drops each before the trace reads it
+  (`r[vm.activation.dead-registers-nilled]`,
   `r[vm.activation.top-at-window-end]`), so that it neither keeps an object
-  alive nor names one a
-  collection moved meanwhile. The trace is `Heap::trace_stack`, in
-  `heap.rs`, where `ActivationStack`'s fields are private.
+  alive nor names one a collection moved meanwhile. The trace is
+  `Heap::trace_stack`, in `heap.rs`, where `ActivationStack`'s fields are
+  private.
+
+  Compiled frames that stand through the collection lie above the interpreter's
+  (`r[vm.machine.standing-frames]`). The trace begins with the words
+  `jit::standing::describe` marked in them, and with the machine registers saved
+  at their poll, and passes over every other word, their return addresses and
+  the raw doubles of their raw areas among them (`heap/standing.rs`,
+  `trace_standing`; [execution.md](execution.md), "Frames stand through a
+  collection"). What follows is of the interpreter's frames below, whose first
+  lets go of the arguments of the stretch's outermost one as of any callee's.
+
+  Compiled frames may stand further down too, between frames of the
+  interpreter's, where an exit left them ([execution.md](execution.md), "The
+  interpreter runs above standing frames"). `jit::standing::describe_held` marks
+  their words before the collection and `forget_held` forgets them after it. The
+  walk meets such a stretch at the frame above it (`trace_standing_below`),
+  whose arguments are the slots of the stretch's topmost frame: one is traced
+  where either needs it and dropped where neither does. Then it goes on with the
+  interpreter's frame below. The words that a frame's record lists, which name its
+  scopes' objects and the classes kept for them, are marked with its own. A
+  collection takes one step for each frame on the
+  stack, whichever stands. While a debugger keeps every variable, a frame of
+  baseline code is asked as `Tainted` below too.
 
   Every trace of the stack -- the scavenge, marking, and every forward
   (`forward_everything`: a compaction's, a stress move's, the bulk
   forward's) -- walks the frames from the top by their caller words and,
   in a pre-pass over each frame before it traces the frame's words,
-  writes `dead_register`'s word into every register the frame does not
-  read before writing it. That is
-  what `bytecode::leftovers` finds tainted before the program counter the
-  frame's header stores ([compiler.md](compiler.md), "What a callee
-  leaves"): for the top frame the instruction it runs next, which the run
-  loop writes back as it leaves for the safepoint; for every other the
-  instruction it stopped at, which stored its own index before it handed
-  control on -- a send, which the frame resumes after, an instruction
-  that met an unresolved future, which it runs again, or an instruction
-  that raised an error, below whose `signal` the frame stays while the
-  handler runs (`tainted_at`'s doc comment names each write). To that
-  set the registers of every inlined block whose temporaries live in no
-  stretch of the body's inlined lifetimes at that program counter are
-  added (`leftovers::with_ended_temporaries`;
-  `r[bytecode.register.inlined-lifetimes]`): an evaluation that ended
-  keeps nothing alive, as a real block's returned activation keeps
-  nothing ([compiler.md](compiler.md), "Control-flow inlining"). A frame
-  whose callee lies on its slots stopped at that send, which taints every
-  register from its slot end, so it loses as well every register from
-  there to its own window's end. A
-  word inside the window of a frame above is left to that frame, a word at
-  or past the top to none, and a frame's arguments and header are never
-  written: a callee's arguments are its sender's slots. Each body keeps
-  the sets the pre-pass asked of it, by program counter
-  (`leftovers::TaintedSets`), so a frame costs a lookup and its writes;
-  the analysis runs once per body and program counter, at the first
-  collection that finds a frame there, after a `check` of the body, since
-  the shipped code is decoded unverified and an answer for a body `check`
-  refuses would nil live registers. The stack is walked once: a frame
-  whose set is kept is nilled as the walk meets it and then traced --
-  its words but those of the windows above, which the frames above
-  traced and no frame below writes -- and one whose set is missing is
-  deferred with the windows above it that reach into its own; after the
-  walk the missing sets are filled body by body, each body's from one
-  pass, so a collection analyses a body once however many frames run
-  it, and the deferred frames are nilled against the windows recorded
-  for them and traced. Last, as a net, a word below the top in no
-  frame's window would be traced as it lies; none is, since the bottom
-  frame starts at 0 and the top is always some live frame's window end
-  -- a push raises it to its frame's, a pop gives back the top its frame
-  was pushed at -- and a debug build refuses one. A deferred frame costs
-  the walk a `DeferredFrame` of 72 bytes, its body and program counter
-  among the missing ones, 16, and at most one recorded claim, 16, since
-  at most one merged window above reaches into a frame -- one not laid
-  on its sender's slots starts at the top, at or past every window end
-  below it, so what reaches in lies on the slots, merged: at most 104
-  bytes, freed when the trace ends, no more than the 13 header words the
-  frame has of its own on the stack. The first collection of a
-  101,000-frame recursion, every frame deferred, holds about 10.5 MB of
-  it for the length of the trace. The walk keeps the set it looked up
-  last, so a frame of the same body at the same program counter as the
-  frame above it -- a deep recursion's frames -- costs the reads of its
-  header, its writes and its trace, no lookup. Nilling and tracing in
-  one walk loads each frame's header lines once per trace: a separate
-  pre-pass, a walk of its own before a linear trace of `[0, top)`,
-  loaded them twice and cost a 99,000-frame recursion under about 30
-  scavenges 3.4% of its run, which the one walk removes. It is the only
-  guard: no push or pop writes the registers it nils. A full collection
-  runs it twice, in its marking's trace and in its forwarding's, which
-  is idempotent on purpose. A frame object traced as
-  it lies takes no such register either: a suspension copies the frame's
-  registers less those the pre-pass would nil, a divorce its named ones
-  only. In a debug build the word it writes is `Word::DEAD_REGISTER`,
-  which every tracer passes over and an instruction's read refuses
-  ([execution.md](execution.md), "Representation").
+  writes `Word::DEAD_REGISTER` into every register the frame needs no
+  more: a variable past its last read
+  (`r[runtime.memory.variable-lifetime]`), what a callee or a popped frame
+  left, and an ended evaluation's temporary. `bytecode::leftovers` answers
+  which those are ([compiler.md](compiler.md), "What a body still needs"),
+  by the program counter the frame's header stores and by one of these
+  questions (`leftovers::Asked`, chosen by `ActivationStack::asks`):
+
+  - `Before`, for the top frame, whose program counter is the instruction
+    it runs next, which the run loop writes back as it leaves for the
+    safepoint, and for a frame below something that is no callee
+    delivering to it -- a future's `resolve`, after which the instruction
+    runs again, an unwind block, an evaluation: what the instruction reads
+    is kept.
+  - `InSend`, for a frame whose callee delivers to it (its continuation is
+    `Continuation::Deliver`, a nil word): the callee has the arguments, so
+    what the send alone read is dropped, and so is the destination.
+  - Each in a second form, `retaining`, for a frame whose
+    `retains_registers` flag is set, which drops nothing the body's blocks
+    name by reference and lists it apart (`Answer::shared`; "What a block
+    names is the block's"). The form is chosen per activation, since two
+    frames at one program counter can differ in it.
+  - `Tainted`, for every frame while a debugger keeps every variable
+    (`Heap::keeps_every_variable`) or an evaluation runs above one of them
+    (`Heap::set_evaluation_runs`), whose block reads the stopped frame by
+    reference without any body saying so, or while a block one made may be
+    held still (`Heap::note_evaluated_blocks`): only leftovers and ended
+    temporaries are dropped.
+
+  A callee's arguments are its sender's slots, one word for two frames, so
+  neither can decide one alone: the walk leaves the arguments of the frame
+  it has just met to the next frame down (`CalleeArguments`), which drops
+  such a word only where both sets hold it. A frame whose callee lies on
+  its slots loses as well every register from the callee's header to its
+  own window's end. A word inside the window of a frame above is left to
+  that frame, and a frame's header is never written.
+
+  Each body keeps the answers the pre-pass asked of it, by program counter
+  and question (`leftovers::RegisterSets`), so a frame costs a lookup and
+  its writes. A body the analysis refused, or found past its bounds, is
+  remembered as such and never weighed again. The answers are given only
+  after a `check` of the body, since the shipped code is decoded unverified
+  and an answer for a body `check` refuses would drop live registers. The
+  stack is walked once, each frame dropped and traced as the walk meets it
+  -- its words but those of the windows above, which the frames above
+  traced and no frame below writes. At the first frame whose answer is
+  missing, one look down the rest of the stack collects every missing
+  question, and each body is answered in one pass each way for all of its
+  own (`fill_missing_sets`), so a collection analyses a body once however
+  many frames run it. The look holds 16 bytes for
+  each run of frames that ask the same missing question, freed before the
+  walk goes on: at most 1.6 MB for 101,000 frames, a seventh of the
+  14 header words each of them has on the stack. Last, as a net, a word
+  below the top in no frame's window would be traced as it lies; none is,
+  since the bottom frame starts at 0 and the top is always some live
+  frame's window end -- a push raises it to its frame's, a pop gives back
+  the top its frame was pushed at -- and a debug build refuses one. The
+  walk keeps the answer it looked up last, so a frame of the same body at
+  the same program counter as the frame above it -- a deep recursion's
+  frames -- costs the reads of its header, its writes and its trace, no
+  lookup. Dropping and tracing in one walk loads each frame's header lines
+  once per trace: a separate pre-pass, a walk of its own before a linear
+  trace of `[0, top)`, loaded them twice and cost a 99,000-frame recursion
+  under about 30 scavenges 3.4% of its run, which the one walk removes. It
+  is the only guard: no push or pop writes the registers it drops. A full
+  collection runs it twice, in its marking's trace and in its
+  forwarding's, which is idempotent on purpose.
+
+  What an optimizing compile holds of answers over all the bodies it
+  snapshots and every step of its graph is bounded as one body's are
+  ([compiler.md](compiler.md), "What a body still needs"). What the bodies
+  of a heap keep of them is bounded over all of them (`leftovers::KeptSets`),
+  at most five questions an instruction, each 40 bytes and 4 a range. A body
+  all of whose questions fit `ANSWER_LIMIT`, 2^23 ranges or 32 MiB, however
+  its registers lie, keeps its answers for good, as every compiled body does
+  with a few hundred bytes. A crafted body of thousands of registers may not
+  fit: the forward pass's answers alone can come to hundreds of millions of
+  ranges, and none can be cut short, since a tainted register left out may
+  be a stale handle. All such bodies share one `ANSWER_LIMIT`: where the
+  walk needs a set of one and there is no room, the sets of all of them go,
+  and those of the next frames that run any of them are filled, as many as
+  fit, the walk looking no further (`fill_missing_sets`). Asking again costs
+  a pass over each of those bodies for as many questions as fit, never
+  memory. Since an image can bring any number of bodies that do fit, what is
+  kept for good comes to one `ANSWER_LIMIT` as well, and a body that finds
+  too little of it left shares the others' room from then on; no program
+  comes near it, since every body of the goldens, the corpus, `benchmarks/`
+  and the core library, asked at every instruction as a snapshot asks, holds
+  less than half of it together (`every_body_there_is_fits_one_compile`).
+
+  A body also keeps its answers for the optimizing compiles that look at it, in
+  a form of their own (`JitSlot::dead_sets`; `snapshot::DeadSets`): 4 bytes a
+  range and 8 an instruction. They are counted, before they are kept, in the
+  same room as what is held for good (`KeptSets::keep_dead_sets`), and a body
+  that finds too little of it left keeps none, so that each compile finds them
+  afresh, which costs a pass over the body and changes no answer. A debugger's
+  attachment forgets them and gives their room back, the death of the body does
+  not, as with every kept answer. Those of all 118,292 bodies of the goldens,
+  the corpus, `benchmarks/` and the core library under both lowerings, in one
+  heap, take 4.7 million of the room's 8.4 million entries of 4 bytes. A run
+  that optimizes more than that, the bodies long dead counted, keeps none for
+  the later ones. Of the benchmark programs, each run once at the harness's
+  default size, CD keeps the most, 95 KiB for 179 bodies; Havlak keeps 36 KiB,
+  DeltaBlue 33 KiB, the others at most 16 KiB each. So a heap keeps no more than
+  64 MiB of ranges, whatever it loads and whoever asks.
+
+  An `Array` of registers, or a frame object with some, is traced as it lies
+  and takes no dropped register either: a
+  suspension copies the frame's registers less those the pre-pass would
+  drop, by the same questions, and a divorce those the body's blocks name
+  by reference (`Asked::Returned`), if the frame retains any.
+  `Word::DEAD_REGISTER` is a word no `Value` can be, in every build: every
+  tracer passes over it, whoever looks into a frame from outside -- the
+  debugger, a walk over the senders looking for a closure among arguments
+  -- asks `Heap::activation_held` or `Heap::frame_held`, which answer that
+  nothing is held, and a debug build refuses an instruction's read of it
+  ([execution.md](execution.md), "Representation"). An image's record of a
+  frame writes it as `nil`.
+
+  **What a block names is the block's.** A fallback closure, and every block of
+  the reference lowering, reads its method's variables in the frame. A variable
+  the frame reads no more must live as long as such a block and no longer
+  (`r[runtime.memory.variable-lifetime]`,
+  `r[vm.heap.shared-registers-traced-through-closures]`), which the frame cannot
+  say. So a marking takes these registers for weak words of the frame, and each
+  closure traces the ones it names (`heap/shared_registers.rs`):
+
+  - The trace of a frame leaves them out and hands their numbers to the marker
+    (`Tracer::leave_shared_registers`), from its answer's second list; so do the
+    rows of the activations with registers off the stack
+    (`trace_registers_off_the_stack`) and the maps of the frames that stand
+    (`StandingFrames::add_shared`). A returned frame's kept registers are all
+    such words.
+  - A closure whose body reaches out of itself carries a bit in its header
+    (`Header::reads_by_reference`), so that no other closure costs the marking
+    more than that test. The marker lists those it meets, and once its work list
+    is empty `keep_what_blocks_name` marks what each names of the frame it was
+    made in, by a table each body keeps (`leftovers::NamesOfBlocks`); then the
+    marking goes on, until neither finds anything. It is one pass over the
+    closures, not a fixpoint: a closure acts once, when it is marked, and waits
+    for nothing, so the order they come in changes no answer, and two blocks
+    that hold each other through such variables die together.
+  - A closure acts on one frame. A block two deep names a variable of the
+    method through the block it was made in, whose closure its frame's object
+    names, so the chain outward does the rest, and an outer block counts as
+    reachable while an inner one is.
+  - At the end every word left out whose object is unmarked becomes the dead
+    word (`drop_what_no_block_named`), before anything moves.
+
+  A marking costs the closures and the words, not their product: a frame's
+  registers left are bits, each taken once, and a body's closures over one frame
+  act once together (`RegistersLeft`; tested by counting steps,
+  `the_steps_of_a_marking_grow_with_the_blocks_and_the_registers`).
+
+  Every other trace takes them for the frame's: a scavenge cannot see that an
+  old closure is dead, and a forward or a move must rewrite what the marking
+  left. So an object only a dead block named is gone at the next full
+  collection, not at a scavenge. The memory view counts them as the frame's
+  too: with a debugger attached they are.
+
+  An expression a debugger evaluates may leave a block behind that names a
+  register which no block of the body does. No body's table says so, and the
+  analysis would drop the register as past its last read. So from an evaluation
+  that makes blocks to the first marking that meets none of them, every variable
+  is kept, as while a debugger is attached.
+
+  Rejected: that the frame keeps what its blocks name as long as it runs, which
+  is simpler but makes the answer depend on whether the activation made the
+  block, so that optimized code has to record every making it leaves out; and
+  weak registers in the scavenge as well, which would have to trace every old
+  closure to decide.
 - The side table of continuations (`Heap`'s `continuations`): each running
   activation's continuation other than `Deliver`, which its stack frame
   names by row (a frame that delivers names none), and the state it
@@ -935,9 +1065,10 @@ check").
   `ArmingWithheld` wraps one while machine code runs
   ([execution.md](execution.md), "Representation"). It is a root of
   marking, of every move and of the scavenge, as the stack is.
-- The side table of suspended activations (`Heap`'s `suspensions`): each
-  row's frame and the state its continuation carries, as a running
-  activation's ([execution.md](execution.md), "Suspending and resuming"). It is a root
+- The side table of suspended activations (`Heap`'s `suspensions`), and of
+  running ones with registers apart: each
+  row's frame, the `Array` of its registers and the state its continuation
+  carries, as a running activation's ([execution.md](execution.md), "Suspending and resuming"). It is a root
   of marking, of every move and of the scavenge, because a suspended frame
   belongs to a run that has not finished, whether or not anything else
   still reaches it: a suspended chain nothing else names would otherwise
@@ -948,17 +1079,21 @@ check").
 - Every object in the space, by its format: its class word; an instance's or
   an array's fields; a `WeakArray`'s slots and an `Ephemeron`'s fields,
   every one forwarded but traced for liveness only as "Weak references"
-  says; a closure's captured frame and its copied values, never its code id
+  says; a closure's captured frame, its copied values and a fallback
+  closure's variables frame, never its code id
   or feedback base; a class object's enclosing object, declaring class,
   superclass, for a metaclass its class (`this_class`), and its value-class
   refusal, never its builtin tag, applied clause or application, which are
   numbers; a frame object's ten fixed fields -- sender, home, receiver,
   current class, the kind's operand among them, the rest numbers or
-  constants the tracer passes over -- and its registers. A married frame's
-  registers are its stack frame's, traced with the stack, so its own are
+  constants the tracer passes over, the married word a pointer once it names
+  the `Array` a returned activation keeps its registers in -- and its own
+  register fields, where it has any. A married frame's
+  registers are its stack frame's, traced with the stack, so such fields are
   skipped; the `Format::Frame` arm skips them only for a married word of 0
-  or more, a stack offset. A suspended frame's registers are the only copy of its
-  values, so they are traced like a returned frame's. The digits of a
+  or more, a stack position. The `Array` a row of the side table names is
+  traced with the row, a suspended frame's only copy of its
+  values. The digits of a
   `LargeInteger`, a boxed `Float`'s bits, a string's code points and a
   `ByteArray`'s reserve and bytes are never handed to the tracer, since they
   would read as handles (`r[vm.heap.non-pointer-words-untraced]`).
@@ -1075,7 +1210,7 @@ read. A future held there
 survives the collection and is replaced by the first one after it lets go,
 so a resolved future lives at most until then. The walk is gated on
 `Mutator::futures_made`, so a program that never made a future pays nothing
-for it, and the move stress mode (`World::move_everything`) does not
+for it, and the stress mode `MOVE_OBJECTS` (`World::move_everything`) does not
 replace: moving is not collecting ([object-model.md](object-model.md),
 "Simultaneous slots"). A scavenge does not replace either: the walk reads
 every object of both generations, which a scavenge exists not to do, so a
@@ -1089,16 +1224,16 @@ Open: [issue 351](../issues/0351-pointer-ranges-test-has-no-short-block-and.md),
 `pointer_ranges`' test has no short block and no `IndexablePointers`
 case.
 
-### The move stress mode
+### The stress mode `MOVE_OBJECTS`
 
 The brand checks what Rust locals hold; it cannot check that the list above
 is complete (`r[vm.heap.roots-complete]`), and nothing checks that at compile
 time. A debug-build
-stress mode checks it by running. With `NS_NEXT_STRESS_MOVES` set to anything
-but empty or `0`, every interpreter the process bootstraps — the `ns-next`
-binary the CLI tests spawn included — keeps the safepoint flag set and moves
-everything at the safepoints its schedule picks, so the whole existing suite,
-which pins every program's outcome, runs under it unchanged.
+stress mode checks it by running. With `NS_NEXT_STRESS_MOVE_OBJECTS` set to
+anything but empty or `0`, every interpreter the process bootstraps — the
+`ns-next` binary the CLI tests spawn included — keeps the safepoint flag set and
+moves everything at the safepoints its schedule picks, so the whole existing
+suite, which pins every program's outcome, runs under it unchanged.
 
 A move (`World::move_everything`: `Heap::move_everything`, then the step
 state's own roots) shifts the objects of each region that holds any -- the
@@ -1147,38 +1282,41 @@ to 100,000 activations, and the `bench_*` fixtures, would take hours per suite
 run in a debug build. So while the traced size is at most a floor of 2,000,
 every safepoint moves; above it, a safepoint moves once the safepoints since
 the last move reach the traced size over a budget of 250, rounded up
-(`Pacing::HEAP_WALK`, `StressMoves::due`, `interpreter/safepoint.rs`). That
+(`Pacing::HEAP_WALK`, `StressSchedule::due`, `stress/schedule.rs`). That
 spends about 250 handle rewrites per safepoint on average above the floor,
-the size-proportional pacing a collector's allocation-driven trigger has. The
-floor and the budget are two numbers because they decide two things: the
-shipped world alone traces about 1,000, so a floor at the budget's 1,000
-left almost no program within it -- measured over the 529 goldens that reach
-a safepoint, 21 were moved at nine safepoints in ten or more -- while with a
-floor of 2,000 and a budget of 250, 427 are, at 0.44 of the work: a program
-that allocates little is moved at every safepoint, and a large one at a
-quarter of the rate a budget of 1,000 gave it. The scavenge stress mode's
-schedule is paced alike, since the verification of the remembered set
-before each scavenge walks the old space. The prior art uses a fixed
-frequency instead:
-HotSpot's `ScavengeALotInterval`, SpiderMonkey's `JS_GC_ZEAL=mode,N`, V8's
+the size-proportional pacing a collector's allocation-driven trigger has. Where
+compiled frames stand through the safepoint, the words they lie on are counted
+too, past the stack's top (`jit::standing::words`), for this mode,
+`COLLECT_HEAP` and `COLLECT_NURSERY`, each of whose turns reads every such
+frame. The floor and the budget are two numbers because they decide two things:
+the shipped world alone traces about 1,000, so a floor at the budget's 1,000
+left almost no program within it -- measured over the 529 goldens that reach a
+safepoint, 21 were moved at nine safepoints in ten or more -- while with a floor
+of 2,000 and a budget of 250, 427 are, at 0.44 of the work: a program that
+allocates little is moved at every safepoint, and a large one at a quarter of
+the rate a budget of 1,000 gave it. `COLLECT_NURSERY`'s schedule is paced alike,
+since the verification of the remembered set before each scavenge walks the old
+space. The prior art uses a fixed frequency instead: HotSpot's
+`ScavengeALotInterval`, SpiderMonkey's `JS_GC_ZEAL=mode,N`, V8's
 `--gc-interval`. A fixed interval of one is the quadratic case, and any larger
 one takes coverage from the small tests to spare the large ones, so pacing by
-size was chosen instead, with the user, on 2026-09-13. The floor stays at
-2,000 although a lower one would shorten the small programs' long loops
-(`runtime/jit/counting_loop`, about 1,000 traced over 10 million
-safepoints, 75 s under MOVES): below the shipped world's 1,000 every
-program would be paced by the budget and moved at fewer of its
-safepoints (decided with the user on 2026-11-30). A move comes only at a
-safepoint, and a run that makes no send and closes no loop — a host's send of
-`answer = ( ^42 )` — passes none, so a test made only of such runs is not
-moved at all.
+size was chosen instead, with the user, on 2026-09-13. The floor stays at 2,000
+although a lower one would shorten the small programs' long loops
+(`runtime/jit/counting_loop`, about 1,000 traced over 10 million safepoints, 75
+s under MOVE_OBJECTS): below the shipped world's 1,000 every program would be
+paced by the budget and moved at fewer of its safepoints (decided with the user
+on 2026-11-30). A move comes only at a safepoint, and a run that makes no send
+and closes no loop — a host's send of `answer = ( ^42 )` — passes none, so a
+test made only of such runs is not moved at all.
 
-**Each paced mode is fed what its firing costs.** The collect, suspend,
-zone, pause and step stress modes take `Pacing::STANDARD`, floor and
-budget 1,000. The collect and suspend stress modes are fed the traced
-size, the pause and the step stress modes the traced size with the
-stack's words counted eight times more (`PAUSE_STACK_WEIGHT`). The zone
-stress mode ([execution.md](execution.md), "The code zone") is fed what a
+**Each paced mode is fed what its firing costs.** The stress modes
+`COLLECT_HEAP`, `SUSPEND_FRAMES`, `COMPACT_CODE`, `PAUSE_DEBUGGER` and
+`STEP_DEBUGGER` take `Pacing::STANDARD`, floor and budget 1,000; a test may have
+`COLLECT_HEAP` act at every safepoint instead
+(`Interpreter::collect_at_every_safepoint`). The stress modes `COLLECT_HEAP` and
+`SUSPEND_FRAMES` are fed the traced size, the stress modes `PAUSE_DEBUGGER` and `STEP_DEBUGGER` the traced size with the stack's
+words counted eight times more (`PAUSE_STACK_WEIGHT`). The stress mode
+`COMPACT_CODE` ([execution.md](execution.md), "The code zone") is fed what a
 compaction walks instead (`code_zone_size`): every cell -- each site's,
 each polymorphic block slot's and each global row, which it remaps and a
 debug build's check verifies after it -- and every body the zone records,
@@ -1205,18 +1343,17 @@ the costliest ratio, rounded up. The compaction's walk of the stack costs
 it, a recursion a million words deep would compact at every safepoint,
 each compaction walking all of it.
 
-**No program lies within the zone stress mode's floor.** The global
-cache's 1,024 rows alone weigh 4,096, past `STANDARD`'s floor of 1,000,
-so a small program compacts at about every fifth safepoint and never at
-every one. That is deliberate (decided with the user on 2026-12-10): a
-compaction at every safepoint frees every baseline body no activation
-runs before it spends its optimization budget -- a freed body's next
-compile arms its budget afresh -- so nothing in a loop would ever be
-optimized, and the mode would lose the optimized code it exists to free,
-slide and remap. The floor's reason, a small program's whole coverage,
-holds for the modes that free nothing and not for this one. Measured with
-the ZONE gate (`cargo xtask gates stress-optimized --only "stress
-ZONE"`, locally): with this floor the suite takes 124 s and passes. A
+**No program lies within `COMPACT_CODE`'s floor.** The global cache's 1,024 rows
+alone weigh 4,096, past `STANDARD`'s floor of 1,000, so a small program compacts
+at about every fifth safepoint and never at every one. That is deliberate
+(decided with the user on 2026-12-10): a compaction at every safepoint frees
+every baseline body no activation runs before it spends its optimization budget
+-- a freed body's next compile arms its budget afresh -- so nothing in a loop
+would ever be optimized, and the mode would lose the optimized code it exists to
+free, slide and remap. The floor's reason, a small program's whole coverage,
+holds for the modes that free nothing and not for this one. Measured with the
+suite under it alone (`cargo xtask gates stress-nightly --only "stress
+COMPACT_CODE"`, locally): with this floor the suite takes 124 s and passes. A
 floor of 2,000 cells and bodies, weighted, which held 677 of the 701
 goldens that compact at every safepoint, took 278 s and failed
 `a_frame_returned_to_resumes_in_baseline_code`, whose body never got
@@ -1239,27 +1376,88 @@ golden — `build_load.rs` 48.3 s against 3.5 s, `run_goldens.rs`
 `cargo test -p ns-cli` alone takes about 97 s against 7.5 s. `run-corpus`,
 whose six modules are small, takes about a third of a second either way.
 
-**The inline caches have a stress mode of their own**, `NS_NEXT_STRESS_CACHES`,
-which shares this one's safepoint: set, every safepoint first vacates every
-inline cache, then the move schedule runs if it is on too, and either mode
-keeps the safepoint flag set ([dispatch.md](dispatch.md), "Invalidation").
-It moves nothing, so it checks the caches' filling and invalidation rather
-than the roots; the suite takes about 1 min 5 s under it, against about
-3 min 9 s under `NS_NEXT_STRESS_MOVES` (2026-09-16, 3b's head). The two are
-separate gates, not combined, because an entry holds no handle for a move to
-break.
+**The inline caches have a stress mode of their own**,
+`NS_NEXT_STRESS_CLEAR_CACHES`, which shares this one's safepoint: set, every
+safepoint first vacates every inline cache, then the move schedule runs if it is
+on too, and either mode keeps the safepoint flag set
+([dispatch.md](dispatch.md), "Invalidation"). It moves nothing, so it checks the
+caches' filling and invalidation rather than the roots; the suite takes about 1
+min 5 s under it, against about 3 min 9 s under `NS_NEXT_STRESS_MOVE_OBJECTS`
+(2026-09-16, 3b's head). The two are separate gates, not combined, because an
+entry holds no handle for a move to break.
 
-The stress runs are gates: `CLAUDE.md` requires the whole suite and
-`run-corpus` — every runnable module through `run` and through `build` then
-`load` — under the variable, on a pull request the suite under the
-optimized lowering and `run-corpus` under both, every night both under
-both (`CLAUDE.md`, "The gates"), as the `finishing-a-batch` skill lists
-them. A release build contains none of it:
-the epoch, the move, the schedule and the test hooks
-(`Interpreter::move_now`, `moves`, `stress_safepoints`, `set_stress_moves`)
-are `#[cfg(debug_assertions)]`, and only the poll is left, whose price is
-measured in "Where a collection can happen" above; `trace.rs` stays, since
-the collector and the scavenger trace through it in every build.
+The stress runs are gates: the whole suite and `run-corpus` -- every runnable
+module through `run` and through `build` then `load` -- run under the mode
+beside others, in `moving-code` and `suspended-frames`, on a pull request that
+changes the runtime and every night ([README.md](README.md), "Gates"),
+as the `finishing-a-batch` skill lists them. A release build contains none of
+it: the epoch, the move, the schedule and the test hooks
+(`Interpreter::move_now`, `moves`, `stress_count`, `stress_safepoints`) are
+`#[cfg(debug_assertions)]`, and only the poll is left, whose price is measured
+in "Where a collection can happen" above; `trace.rs` stays, since the collector
+and the scavenger trace through it in every build.
+
+### The heap's modes together
+
+`MOVE_OBJECTS`, `COLLECT_HEAP` and `COLLECT_NURSERY` act on the same heap. One
+of them on alone acts by its own schedule. Two or three share one (`HeapStress`,
+`stress/schedule.rs`): each of its firings has one of the modes that are
+on act, drawn by the weights 1 for a move, 1 for a full collection and 2 for a
+scavenge (`HEAP_WEIGHTS`). It is asked once at a safepoint, whether compiled
+frames stand through it or not, and left out of a checked evaluation's
+safepoints as each mode's own schedule is; each mode's count is of the firings
+that drew it.
+
+With a schedule each they would hinder one another: both walks fall due at the
+same safepoints of a small heap, and a collection empties the nursery right
+before the scavenge that is there to find what a store hid from it. Over the
+goldens, scavenges that found an object in eden fell from 2,592,749 under
+`COLLECT_NURSERY` alone to 2,297 with all three, and the modes' work added up. A
+scavenge is drawn twice as often as either other because one that follows
+closely on a collection or a scavenge finds little in eden.
+
+The shared schedule is paced as a move is (`Pacing::HEAP_WALK`), since each of
+the three walks the heap once. With all three on, one firing in four is a full
+collection. Above the floor a firing comes once per traced size over 250
+safepoints, so a full collection comes once per 16 times the traced size over
+1,000, a sixteenth as often as `COLLECT_HEAP` alone runs one: at a traced size
+of 10,000, every 160 safepoints against every 10. Thin pacing makes every wait
+16 times as long again on average, once the schedule has fired 2,000 times.
+
+### Thin pacing and a seed
+
+Two variables time every schedule and switch no mode on (`stress::Timing`,
+`crates/ns-runtime/src/stress/mod.rs`). A debug build refuses a value that means
+nothing as it refuses an unknown mode.
+
+`NS_NEXT_STRESS_PACING` is `dense`, as without it, or `thin`: a schedule's first
+2,000 firings (`DENSE_FIRINGS`) come as its pacing says, and each wait after
+them is drawn 1 to 31 times as long (`LONGEST_THIN_WAIT`). A short program is
+stressed as densely as ever, and what is left out are a long one's repetitions,
+which are where the time goes; a lower budget would be as cheap and would leave
+short programs out instead. The draw keeps a schedule from falling in step with
+a loop.
+
+`NS_NEXT_STRESS_SEED`, a whole number of 64 bits, is what every draw is then
+made from. It also draws each wait above the floor evenly between half and one
+and a half times the pacing's, so that another seed meets other safepoints at
+the same density -- under thin pacing the two draws multiply, and a wait is up
+to 46.5 times the pacing's -- and starts `FORCE_DEOPTS`'s countdowns. The same
+seed repeats every firing and every action. Without one the shared schedule and
+thin pacing draw from a constant, `FORCE_DEOPTS` from its own, and a dense wait
+is not drawn at all: a mode set alone acts where its pacing says. Each schedule
+has a sequence of its own of the seed (`DrawnFor`), or two modes on together
+would wait alike, and each starts it afresh at the boot's end. A sequence is a
+xorshift's, and a schedule draws when it fires, so that a safepoint's decision
+is constant work.
+
+Both variables time the modes the environment switches on. A mode a test turns
+on (`Interpreter::set_stress`) acts by its own pacing and constant whatever they
+say: such a test asserts what the mode does over a short program, and a fresh
+seed a night would move the few firings it counts on to other places. The
+schedule two or three heap modes share is timed so as long as one of them is
+such a mode, and as the environment says again once none is
+(`HeapStress::restart_together`).
 
 ### Considered and rejected: Nova's scopes
 
@@ -1442,7 +1640,9 @@ layout a release build runs, and an object costs the same in both:
 | an instance of n fields, an `Array` of n elements | 2 + n | 16 + 8n |
 | a class object | 2 + 8 | 80 |
 | a closure with c copied values | 2 + 3 + c | 40 + 8c |
-| a frame object of r registers | 2 + 10 + r | 96 + 8r |
+| a frame object | 2 + 10 | 96 |
+| a frame object with r registers of its own | 2 + 10 + r | 96 + 8r |
+| an `Array` of r registers | 2 + r | 16 + 8r |
 | a `LargeInteger` of d digits | 2 + d | 16 + 8d |
 | a boxed `Float` | 2 + 1 | 24 |
 | a string or symbol of n code points | 2 + ⌈n/8⌉, or 2 + ⌈n/2⌉ when wide | 16 + 8⌈n/8⌉, or 16 + 8⌈n/2⌉ |
@@ -1714,9 +1914,9 @@ Mark-compact was chosen for four reasons:
   and copy only the survivors. A free list's sweep walks the same space and
   keeps all of it.
 - **It uses the machinery that exists and is under test.** `trace.rs`,
-  `Forwarder`, the epoch check and the move stress mode were built for exactly
-  this shape; under a free list they would stay a debug-only appendage with no
-  production role.
+  `Forwarder`, the epoch check and the stress mode `MOVE_OBJECTS` were built for
+  exactly this shape; under a free list they would stay a debug-only appendage
+  with no production role.
 
 The prior art points the same way. Nova (`prior-art/nova/nova_vm/src/heap/`),
 whose handles are indices, is mark-and-sweep with compaction over per-type
@@ -1843,7 +2043,7 @@ follows, and every weak word it keeps, that names an offset outside the
 occupied ranges (`assert_names_occupied`): at the collection, before eden
 can allocate there and the word name a fresh object. A collection that
 slides site ranges walks, since the walk rewrites closures' feedback
-bases. It is the collection the collect stress mode runs at the
+bases. It is the collection the stress mode `COLLECT_HEAP` runs at the
 safepoints of a program that allocates nothing between them, a third of
 whose time the walk took. The table takes two `u64`s per 64 words of the
 space below the old space's top, about 3% (decided with the user on
@@ -1857,8 +2057,8 @@ forwarded handle; but its span includes the whole nursery's reservation,
 10 MiB, about 20,000 chunks, while what the nursery holds at a collection
 is only the past survivor space's and eden's filled prefixes. A table
 allocated, zeroed and summarized over its whole span would make every
-collection cost the reservation however little lives: under the collect
-stress mode, which collects at every safepoint of a program with a hundred
+collection cost the reservation however little lives: under the stress mode
+`COLLECT_HEAP`, which collects at every safepoint of a program with a hundred
 live objects, three quarters of the time would go to it. So a collection
 writes and reads only the chunks that cover the occupied ranges: `set_live`
 marks inside them, and `summarize` fills in their prefixes, the old space's
@@ -1902,12 +2102,13 @@ which a correct heap holds none of and a debug build's marking refuses.
 Protecting the vacated pages waits until generated code dereferences
 addresses ("The object space").
 
-The move stress mode stays beside the collector rather than being folded into
-it. It moves everything without liveness, so it isolates the completeness of
-the root enumeration from the correctness of marking: when the collector's own
-gate fails, a green move stress says the fault is in marking. `Forwarder`
-therefore takes its mapping as a parameter, a `Relocation` -- the shift for
-the stress mode, the forwarding table for the collector.
+The stress mode `MOVE_OBJECTS` stays beside the collector rather than being
+folded into it. It moves everything without liveness, so it isolates the
+completeness of the root enumeration from the correctness of marking: when the
+collector's own gate fails, a green run under `MOVE_OBJECTS` says the fault is
+in marking. `Forwarder` therefore takes its mapping as a parameter, a
+`Relocation` -- the shift for the stress mode, the forwarding table for the
+collector.
 
 ### The trigger and the growth policy
 
@@ -2133,7 +2334,12 @@ band, whatever the damping gives back (`FrameStack::shrink`), and a push
 past it is a growth too, which raises the end again without a commit
 (`FrameStack::grow_to`) -- machine code's push past it calls the growth
 leaf, which does the same and lets the push go on
-(`jit::leaves::grow_stack`). The tables grow only by minting rows
+(`jit::leaves::grow_stack`). Either end lies at least the fault room below the
+committed one (`FrameStack::fault_room`), which code standing on the
+stack may need past its frame ([execution.md](execution.md), "The return
+addresses lie in the frames"); it lies in the stack's headroom, which is
+therefore never less than it and a page, whatever the pair says. The tables
+grow only by minting rows
 between two collections, so their high mark at a collection is their
 peak.
 
@@ -2160,9 +2366,9 @@ the growth, 16 with growth past the committed end alone),
 The pairs are constants named per reservation in `heap/limits.rs`, and a
 test sets them all at once, the damping with them
 (`Interpreter::set_shrink_pairs`, `ShrinkPairs::damped`). Under the
-collect and the zone stress modes every pair is one page of threshold and
-one of headroom, undamped -- HotSpot without `ShrinkHeapInSteps`, its
-factor 100 throughout (`tenuredGeneration.cpp:294-295`) --
+stress modes `COLLECT_HEAP` and `COMPACT_CODE` every pair is one page of
+threshold and one of headroom, undamped -- HotSpot without `ShrinkHeapInSteps`,
+its factor 100 throughout (`tenuredGeneration.cpp:294-295`) --
 (`Interpreter::shrink_pairs_for_stress`), so that every collection and
 compaction in the band gives back nearly everything above its high mark
 and the stress runs check that each bound is lowered before its pages go:
@@ -2170,7 +2376,7 @@ and the stress runs check that each bound is lowered before its pages go:
 | Reservation | Threshold / headroom | High mark | What the decommit lowers first |
 |---|---|---|---|
 | the cells (1 GiB and 64 MiB reserved) | 32 MiB / 16 MiB, Spur's | the end of `sites` after the sites' slide ([dispatch.md](dispatch.md), "Code families"), and the polymorphic pool's length; the global rows and the initializer region never shrink | each region's committed end, which only Rust reads: machine code reads a site's cell only for a live range and a block's only for one a site names |
-| the activation stack | 4 MiB / 2 MiB | the stack's top; a 100,000-deep recursion commits about 16 MiB | the committed end and the ordinary end, with its machine word `OrdinaryStackEnd` (`FrameStack::shrink`) |
+| the activation stack | 4 MiB / 2 MiB | the farthest of the stack's top, the top each frame goes back to at its callee's return and the end of what a waiting frame of optimized code is rebuilt to (`FrameLayout::room`); a 100,000-deep recursion commits about 16 MiB | the committed end and the ordinary end, with its machine word `OrdinaryStackEnd` (`FrameStack::shrink`) |
 | the machine entry table | 1 MiB / 512 KiB | the code table's length after its truncation | the committed rows and their machine word `MachineEntryRows`, which the closure stubs compare an id with |
 | the optimization budget rows | the machine entry table's pair | the code table's length after its truncation | nothing: every budget word was pointed at a row of an id the table holds before ([execution.md](execution.md), "The optimizing tier's foundation", "The budget") |
 | the dispatching rows (48 MiB reserved) | the machine entry table's pair (`OPTIMIZED_COPIES_SHRINK`) | the blocks of the code table's ids after its truncation | nothing: every body's dispatching word was pointed at a block of an id the table holds before, which a debug build checks ([execution.md](execution.md), "Speculation", "The dispatching entry") |
@@ -2191,7 +2397,8 @@ pointing that follows mints one again for each body whose code lives
 (`jit::point_budget_words_after_collection`), so that a compiled body
 keeps a code id, and its rows in the three tables, for as long as its
 code lives. The stack shrinks between entries, when no frame machine
-code pushed lies above its top. A page of a table given back reads zeros
+code pushed lies above its top; at a collection that finds such frames
+standing it keeps its pages. A page of a table given back reads zeros
 when it is committed again, and each table writes what it reads there
 first, as it does for a page committed fresh. On Windows the code zone
 is made of chunks of 1 MiB, each a pagefile-backed section of its own
@@ -2316,9 +2523,12 @@ new spelling, per thread, for good, so a weak table of numbered symbols
 would let the object die but never its number or its text. Newspeak's own
 tests require a program-made symbol to be collectable
 (`testSymbolTableWeakness1` and `2`,
-`prior-art/newspeak/KernelWeakTests.ns:228-243`;
-`goldens/runtime/symbols/program_symbols_are_weak.ns`, where the second
-answers with the Ephemeron's refusal of a value as its key).
+`prior-art/newspeak/KernelWeakTests.ns:228-243`), which they observe
+through a `WeakArray` and an `Ephemeron`; both refuse a value here, a
+Symbol among them
+(`goldens/runtime/symbols/a_program_made_symbol_is_held_by_no_weak_structure.ns`),
+so the heap's own table is what shows it (`tests/builtins_text.rs`'s
+`a_dropped_program_symbol_dies_and_a_held_one_stays_the_one_of_its_text`).
 
 - **Why no number.** Recycling the number and the text cannot be built
   without `unsafe`: `Symbol::as_str` answers a `&'static str` that
@@ -2477,8 +2687,11 @@ a temporary `Vec`.
 The activation stack is a root, and nothing there is reclaimed: a frame is
 popped when its activation returns, so the stack is bounded by the deepest the
 program has been. Marking traces every word of every live frame, frame by
-frame as `Heap::trace_stack` walks the stack -- the header's receiver, `current_class`, operand and `reified` words among
-them, every other header word a `SmallInteger` or nil, then the registers --
+frame as `Heap::trace_stack` walks the stack, but the header's first, the
+return address, which is raw and passed over by its place
+(`frame_header::FIRST_TAGGED`) -- the header's receiver, `current_class`,
+operand and `reified` words among them, every other header word a
+`SmallInteger` or nil, then the registers --
 and every row of the side table of continuations, which a frame whose
 continuation is not `Deliver` names by row.
 
@@ -2495,32 +2708,35 @@ rather than to a special case is what keeps a later change from silently
 freeing a running activation's frame.
 
 The marriage survives compaction in both directions: the frame object's
-married field holds a *stack* offset as a `SmallInteger`, and no stack frame
+married field holds a *stack* position as a `SmallInteger`, and no stack frame
 moves, and the stack frame's `reified` word is forwarded like any other
-word. While it is married the frame's own registers are nil and skipped by
-the trace, since the live ones are the stack's. The divorce on pop
+word. The divorce on pop
 (`r[vm.activation.divorce-on-pop]`) writes the program
-counter and the uncontinuable flag, ends the marriage, and copies the
-registers into the frame object only when the activation retains them,
-leaving `true` in the married field when it did and nil when it did not,
+counter and the uncontinuable flag, ends the marriage, and keeps the
+registers only when the activation retains them,
+leaving `true` in the married field when it copied them into fields of the
+object, the `Array` it made for them when the object has none, and nil when it
+kept none,
 so that a reader tells a register the divorce dropped from one that held
 nil (`Heap::frame_registers_kept`; [execution.md](execution.md),
-"Suspending and resuming"). Neither is a stack offset, so a returned frame's registers
-are traced.
+"Suspending and resuming"). None is a stack position, so a returned frame's
+registers are traced, through the married field where it names their `Array`.
 
 **A frame can be tenured while it is married.** A scavenge copies a young
-married frame like any other object -- its registers skipped, since they
-are the stack's -- and the stack frame's `reified` word is rewritten to the
+married frame like any other object -- its register fields, if any, skipped,
+since they are the stack's -- and the stack frame's `reified` word is rewritten to the
 copy, in the survivor space or the old space; the married field still holds
-the stack offset. While it is married an old frame needs no remembering: its
+the stack position. While it is married an old frame needs no remembering: its
 live registers are on the activation stack, which every scavenge traces as
 a root. The divorce is a store into an existing object, so it takes the
 barrier's rule (`r[vm.heap.frame-copies-remembered]`): when it copies the
 registers into an old frame and one of
-them names a young object, it remembers the frame (`Heap::pop_activation`),
+them names a young object, or makes the frame name an `Array` that is young,
+it remembers the frame (`Heap::keep_registers`),
 since from then on the stack no longer covers them. A later
 `StoreOuterLocal` into the divorced frame goes through
-`Heap::frame_set_local` and its barrier ("Generations").
+`Heap::frame_set_local` and the barrier of the object that has the register
+("Generations").
 
 Pinned across a move and a collection by `heap.rs`'s unit tests
 (`a_married_frame_survives_a_move_and_is_divorced_into_its_moved_object`,
@@ -2530,16 +2746,19 @@ Pinned across a move and a collection by `heap.rs`'s unit tests
 negative `SmallInteger` naming its row in the heap's side table
 ([execution.md](execution.md), "Suspending and resuming"). The side table is
 a root and each row holds its frame, so a suspended frame is marked,
-forwarded and scavenged whatever else reaches it, and its registers, the
-only copy of its values, are traced. The suspension
-(`r[vm.activation.suspension-copies-registers]`) is a store into an
-existing object and takes the barrier's rule as the divorce does: it copies
-every register and the sender into the frame and remembers an old frame
-that now names a young object (`Heap::suspend_activations`); the resume
-copies the registers back onto the stack and nils the frame's own, so a
-married frame's registers are skipped again. A `frame_set_local` into a
-suspended frame, a handler leaf's write, goes through the barrier like any
-other. Suspended activations still count against the depth limit
+forwarded and scavenged whatever else reaches it, and so is the `Array` the
+row names, which has its registers, the only copy of its values. The
+suspension
+(`r[vm.activation.suspension-copies-registers]`) copies
+every register into that `Array`, just made and so in need of no barrier, and
+the sender into the frame, which takes the barrier (`Heap::suspend_activations`);
+the resume
+copies the registers back onto the stack and leaves the `Array` to the next
+collection. A `frame_set_local` into a
+suspended frame, a handler leaf's write, goes through the `Array`'s barrier like
+any other. A row of the same table holds the `Array` of a running activation
+whose registers lie apart (`r[vm.activation.registers-apart]`), traced the same
+way. Suspended activations still count against the depth limit
 (`r[runtime.depth-limit]`), in the
 heap's one running count, which suspending and resuming leave alone.
 Pinned by `heap.rs`'s
@@ -2548,20 +2767,23 @@ Pinned by `heap.rs`'s
 `the_reclaim_keeps_the_entered_level_of_a_suspended_activation`.
 
 The stack is frames of tagged words in one reservation, every word of
-`[0, top)` of which the collector traces, with no stack map, walked
+`[0, top)` of which but the frames' return addresses the collector traces,
+with no stack map but those of the compiled frames that stand through it, walked
 frame by frame (`Heap::trace_stack`; [execution.md](execution.md),
 "Representation"), pinned by `heap.rs`'s
-`every_word_of_the_stack_is_a_tagged_value` and
-`a_collection_after_a_deep_pop_reads_nothing_above_the_top`.
+`every_word_of_the_stack_is_a_tagged_value`, `the_trace_skips_the_return_word`,
+without debug assertions, and `a_return_address_left_at_a_safepoint_is_found`,
+with them, and `a_collection_after_a_deep_pop_reads_nothing_above_the_top`.
 
 What keeps a frame alive past its return is a closure's captured frame, or
 another reified frame's `sender`/`home`. Closure conversion shrank what a
-frame retains -- a body nothing reaches by reference keeps its registers nil
+frame retains -- a body nothing reaches by reference keeps no registers
 -- but did not remove the frame: a closure still names its captured frame,
 because the home of a non-local return hangs on it
 (`r[semantics.block.non-local-return]`). A surviving closure
 therefore retains its frame and, through that frame's `sender`/`home`,
-possibly a chain. That is the semantics rather than a defect, and it is what
+possibly a chain, but of a frame's variables only those it names ("What the
+collector traces"). That is the semantics rather than a defect, and it is what
 `bench_block.ns` measures.
 
 Open: [issue 374](../issues/0374-four-frame-accessors-debug-assert-only-that-frame.md),
@@ -2570,82 +2792,89 @@ four frame accessors debug-assert only that the frame is not married.
 ### The gates the collector needs
 
 The existing gates cover the completeness of the roots and the rewriting,
-because the move stress treats everything as live. The collector's own failures
+because `MOVE_OBJECTS` treats everything as live. The collector's own failures
 are different: **premature reclamation** — a missed root, a reachable object
 gone, silent wrong output at exit status 0 — and **false retention**, which no
 test sees at all and only a measurement shows.
 
-There are seventeen stress modes, each a gate of its own, a job in the CI,
-each set by an environment variable to anything but empty or `0`, all of
-them debug builds only: `NS_NEXT_STRESS_MOVES` ("The move stress mode"),
-`NS_NEXT_STRESS_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),
-`NS_NEXT_STRESS_COLLECT`, `NS_NEXT_STRESS_SCAVENGE` ("Finding a missed
-barrier: the scavenge stress mode"), `NS_NEXT_STRESS_SUSPEND`,
-`NS_NEXT_STRESS_ZONE`, which compacts the code zone, freeing every body
-no activation runs, every other compaction keeping each body that has
-optimized code ([execution.md](execution.md), "The code zone"),
-`NS_NEXT_STRESS_PAUSE`, which stops the run as a debugger's pause does,
-reads its whole stack and every value one level deep and continues
-([debugger.md](debugger.md), "The pause stress mode"),
-`NS_NEXT_STRESS_BREAKPOINTS`, which patches every statement start of
-every body it finds running at a safepoint with a breakpoint that never stops, each gone past
-through the run loop's arm ([debugger.md](debugger.md), "The breakpoint
-stress mode"),
-`NS_NEXT_STRESS_STEP`, which stops the run as a pause does at the
-safepoints its schedule picks and takes a burst of steps into, over and
-out from there, reading the stack at every stop
-([debugger.md](debugger.md), "The step stress mode"),
-each of these nine keeping the safepoint flag set while it is on,
-`NS_NEXT_STRESS_WIDE`, which emits every instruction in a wide form
-([execution.md](execution.md), "The compact instruction encoding"),
-`NS_NEXT_STRESS_JIT`, which compiles every body at its first entry and
+There are nineteen stress modes, run several at once in the seven stress runs of
+the gates `stress` and `stress-nightly` ([README.md](README.md), "Gates"), each
+switchable alone, each set by an
+environment variable to anything but empty or `0`, all of them debug builds
+only: `NS_NEXT_STRESS_MOVE_OBJECTS` ("The stress mode `MOVE_OBJECTS`"),
+`NS_NEXT_STRESS_CLEAR_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),
+`NS_NEXT_STRESS_COLLECT_HEAP`, `NS_NEXT_STRESS_COLLECT_NURSERY` ("Finding a
+missed barrier: the stress mode `COLLECT_NURSERY`"),
+`NS_NEXT_STRESS_SUSPEND_FRAMES`, `NS_NEXT_STRESS_COMPACT_CODE`, which compacts
+the code zone, freeing every body no activation runs, every other compaction
+keeping each body that has optimized code ([execution.md](execution.md), "The
+code zone"), `NS_NEXT_STRESS_PAUSE_DEBUGGER`, which stops the run as a
+debugger's pause does, reads its whole stack and every value one level deep and
+continues ([debugger.md](debugger.md), "The stress mode `PAUSE_DEBUGGER`"),
+`NS_NEXT_STRESS_PATCH_STATEMENTS`, which patches every statement start of every
+body it finds running at a safepoint with a breakpoint that never stops, each
+gone past through the run loop's arm ([debugger.md](debugger.md), "The stress
+mode `PATCH_STATEMENTS`"), `NS_NEXT_STRESS_STEP_DEBUGGER`, which stops the run
+as a pause does at the safepoints its schedule picks and takes a burst of steps
+into, over and out from there, reading the stack at every stop
+([debugger.md](debugger.md), "The stress mode `STEP_DEBUGGER`"),
+`NS_NEXT_STRESS_LEAVE_CALLERS`, which implies the stress mode `OPTIMIZE_EARLY`
+and, at the safepoints its schedule picks, has every frame of optimized code
+that stands, but the innermost, leave its code once its callee returns
+([execution.md](execution.md), "Code is left at the return"), each of these ten
+keeping the safepoint flag set while it is on,
+`NS_NEXT_STRESS_INTERPRET_CALLEES`, which implies the stress mode
+`OPTIMIZE_EARLY` and has the interpreter run every body optimized code calls,
+above the caller's standing frame ([execution.md](execution.md), "The
+interpreter runs above standing frames"),
+`NS_NEXT_STRESS_WIDEN_INSTRUCTIONS`, which emits every instruction in a wide
+form ([execution.md](execution.md), "The compact instruction encoding"),
+`NS_NEXT_STRESS_COMPILE_EARLY`, which compiles every body at its first entry and
 enters its machine code at every push, even when that exits at once,
-`NS_NEXT_STRESS_EXIT`, which makes every poll in machine code -- every
-backward jump it takes -- take its exit, as if a safepoint were
-requested, `NS_NEXT_STRESS_OPTIMIZE`, which arms every body's
-optimization budget at 0, so that the next safepoint compiles its
-optimized code once its baseline code first spends (under it the
-back-off after an abandonment or a trap is void, the budget times 4 to
-the version still 0),
-`NS_NEXT_STRESS_DEOPT`, which implies it and makes optimized code leave
-at every n-th interrupt point it passes, n drawn afresh at each safepoint
-([execution.md](execution.md), "The optimizing tier's foundation",
-"Verification"), and `NS_NEXT_STRESS_INVALIDATE`, which implies the
-optimize stress mode too and makes optimized code leave for a
-safepoint at every tenth interrupt point it passes, which frees every
-body's copies -- a body freed often sitting out ever more rounds --
-before it installs what was requested since
-([execution.md](execution.md), "Speculation", "Verification"),
-`NS_NEXT_STRESS_SWITCH`, which implies it too and keeps the budget of
-every body with an optimized copy armed at 0, so that every backward
-jump of its baseline code leaves for the interpreter and tries the
-switch into the copy at the loop's head ([execution.md](execution.md),
-"On-stack replacement into optimized code"), and
-`NS_NEXT_STRESS_INSTALL`, which holds no safepoint and, after every
-install's commit, checks every cache entry the install kept against a
-fresh lookup for its key and every cell against its entry, panicking on
-a difference ([dispatch.md](dispatch.md), "Invalidation").
+`NS_NEXT_STRESS_EXIT_LOOPS`, which makes every poll in machine code -- every
+backward jump it takes -- take its exit, as if a safepoint were requested,
+`NS_NEXT_STRESS_OPTIMIZE_EARLY`, which arms every body's optimization budget at
+0, so that the next safepoint compiles its optimized code once its baseline code
+first spends (under it the back-off after an abandonment or a trap is void, the
+budget times 4 to the version still 0), `NS_NEXT_STRESS_FORCE_DEOPTS`, which
+implies it and makes optimized code leave at every n-th interrupt point it
+passes, n drawn afresh at each safepoint ([execution.md](execution.md), "The
+optimizing tier's foundation", "Verification"), and
+`NS_NEXT_STRESS_DISCARD_OPTIMIZED`, which implies the stress mode
+`OPTIMIZE_EARLY` too and makes optimized code leave for a safepoint at every
+tenth interrupt point it passes, which frees every body's copies -- a body freed
+often sitting out ever more rounds -- before it installs what was requested
+since ([execution.md](execution.md), "Speculation", "Verification"),
+`NS_NEXT_STRESS_REENTER_LOOPS`, which implies it too and keeps the budget of
+every body with an optimized copy armed at 0, so that every backward jump of its
+baseline code leaves for the interpreter and tries the switch into the copy at
+the loop's head ([execution.md](execution.md), "On-stack replacement into
+optimized code"), and `NS_NEXT_STRESS_VERIFY_CACHES`, which holds no safepoint
+and, after every install's commit, checks every cache entry the install kept
+against a fresh lookup for its key and every cell against its entry, panicking
+on a difference ([dispatch.md](dispatch.md), "Invalidation").
 
-`NS_NEXT_STRESS_COLLECT=1` runs a full collection at every safepoint rather
-than at a limit, paced by heap size like the move stress mode but with floor
-and budget alike at 1,000 (`Pacing::STANDARD`, `StressSchedule`,
-`interpreter/safepoint.rs`), since collecting at literally every safepoint is
-quadratic in a deep recursion. Under it every
-golden and every corpus module runs at the highest collection frequency there
-is, so a missed root kills its object at the earliest possible moment and the
-recorded outputs catch the difference. `NS_NEXT_STRESS_SCAVENGE=1` does the
-same with a scavenge, after a check of the remembered set, and is what finds
-a store that missed the write barrier.
+`NS_NEXT_STRESS_COLLECT_HEAP=1` runs a full collection at every safepoint rather
+than at a limit, paced by heap size like the stress mode `MOVE_OBJECTS` but with
+floor and budget alike at 1,000 (`Pacing::STANDARD`, `StressSchedule`,
+`stress/schedule.rs`), since collecting at literally every safepoint is
+quadratic in a deep recursion. Under it every golden and every corpus module
+runs at the highest collection frequency there is, so a missed root kills its
+object at the earliest possible moment and the recorded outputs catch the
+difference. `NS_NEXT_STRESS_COLLECT_NURSERY=1` does the same with a scavenge,
+after a check of the remembered set, and is what finds a store that missed the
+write barrier. Two or three of these and `MOVE_OBJECTS` on together share one
+schedule ("The heap's modes together").
 
-`NS_NEXT_STRESS_SUSPEND=1` suspends every activation of the run into its
-frame at the safepoints its own schedule picks, paced as the collect mode
+`NS_NEXT_STRESS_SUSPEND_FRAMES=1` suspends every activation of the run into its
+frame at the safepoints its own schedule picks, paced as `COLLECT_HEAP`
 is (`Pacing::STANDARD`), and
 resumes the top one, so every program runs on from suspended frames, the
 path a deoptimized frame will take ([execution.md](execution.md),
 "Suspending and resuming"). For the collector it moves the run's values
-off the stack into frame objects, where every scavenge and collection the
-run makes finds them only because the side table is a root and a
-suspended frame's registers are traced; beyond the collector, it checks
+off the stack into `Array`s, where every scavenge and collection the
+run makes finds them only because the side table is a root and names
+them; beyond the collector, it checks
 everything that walks from an activation to its sender.
 
 False retention is caught by counting rather than by observing: a
@@ -2812,10 +3041,9 @@ Soup's `List` (`prior-art/primordialsoup/newspeak/Collections.ns`) holds
 (`prior-art/somns/core-lib/Kernel.ns`) allocates `Array new: 2 * storage size`
 and copies. ns-next's `List` in the shipped `CollectionsFactory.ns` does the
 same. **Every object is fixed-size once allocated: no block grows in
-place** (`r[vm.heap.objects-never-grow]`) -- a frame object is allocated with
-its code's full register file but the header's numbers,
-and an image's frame record carries exactly that many registers
-([image-format.md](image-format.md), "Verification") -- so the object
+place** (`r[vm.heap.objects-never-grow]`) -- a frame object has ten fields
+whatever its code, and what holds registers off the stack is made with room
+for its code's full register file -- so the object
 space needs no growth-in-place case. What changes an
 object's size is reflective and rare -- edit-and-continue adding locals to a
 live activation, a MirrorBuilder adding or removing slots of live instances
@@ -2827,10 +3055,8 @@ ones to their replacements in one bulk forward
 MirrorBuilder and an atomic install"): a walk of every
 root the collector traces (`trace.rs`) and every heap object that rewrites
 every reference ([object-model.md](object-model.md), "`become:` is an eager
-bulk forward"); for a frame, the activation will be divorced into the
-larger frame object and the VM will rewrite the references to the old one by
-the same walk, the new frame allocated old and born remembered ("The object
-layout", there).
+bulk forward"); for a frame, only the `Array` of its registers will be a new
+one, the frame object staying the same ("The object layout", there).
 
 **No existing arena crate does what the space needs.** Every arena crate
 models one lifetime pattern -- everything lives until a reset -- where this
@@ -2874,7 +3100,7 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
 - **One contiguous reservation per space**: `Reservation::reserve` rounds the
   size up to the platform's reservation granularity and commits nothing,
   and refuses a size past `isize::MAX` bytes as `InvalidRange`, the most a
-  slice may span, so `prefix` and `accessible` below need no comparison
+  slice may span, so `prefix` and `suffix` below need no comparison
   against it. The heap holds its object space in one, reserved once at a
   generous size --
   64 GiB on a 64-bit target and 1 GiB otherwise (`DEFAULT_RESERVATION`,
@@ -2891,8 +3117,10 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   `prior-art/strongtalk/vm/runtime/os_nt.cpp:403-414`).
   The heap's activation stack is the second: 16 GiB on a 64-bit target
   and 256 MiB otherwise (`STACK_RESERVATION`, `heap/frames.rs`),
-  committed from its base as the stack deepens and given back above its
-  top and a headroom after a full collection ("Giving committed memory
+  committed from its end down as the stack deepens, the last eight words
+  zero and no frame's (`r[vm.machine.zero-words-above-outermost-frame]`,
+  `Reservation::keep_past_suffix`), and given back past
+  its top and a headroom after a full collection ("Giving committed memory
   back"). Where the operating system limits address
   space, either reservation falls back, halving the request down to no
   less than 1 GiB (`reserve_falling_back`, `heap/space.rs`; a request
@@ -2904,13 +3132,20 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   and the committed read-write range at the base up to an end, `0..end`, in
   O(1) (`prefix`, `prefix_mut`): the reservation keeps the end of that range
   as a field, refreshed whenever its page map changes, so lending it is one
-  comparison rather than a walk of the map. `accessible` and
-  `accessible_mut` lend that whole range with no check at all, its end
-  being the field -- kept in words beside the byte end, so that lending
-  it takes no shift either -- so what indexes the slice makes the
-  access's one bounds check, against the committed end: the activation
+  comparison rather than a walk of the map. `suffix`, `suffix_mut`,
+  `suffix_word`, `set_suffix_word` and `suffix_array` do the same for the
+  committed read-write range that ends at the reservation's high end, or
+  as many words below it as `keep_past_suffix` leaves out,
+  their words counted down from there, its length kept as a field
+  likewise -- in words, so that comparing an index with it takes no
+  shift -- and `accessible_suffix` lends the whole of it.
+  `suffix_word_at` and `set_suffix_word_at` take the complement of a
+  word's index instead, its place from the high end: the activation
   stack's register access, which the run loop makes on nearly every
-  instruction, where the shift cost `bench_loop.ns` about 2%. Dropping
+  instruction and whose one bounds check, against the committed end, it
+  is ([execution.md](execution.md), "The loop over locals"); a shift there
+  cost `bench_loop.ns` about 2%.
+  Dropping
   the reservation releases it. Ranges are byte offsets from the
   base: commit, decommit and protect take page-aligned, non-empty ranges
   inside the reservation, the slices 8-byte-aligned ones that are committed
@@ -2929,8 +3164,10 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   top finds no word: that slice is the bounds check the accessors rely on.
   The old space lies above the nursery, so the one slice covers all four
   regions and the object space needs no other; `split_words_mut` is unused
-  by the heap. The activation stack re-borrows its whole accessible range
-  (`FrameStack::word`, `words`) and indexes it by a word's offset, so
+  by the heap. The activation stack reads a word by its offset from the
+  suffix's end (`FrameStack::word`, `word_at_place`)
+  and re-borrows the suffix up to its top to copy, fill and trace
+  (`FrameStack::words`), so
   only an offset at or past the committed end finds no word; that an
   offset lies below the top, in a live frame, is the stack's to keep,
   which a debug build checks ([execution.md](execution.md),
@@ -3007,22 +3244,11 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   QEMU; the BSD and Apple AArch64 paths are checked by clippy alone (the
   `memory` gate). The bounds of the running thread's
   native stack are read there too (`native_stack.rs`), for the entry's
-  check of its room ([execution.md](execution.md), "The native stack
-  carries the return addresses"), and the words of the frames machine
-  code pushed, a return address or a raw double, which a leaf walking
-  them reads through `machine_word`: only between the stack pointer of
-  the code's running leaf call and a marker of the innermost
-  `CodeZone::enter`, so that no word of a Rust frame -- the shim's and
-  the leaf's lie below that stack pointer -- is ever read, whoever calls
-  it. The stack pointer is the entry block's word
-  `LEAF_STACK_POINTER_WORD`, which machine code stores at every leaf call
-  to restore its stack pointer from after it, so that the bound costs a
-  leaf call nothing: a marker the shim wrote, a local kept alive across
-  the leaf's call, cost DeltaBlueTon80, whose iterations make 32,000
-  leaf calls each, about 1% in two of three layouts; `EntryBlock::set` refuses that word, so that
-  no safe code moves the bound, and `enter` clears it and puts it back
-  for an entry it runs inside of. It refuses the four words `enter`
-  writes too -- the context, the shim, the leaf table and its length --
+  check of its room ([execution.md](execution.md), "The return addresses
+  lie in the frames"), and what a signal may write below the stack
+  pointer (`signal_frame_bytes`), for the fault room the activation stack
+  keeps committed. `EntryBlock::set` refuses the four words `enter`
+  writes -- the context, the shim, the leaf table and its length --
   which the shim dereferences, so that writing an entry block's words
   is sound whoever writes them; the caller's words name what the JIT's
   own machine code reads, under `CodeZone::enter`'s one trust.
@@ -3032,10 +3258,7 @@ Open: [issue 26](../issues/0026-mapcode-is-an-unsafe-fn-its-safety-section.md),
 smaller leftovers;
 [issue 350](../issues/0350-reservation-prefix-growing-back-after-protect-readwrite-has.md),
 `Reservation::prefix` growing back after `protect(ReadWrite)` has no
-test;
-[issue 367](../issues/0367-no-test-checks-accessible-words-end-after-reservation.md),
-no test checks the accessible words' end after
-`Reservation::record_failure`.
+test.
 
 ### The cage
 
@@ -3108,22 +3331,25 @@ processes ran at about 745 ms; with it, 4 of 30 at about 355 ms; with
 the cage, 0 of 30.
 
 The offsets therefore put every region at a multiple of 256 MiB plus a
-sixteenth of that times a value of its own, distinct for every region:
-bits 24 to 27 of any two regions' addresses differ, those are the bits
-that fold into the top four of the hash, and so no two pages that each
-lie within the first 16 MiB of their region -- the nursery, the stack's
-hot frames, every table's first rows -- fold to the same value. The
-cage's base, a multiple of its size, folds the same into every address
-and drops out. The activation stack, whose stores are the hottest,
-folds onto no other region's first 16 MiB for its first 112 MiB -- every
-other value lies at least seven sixteenths past its own, counting round
-from 15 to 0 -- but the code zone's writable view's, which only Rust
-writes through:
+sixteenth of that times a value chosen for it, so that the 16 MiB each
+region is hot in -- the nursery, every table's first rows, and at the
+other end of its region the last 16 MiB of the activation stack, which
+grows downwards from there -- have a value of bits 24 to 27 that no other
+region's have (`Region::hot_nibble`). Those are the bits that fold into
+the top four of the hash, and so no two pages that each lie there fold to
+the same value. The activation stack's region starts at the words page's
+value, 15, at the end the stack uses last. The cage's base, a multiple of
+its size, folds the same into every address and drops out. The activation
+stack, whose stores are the hottest, folds onto no other region's first 16 MiB for its last 112 MiB -- it is
+hot at the value 14, one below the one it starts and, its capacity being
+whole granules, ends at, and every other value lies at least seven
+sixteenths below that, counting round from 0 to 15 -- but the code zone's
+writable view's, which only Rust writes through:
 
 | Region | Offset | Bits 24 to 27 | Capacity |
 |---|---|---|---|
 | object space | 0 | 0 | 64 GiB |
-| activation stack | 64 GiB + 128 MiB | 8 | 16 GiB |
+| activation stack | 64 GiB + 240 MiB | 15, hot at 14 | 16 GiB |
 | application id table | 80 GiB + 320 MiB | 4 | 2 GiB |
 | cells | 82 GiB + 544 MiB | 2 | 1 GiB + 64 MiB |
 | literal rows | 83 GiB + 784 MiB | 1 | 128 MiB |
@@ -3154,6 +3380,37 @@ page, a fixed place relative to every region, T9 ran slow in none of
 150 processes, D40 and D20 unchanged (medians 261 and 103 ms, 80
 processes each). The native stack is the one place machine code
 writes that the cage does not fix; no measurement has pointed at it.
+
+**T9 has two speeds**, the slow one 16 to 20% slower, a process keeping
+the one it starts with; D40 and D20 have one. It is not the slowness the
+words page ended, which was 38 to 48% and came and went from process to
+process. T9 is as slow as that, by 46%, where its bodies lie 2,048 bytes
+apart, but there every process is ([execution.md](execution.md), "What is
+measured, and what is not").
+Two things changed with the one stack, and they are apart:
+
+- *How often a process is slow.* 11 of 160 processes before and 52 of 160 with
+  the return addresses in the frames; in later sittings, over every place of
+  the code measured, 12 of 195 before, 36 of 225 at the earlier commits of the
+  one stack and 115 of 445 in the form it was built in; with the jump beside an
+  initializer's call gone, 29 of 101. A dozen processes do not show it: among
+  as many of the same machine code anything from none to two thirds were slow.
+- *How fast the fast ones are*, which went by where the code lies: 77.2 ms
+  before and 82.0 with the one stack, until a jump beside each initializer's
+  call was gone, and 74.9 since ([execution.md](execution.md), "What is
+  measured, and what is not").
+
+Where the frames lie has a part in the first: with sixteen locals more at a
+time in the method below, at fifteen positions and sixteen processes each, 7
+of 240 processes were slow, all at the first two, and before the one stack 5
+of 240, at the first and the ninth. The first is where the program's frames
+lie as it is written, and it was a slow one before as well; so the one
+stack did not move the frames onto such a position. Why more processes are
+slow there now is not known, nor what a slow one meets: the cage's base -- at
+each of five forced ones, 28 processes each, 7 to 10 were slow --, the core it
+runs on, the heap's and the native stack's addresses and the counts of
+compiles, exits and collections do not tell the two apart.
+
 The hash's width beyond bit 46 was not measured; another processor's
 predictor may fold other bits, which a layout fixed once is still the
 right shape for: its offsets are one table to change.
@@ -3400,13 +3657,10 @@ whether a program is handed one object or a new one at every evaluation
 is not observable through `==` or a change: no operation of the four
 classes changes an instance in place and the bulk forward refuses every
 builtin instance (`builtins/reflection.rs`'s
-`no_row_writing_its_subject_changes_a_literal`). One consequence is
-observable, and is the specification's (`r[runtime.memory.weak]`): the
-row keeps the literal's object alive while its body lives, so a
-`WeakArray` element or an `Ephemeron` key that is a literal's object
-survives every collection until the body dies, as it would while any
-other strong reference holds it (pinned by
-`goldens/library/weak/a_weak_array_keeps_a_literal_while_its_body_lives.ns`).
+`no_row_writing_its_subject_changes_a_literal`). Nor is it observable that
+the row keeps the literal's object alive while its body lives: a
+`WeakArray` and an `Ephemeron`'s key hold no value
+(`r[runtime.memory.weak]`).
 
 The table is one `Reservation` of 2^24 rows of a word each, 128 MiB of
 address space, committed as it grows. A body is given a range of rows
@@ -3429,8 +3683,10 @@ next reclaims those nothing else holds -- and its compaction, which then
 forwards only the living bodies' rows; the freed rows are emptied, a
 free range is the next body's first fit, and the table's free tail goes
 back to its end. No machine code reads a freed row: a body's code dies
-with the body, and an optimized copy keeps every body it inlined alive
-through the code table (`CopyDependencies`). The rows in use count
+with the body, an optimized copy keeps every body it inlined alive
+through the code table (`CopyDependencies`), and machine code that was
+unlinked holds its own body until it is reclaimed (`InstalledBody::kept`;
+[execution.md](execution.md), "The code zone"). The rows in use count
 against a growth limit like every table beside the space ("The trigger
 and the growth policy"), and the pages above the table's end and a
 headroom go back after a full collection ("Giving committed memory
@@ -3462,9 +3718,9 @@ none: a global allocator is the whole program's, so one set in
 `ns-runtime`'s own test binaries set it too, on x86_64 (`tests/support/mod.rs`,
 declared by every integration test, and a `#[cfg(test)]` one in `lib.rs`):
 the process heap was a third of the debugger's stop reader's time under the
-PAUSE and STEP stress modes, and the tests then run on the allocator the
-binaries ship with. Only on x86_64, since the release checks lint the crate
-for two AArch64 targets from a machine without their C compilers.
+stress modes `PAUSE_DEBUGGER` and `STEP_DEBUGGER`, and the tests then run on the
+allocator the binaries ship with. Only on x86_64, since the release checks lint
+the crate for two AArch64 targets from a machine without their C compilers.
 
 The crate is mimalloc's own Rust bindings, taken from its repository at a
 release tag (`v3.7.1`), not crates.io's `mimalloc`: that crate's 0.1.52
@@ -3584,10 +3840,10 @@ objects lie end to end from the region's start up to its top.
   unknown Rust field. A scavenge walks only the young objects and the
   remembered old ones, so an old object whose store missed the write
   barrier keeps a word naming a young object the scavenge moved or
-  reclaimed; that is what `NS_NEXT_STRESS_SCAVENGE`'s check of the
+  reclaimed; that is what `NS_NEXT_STRESS_COLLECT_NURSERY`'s check of the
   remembered set and the poison over the vacated nursery find
   ("Generations"). The one
-  exception is deliberate: a married frame's inline registers are skipped,
+  exception is deliberate: a married frame's own register fields are skipped,
   because while it is married its registers live on the activation stack,
   which is traced as a root.
 - **The overflow word.** The header's top byte counts the words after the
@@ -3621,12 +3877,10 @@ objects lie end to end from the region's start up to its top.
   ([execution.md](execution.md), "What the object space moved"). The
   accessors still copy out; lending an object's fields as a slice is the
   open question "Known rough edges in the seam" names.
-- **Frames stay objects of the frame format** in the space, with their
-  registers inline. Married and divorced frames, and suspended ones, keep
-  their meaning ("Frames, the activation stack and the marriage"); a frame
-  object is allocated with its code's full register count but the header's
-  numbers, so none ever
-  grows, and whether a divorce copies the registers stays decided per
+- **Frames stay objects of the frame format** in the space. Married and
+  divorced frames, and suspended ones, keep
+  their meaning ("Frames, the activation stack and the marriage"); none ever
+  grows, and whether a divorce keeps the registers stays decided per
   activation from the block's `outer_reach`. The activation stack's layout
   stays as it is until road step 7a lays frames out as words in one
   reservation.
@@ -3648,11 +3902,11 @@ objects lie end to end from the region's start up to its top.
 - **The triggers** compare eden's occupied bytes against the scavenge
   threshold, and the old space's against a limit reset after each full
   collection, with a 512 KiB floor ("The trigger and the growth policy").
-- **The move stress mode shifts every region's objects within the
-  region** by `8 * (2 + epoch % 31)` bytes, `epoch` the new move epoch, up
-  from the region's first offset, and back down to it at the next move, so
-  every handle changes at every move and young stays young ("The move
-  stress mode"). The other five stress modes are in "The gates the
+- **The stress mode `MOVE_OBJECTS` shifts every region's objects within the
+  region** by `8 * (2 + epoch % 31)` bytes, `epoch` the new move epoch, up from
+  the region's first offset, and back down to it at the next move, so every
+  handle changes at every move and young stays young ("The stress mode
+  `MOVE_OBJECTS`"). The other five stress modes are in "The gates the
   collector needs".
 - **Running out of memory aborts the process.** A commit the operating
   system refuses, or a reservation used up, ends in
@@ -3668,8 +3922,8 @@ objects lie end to end from the region's start up to its top.
   lands in live, compacted memory, which is what the epoch check is for.
   The nursery lies inside that slice whatever its regions hold, so a debug
   build poisons what a scavenge vacates instead ("Finding a missed
-  barrier: the scavenge stress mode"). Protecting the vacated pages pays
-  when code dereferences addresses itself, which is road step 8's
+  barrier: the stress mode `COLLECT_NURSERY`"). Protecting the vacated pages
+  pays when code dereferences addresses itself, which is road step 8's
   generated code; it is open until then
   ([issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md)).
 - **The space belongs to a `Heap`**, never to a thread or the process,
@@ -3691,8 +3945,8 @@ after the last tenure, and never polls a safepoint, so the peak argument
 stands; the handle paragraphs describe a 64-bit byte offset and name no
 frame arena; "A cache records what the lookup decided" reads the builtin
 tag as a field of the class object, which `act` still reads afresh on every
-send; the end-of-batch gates name seventeen stress modes, `SCAVENGE` among them;
-and "Every store into an existing object goes through `heap.rs`'s store
+send; the stress runs set nineteen stress modes, `COLLECT_NURSERY` among
+them; and "Every store into an existing object goes through `heap.rs`'s store
 accessors and their write barrier" is an invariant of its own; and "The
 VM mirror is a capability" says that the MirrorBuilder refuses every edit
 to a shipped mixin, in `asBuilder` and again in `prepare_edit`, and
@@ -3725,8 +3979,8 @@ the full collection, over both generations. The code is `heap/space.rs`
 the tenuring threshold), `heap.rs` (the barrier, the remembered set, the
 triggers, `Heap::scavenge` and `Heap::compact`), `heap/world.rs`
 (`World::scavenge`, `StepRoots`) and `interpreter/safepoint.rs` (the
-safepoint that serves a request, `Interpreter::tenure_now` and the scavenge
-stress mode). What it measured is in [execution.md](execution.md), "What
+safepoint that serves a request, `Interpreter::tenure_now` and the stress mode
+`COLLECT_NURSERY`). What it measured is in [execution.md](execution.md), "What
 generations moved".
 
 ### The layout and its constants
@@ -3757,7 +4011,7 @@ generations moved".
   space reads them, so none can miss a region. Every object is read
   through one slice, `[0, old top)`, which covers the nursery.
 - **Every nursery region keeps 264 bytes free past what it fills**
-  (`REGION_SLACK`, `8 * 33`), so that the move stress mode's shift of up
+  (`REGION_SLACK`, `8 * 33`), so that `MOVE_OBJECTS`'s shift of up
   to 256 bytes never pushes an object out of its region (chosen by the
   plan, confirmed below).
 - **The nursery is committed whole when the heap is made**, with the old
@@ -3863,7 +4117,9 @@ A Cheney copy of the nursery's survivors (`heap/scavenge.rs`), as Spur's
   the plan).
 
 `World::scavenge` lends the heap and `StepRoots` side
-by side, and times the scavenge as `World::collect` times a collection;
+by side, and times the scavenge as `World::collect` times a collection. Where
+compiled frames stand through either, reading them by their maps comes before it
+(`jit::standing::describe`) and is counted towards its pause;
 `--collector-statistics` reports the scavenges and their pauses beside the
 full collections and the table collections ("The gates the collector
 needs").
@@ -3891,7 +4147,7 @@ aligned position** (`object::realign`, a `copy_within`, since the old and
 the new offset can overlap): the scavenger's `copy` (`heap/scavenge.rs`),
 which knows the old and the new header index; the compaction's slide
 (`heap.rs`), likewise, the slide copying downward so the words inside the
-new block are all in place when it realigns; and the move stress mode
+new block are all in place when it realigns; and the stress mode `MOVE_OBJECTS`
 (`Heap::move_everything`), which shifts a whole region by one distance and
 realigns each `AlignedBytes` object in the walk that rewrites the handles
 (`Shift::finish_copy`), from its old header index, the new one less the
@@ -3907,8 +4163,8 @@ would break the compaction's dense forwarding. The image decoder places a
 
 The heap's readers `debug_assert!` the alignment, and
 `an_aligned_byte_array_keeps_its_bytes_through_every_mover_at_every_position`
-(`heap.rs`) holds the bytes through a scavenge, a compaction and the move
-stress mode at each of the four positions; the move stress mode's varied
+(`heap.rs`) holds the bytes through a scavenge, a compaction and the stress mode
+`MOVE_OBJECTS` at each of the four positions; `MOVE_OBJECTS`'s varied
 shifts reach all four in the suite too. Bytes are no handles: the tracer
 never sees them, and storing a byte takes no write barrier.
 
@@ -3957,12 +4213,13 @@ of them:
 - `Heap::set_pointer_word`: an instance's fields, an array's elements and a
   class object's fields;
 - `Heap::object_set_class`: the class word;
-- `Heap::frame_set_local`: a divorced frame's register, which
-  `StoreOuterLocal` writes through its frame;
-- `Heap::pop_activation`: the divorce, which copies a retaining
-  activation's registers into its frame object and remembers an old frame
-  that one of them makes name a young object ("Frames, the activation
-  stack and the marriage").
+- `Heap::frame_set_local`: a register that lies off the stack, which
+  `StoreOuterLocal` writes through its frame, the barrier that of the
+  `Array` or the frame object that has it;
+- `Heap::pop_activation`: the divorce, which keeps a retaining
+  activation's registers in its frame object or in an `Array` it names, and
+  remembers an old frame that so comes to name a young object ("Frames, the
+  activation stack and the marriage").
 
 Machine code makes the same decision inline (the rule is `r[vm.heap.barrier]`
 there too). A store into an object it
@@ -4001,7 +4258,7 @@ value's heap id and epoch, which every store makes (`Heap::store`; "The
 object space"), holds here too. A store that writes a word into an old
 object any other way leaves the young object it names unreachable to the
 next scavenge, silently; that is the invariant `CLAUDE.md` states, and the
-scavenge stress mode below is what finds a breach.
+stress mode `COLLECT_NURSERY` below is what finds a breach.
 
 ### The remembered set and its limit
 
@@ -4041,13 +4298,13 @@ after the builds (`Interpreter::tenure_now`), makes the shipped world old,
 and the graph pass then allocates old, its stores old-to-old (decision 4;
 [image-format.md](image-format.md), "The image under generations").
 
-### Finding a missed barrier: the scavenge stress mode
+### Finding a missed barrier: the stress mode `COLLECT_NURSERY`
 
-`NS_NEXT_STRESS_SCAVENGE`, the fifth stress mode, scavenges at the
-safepoints its schedule picks -- every safepoint while the traced size is
-within 2,000, and above it once per traced size over 250 safepoints, as the
-move stress mode is paced (`Pacing::HEAP_WALK`, `StressSchedule`,
-`interpreter/safepoint.rs`), since the verification walks the old space as
+`NS_NEXT_STRESS_COLLECT_NURSERY`, the fifth stress mode, scavenges at the
+safepoints its schedule picks -- every safepoint while the traced size is within
+2,000, and above it once per traced size over 250 safepoints, as the stress mode
+`MOVE_OBJECTS` is paced (`Pacing::HEAP_WALK`, `StressSchedule`,
+`stress/schedule.rs`), since the verification walks the old space as
 a move walks everything -- and verifies the
 remembered set before each of them (`Heap::verify_remembered_set`): a walk
 of the old space asserting that the set holds no offset twice, that every
@@ -4174,17 +4431,16 @@ large object is filled with `nil` store by store.
   `Space::place_eden_top`. An allocation that reaches the threshold
   therefore always takes the cold path, which requests the scavenge, and
   the fast path requests nothing; and the limit never lies within
-  `REGION_SLACK` of eden's end, which the move stress mode needs ("The
+  `REGION_SLACK` of eden's end, which the stress mode `MOVE_OBJECTS` needs ("The
   layout and its constants"). While the image decoder allocates old
   (`Heap::set_allocating_old`) there is no threshold and the limit is
-  `eden_start`, so every fast bump fails and the decoder allocates old
-  and not remembered ("An image load tenures once"). The limit is placed
-  again by everything that changes eden's start, its top or the
-  threshold: `Space::set_young_threshold` (from `set_allocating_old`, and
-  from the threshold a debug-build test sets), every placement of eden's
-  extent (`Space::set_region_extent`, which the move stress mode's shift
-  uses), the survivors' flip after a scavenge and the nursery emptied by a
-  full collection.
+  `eden_start`, so every fast bump fails and the decoder allocates old and not
+  remembered ("An image load tenures once"). The limit is placed again by
+  everything that changes eden's start, its top or the threshold:
+  `Space::set_young_threshold` (from `set_allocating_old`, and from the
+  threshold a debug-build test sets), every placement of eden's extent
+  (`Space::set_region_extent`, which `MOVE_OBJECTS`'s shift uses), the
+  survivors' flip after a scavenge and the nursery emptied by a full collection.
 - **What takes the fast path**: every young object whose header holds its
   word count -- at most 254 words after the header, so no overflow word --
   while the bump stays within the limit. `Space::bump_object` bumps the
@@ -4334,8 +4590,9 @@ not its free room still aborts.
   reads the object, and the debug check above covers the explicit fills.
 - **The origin guard and the move epoch**: a handle is still minted only
   by `object_handle` and `frame_handle`.
-- **The move stress mode**: the limit is placed again at every move of
-  eden, and `REGION_SLACK` stays free past it ("The move stress mode").
+- **The stress mode `MOVE_OBJECTS`**: the limit is placed again at every move of
+  eden, and `REGION_SLACK` stays free past it ("The stress mode
+  `MOVE_OBJECTS`").
 - **An image is untrusted input**: the decoder's graph pass allocates
   only through `allocate_block`, since no fast bump succeeds while it
   allocates old, so the amplification bound stands as derived ("The
@@ -4501,12 +4758,12 @@ moved".
   each full collection -- rather than by counting allocations: the region's
   top is already in hand where an allocation happens, so the hot path pays
   one predictable branch and carries no new state.
-- **Collecting at every safepoint is a stress mode and a gate of its own**,
-  `NS_NEXT_STRESS_COLLECT`, kept beside the move stress rather than replacing
-  it, because moving everything without liveness is what separates a missing
-  root from a mistake in marking; scavenging at every safepoint,
-  `NS_NEXT_STRESS_SCAVENGE`, is another, because a scavenge reads only the
-  young objects and the remembered ones and so is the one collection a
+- **Collecting at every safepoint is a stress mode of its own**,
+  `NS_NEXT_STRESS_COLLECT_HEAP`, kept beside `MOVE_OBJECTS` rather than
+  replacing it, because moving everything without liveness is what separates a
+  missing root from a mistake in marking; scavenging at every safepoint,
+  `NS_NEXT_STRESS_COLLECT_NURSERY`, is another, because a scavenge reads only
+  the young objects and the remembered ones and so is the one collection a
   missed barrier breaks.
 - **Fields go inline after the header word and the class word, and the
   objects into a space the heap owns, not payloads into a region beside the
@@ -4546,8 +4803,8 @@ moved".
   dereferences addresses itself, which is road step 8's baseline JIT
   ([issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md)).
 - **A missed write barrier is found by verification and poisoning, not by
-  page protection** (decided with the user on 2026-10-04): the scavenge
-  stress mode verifies the remembered set before each scavenge it runs, as
+  page protection** (decided with the user on 2026-10-04): the stress mode
+  `COLLECT_NURSERY` verifies the remembered set before each scavenge it runs, as
   Strongtalk's `VerifyBeforeScavenge` and HotSpot's `VerifyBeforeGC` do,
   and every debug-build scavenge poisons the nursery it vacated, as
   HotSpot's `ZapUnusedHeapArea` does, because the one slice the heap reads

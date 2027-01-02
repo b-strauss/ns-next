@@ -391,10 +391,40 @@ fn a_class_given_a_new_application_moves_its_live_instances_with_it() {
 /// frame of it keeps the temporary when its registers are kept: a divorce
 /// keeps a body's named registers only, never its scratch.
 fn trivial_code() -> std::rc::Rc<CompiledCode> {
-    let registers = 1 + ns_runtime::bytecode::HEADER_REGISTERS + 1;
+    const HEADER: u16 = ns_runtime::bytecode::HEADER_REGISTERS;
+    let registers = 1 + HEADER + 1;
+    let block = CompiledCode::new(
+        CodeKind::Block,
+        vec![
+            Instruction::LoadOuterLocal {
+                destination: HEADER,
+                depth: 1,
+                index: 0,
+            },
+            Instruction::LoadOuterLocal {
+                destination: HEADER,
+                depth: 1,
+                index: 1 + HEADER,
+            },
+            Instruction::ImplicitReturn { register: HEADER },
+        ],
+        0,
+        HEADER + 1,
+        0,
+        Vec::new(),
+        ns_syntax::Span::new(0, 0),
+    );
     let mut code = CompiledCode::new(
         CodeKind::Method,
-        vec![Instruction::Return { register: 0 }],
+        vec![
+            Instruction::MakeClosure {
+                destination: 0,
+                parameters: std::rc::Rc::new(Vec::new()),
+                code: std::rc::Rc::new(block),
+                copied: Vec::new(),
+            },
+            Instruction::Return { register: 0 },
+        ],
         1,
         registers,
         0,
@@ -427,7 +457,7 @@ fn activation_header<'gc>(class: ns_runtime::ClassReference<'gc>) -> ActivationH
 fn a_returning_activation_keeps_its_registers_only_when_it_was_marked() {
     // A frame reified for a closure that reads nothing by reference needs no
     // registers once its activation has returned: what the closure captured
-    // it carries itself, so its own stay nil. One that was marked -- a
+    // it carries itself, so it has none. One that was marked -- a
     // reference-lowering block, or an optimized fallback closure -- still
     // keeps them.
     // The one temporary, past the argument and the header's numbers.
@@ -450,20 +480,21 @@ fn a_returning_activation_keeps_its_registers_only_when_it_was_marked() {
         heap.pop_activation(unmarked);
         assert_eq!(
             heap.frame_register_shape(forgetful),
-            (0, 1, 2),
-            "a frame has its code's registers, the header's numbers left out, whether or not they were kept"
+            (0, 0, 0),
+            "an activation nothing marked keeps no registers"
         );
         assert!(
             heap.frame_local(forgetful, 0).is_nil()
                 && heap.frame_local(forgetful, TEMPORARY).is_nil(),
-            "an unmarked activation leaves its frame's registers nil"
+            "a register that was not kept reads as nil"
         );
         // A crafted image can pair a by-reference closure with a frame that
-        // has fewer registers, so a read past the file answers nil rather
-        // than aborting the process.
-        assert!(heap.frame_local(forgetful, TEMPORARY + 1).is_nil());
-        heap.frame_set_local(forgetful, TEMPORARY + 1, Value::small_integer(9));
-        assert!(heap.frame_local(forgetful, TEMPORARY + 1).is_nil());
+        // has fewer registers, so a read past the file answers nil and a
+        // write there does nothing, rather than aborting the process.
+        for register in [0, TEMPORARY, TEMPORARY + 1] {
+            heap.frame_set_local(forgetful, register, Value::small_integer(9));
+            assert!(heap.frame_local(forgetful, register).is_nil());
+        }
 
         let marked = heap
             .push_activation(

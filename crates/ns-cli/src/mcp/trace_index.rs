@@ -263,12 +263,11 @@ pub(crate) struct Installs {
     pub(crate) baseline: u32,
     pub(crate) twin: u32,
     pub(crate) optimized: u32,
-    pub(crate) optimized_twin: u32,
 }
 
 impl Installs {
     pub(crate) fn total(self) -> u32 {
-        self.baseline + self.twin + self.optimized + self.optimized_twin
+        self.baseline + self.twin + self.optimized
     }
 }
 
@@ -1094,11 +1093,6 @@ impl TraceIndex {
             } else {
                 tally.listed.optimized
             },
-            optimized_twin: if optimize {
-                tally.announced.optimized_twin
-            } else {
-                tally.listed.optimized_twin
-            },
         }
     }
 
@@ -1361,8 +1355,6 @@ fn field_order(word: &str) -> &'static [&'static str] {
     match word {
         "compiled" => &["trigger", "bytes"],
         "compiled-twin" => &["bytes"],
-        "optimized-twin" => &["key", "entered", "bytes"],
-        "optimized-twin-held" => &["key", "entered", "reason"],
         // A compile's refusal has a trigger, an optimizing compile's a key.
         "refused" => &["key", "entered", "trigger", "reason"],
         "held" => &["trigger", "reason"],
@@ -1387,6 +1379,7 @@ fn field_order(word: &str) -> &'static [&'static str] {
         "inlined" => &["key", "entered", "in-body", "callee", "at"],
         "declined" => &["key", "entered", "in-body", "callee", "reason", "at"],
         "declined-no-body" => &["key", "entered", "count", "reasons"],
+        "split" | "split-over-limit" => &["key", "entered", "in-body"],
         "retired" => &["key", "entered", "reason", "version"],
         "compacted" => &["freeing", "bodies-freed"],
         "freed" => &["key", "entered", "tier", "cause"],
@@ -1664,7 +1657,6 @@ impl Contents {
                 match head.tier.as_deref() {
                     Some("optimized") => tally.listed.optimized += 1,
                     Some("twin") => tally.listed.twin += 1,
-                    Some("optimized-twin") => tally.listed.optimized_twin += 1,
                     _ => tally.listed.baseline += 1,
                 }
             }
@@ -1789,7 +1781,6 @@ impl Contents {
             match word {
                 "compiled" => tally.announced.baseline += 1,
                 "compiled-twin" => tally.announced.twin += 1,
-                "optimized-twin" => tally.announced.optimized_twin += 1,
                 "optimized" => {
                     tally.announced.optimized += 1;
                     let bytes = head.bytes.unwrap_or(0);
@@ -1973,6 +1964,7 @@ impl Contents {
 pub(crate) mod tests {
     use super::super::trace_files::TraceDirectory;
     use super::*;
+    use crate::scratch::ScratchDirectory;
     use crate::trace::tests::{every_event, split_outside_braces};
     use crate::trace_file::event_record;
     use ns_runtime::TraceEventKind;
@@ -1987,12 +1979,28 @@ pub(crate) mod tests {
 
     /// A trace file of the test `name`'s own, in a scratch directory the
     /// index deletes it from, and a writer appending to it as the child's
-    /// handle does.
+    /// handle does. The fields are dropped in their order, and the
+    /// directory is removed once no file in it is open: on Windows an open
+    /// handle refuses the deletion.
     pub(crate) struct Scratch {
-        /// Dropped first: on Windows an open handle refuses the deletion.
         writer: File,
+        _closed: ClosedOnDrop,
         trace: Arc<Trace>,
-        _directory: Arc<TraceDirectory>,
+        _directory: ScratchDirectory,
+    }
+
+    /// Closes the trace when it is dropped, by a failing test's unwinding
+    /// too, unless the test let it go itself: the follower holds the trace
+    /// while it waits, so that the process of a test that only dropped it
+    /// could end with the file still there.
+    struct ClosedOnDrop(Weak<Trace>);
+
+    impl Drop for ClosedOnDrop {
+        fn drop(&mut self) {
+            if let Some(trace) = self.0.upgrade() {
+                trace.close();
+            }
+        }
     }
 
     impl Scratch {
@@ -2002,18 +2010,32 @@ pub(crate) mod tests {
 
         /// As `new`, the follower reading slices of `slice` bytes.
         fn with_slices(name: &str, slice: u64) -> Scratch {
-            let directory = std::env::temp_dir()
-                .join(format!("ns-next-trace-index-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&directory);
-            let directory = TraceDirectory::scratch(directory);
-            let trace_file = directory.create(1).expect("the scratch trace file");
-            let writer = File::options()
+            Scratch::with_backlog(name, slice, "", |_| {})
+        }
+
+        /// As `with_slices`, the file holding `backlog` before it is
+        /// followed, the follower running `before_slice` before each slice.
+        fn with_backlog(
+            name: &str,
+            slice: u64,
+            backlog: &str,
+            before_slice: impl Fn(u64) + Send + 'static,
+        ) -> Scratch {
+            let directory = ScratchDirectory::new(&format!("trace-index-{name}"))
+                .expect("the scratch directory");
+            let trace_file = TraceDirectory::scratch(directory.path().join("traces"))
+                .create(1)
+                .expect("the scratch trace file");
+            let mut writer = File::options()
                 .append(true)
                 .open(trace_file.path())
                 .expect("the writer's handle");
+            writer.write_all(backlog.as_bytes()).expect("the backlog");
+            let trace = Trace::following(trace_file, slice, before_slice);
             Scratch {
-                trace: Trace::following(trace_file, slice, |_| {}),
                 writer,
+                _closed: ClosedOnDrop(Arc::downgrade(&trace)),
+                trace,
                 _directory: directory,
             }
         }
@@ -2438,31 +2460,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_optimized_twin_is_counted_as_an_install_of_its_own_tier() {
-        let mut scratch = Scratch::new("optimized-twin");
-        scratch.header(&["optimize"], &[]);
-        scratch.record(&event_record(&about(
-            7,
-            TraceEventKind::OptimizedTwin {
-                key: None,
-                entered: None,
-                bytes: 900,
-            },
-        )));
-        let index = scratch.caught_up();
-        assert_eq!(index.failure(), None);
-        assert_eq!(
-            index.installs(7),
-            Installs {
-                baseline: 0,
-                twin: 0,
-                optimized: 0,
-                optimized_twin: 1,
-            }
-        );
-    }
-
-    #[test]
     fn tallies_count_installs_and_abandonments() {
         let mut scratch = Scratch::new("tallies");
         scratch.header(&["compile"], &[]);
@@ -2488,7 +2485,6 @@ pub(crate) mod tests {
                 baseline: 3,
                 twin: 0,
                 optimized: 0,
-                optimized_twin: 0,
             }
         );
         let tally = index.body(7).expect("body 7");
@@ -2627,10 +2623,13 @@ pub(crate) mod tests {
         let mut scratch = Scratch::new("follower");
         scratch.header(&["compile"], &[]);
         let path: PathBuf = scratch.trace.lock().path().unwrap().to_path_buf();
+        // Bound in the reverse of the fields' order, since bindings are
+        // dropped last first.
         let Scratch {
-            trace,
-            mut writer,
             _directory,
+            trace,
+            _closed,
+            mut writer,
         } = scratch;
         let line = format!("{}\n", body_record(1, "Demo>>run", None));
         writer.write_all(line.as_bytes()).unwrap();
@@ -2971,15 +2970,6 @@ pub(crate) mod tests {
     /// part.
     #[test]
     fn a_waiter_gets_the_lock_while_the_follower_reads() {
-        let directory =
-            std::env::temp_dir().join(format!("ns-next-trace-index-{}-waiter", std::process::id()));
-        let _ = std::fs::remove_dir_all(&directory);
-        let directory = TraceDirectory::scratch(directory);
-        let trace_file = directory.create(1).expect("the scratch trace file");
-        let mut writer = File::options()
-            .append(true)
-            .open(trace_file.path())
-            .expect("the writer's handle");
         let mut backlog = format!(
             "{}\n",
             json!({ "kind": "header", "format": FORMAT, "version": VERSION,
@@ -2988,13 +2978,11 @@ pub(crate) mod tests {
         for number in 1..=40 {
             backlog.push_str(&format!("{}\n", body_record(number, "Demo>>run", None)));
         }
-        writer.write_all(backlog.as_bytes()).expect("the backlog");
-        drop(writer);
         let size = backlog.len() as u64;
         let (paused, pauses) = std::sync::mpsc::channel::<()>();
         let (resume, resumed) = std::sync::mpsc::channel::<()>();
         let resumed = Mutex::new(resumed);
-        let trace = Trace::following(trace_file, 2048, move |slice| {
+        let scratch = Scratch::with_backlog("waiter", 2048, &backlog, move |slice| {
             // Held before its second slice, the first handed over.
             if slice == 1 && paused.send(()).is_ok() {
                 let _ = resumed
@@ -3003,6 +2991,11 @@ pub(crate) mod tests {
                     .recv_timeout(Duration::from_secs(30));
             }
         });
+        // Declared after the scratch and so dropped before it: a failing
+        // assertion lets the follower go on at once, not at its timeout,
+        // before the trace is closed.
+        let resume = resume;
+        let trace = &scratch.trace;
         pauses
             .recv_timeout(Duration::from_secs(30))
             .expect("the follower reads its second slice");
@@ -3012,7 +3005,7 @@ pub(crate) mod tests {
             .index
             .try_lock()
             .expect("the lock is free while the follower reads");
-        let waiting = Arc::clone(&trace);
+        let waiting = Arc::clone(trace);
         let (got, gets) = std::sync::mpsc::channel::<u64>();
         let waiter = std::thread::spawn(move || {
             let bytes = waiting.lock().bytes();
@@ -3026,6 +3019,5 @@ pub(crate) mod tests {
         resume.send(()).expect("the follower waits");
         waiter.join().expect("the waiter");
         assert_eq!(trace.caught_up().bytes(), size);
-        trace.close();
     }
 }

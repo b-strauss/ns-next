@@ -266,7 +266,7 @@ pub enum TraceEventKind {
     OsrRefused { loop_head: u32, reason: OsrRefusal },
     /// A frame at the backward jump to `loop_head` -- interpreted, its
     /// own body's or that of a body a caller's copy inlined -- entered the
-    /// optimized copy at the poll of that head, the copy's facts checked
+    /// optimized copy at that head, the copy's facts checked
     /// against the frames, `folded` the activations between it and the
     /// copy's frame, which the copy's frame took in
     /// (`osr-optimized-entered`, its values `at=` and `folded=`): on-stack
@@ -275,8 +275,8 @@ pub enum TraceEventKind {
     /// A frame at the backward jump to `loop_head`, whose body or a
     /// caller's has an optimized copy, did not enter it for `reason`
     /// (`osr-optimized-refused`, its value `at=`): it goes on in baseline
-    /// code, and tries again once its body's budget has run out or a
-    /// collection's exit has armed it. Not a trap: the copy stays.
+    /// code, and tries again once its body's budget has run out. Not a
+    /// trap: the copy stays.
     OsrOptimizedRefused {
         loop_head: u32,
         reason: OptimizedSwitchRefusal,
@@ -331,24 +331,6 @@ pub enum TraceEventKind {
         type_case_arms: u64,
         eliminated_blocks: u64,
     },
-    /// The optimized twin of the body's copy, which a reified frame
-    /// switches into, was compiled from a tree of its own and installed,
-    /// taking `bytes` of the code zone (`optimized-twin`).
-    OptimizedTwin {
-        key: Option<String>,
-        entered: Option<String>,
-        bytes: usize,
-    },
-    /// The optimized twin of the body's copy was needed by a reified frame
-    /// but its compile was held, for `reason` (`optimized-twin-held`), as
-    /// `TwinHeld` says of the baseline twin: the frame goes on in its
-    /// baseline code. Its first hold since that copy or its optimized twin
-    /// was last installed only, each copy's remembered on its own.
-    OptimizedTwinHeld {
-        key: Option<String>,
-        entered: Option<String>,
-        reason: HoldReason,
-    },
     /// The optimizing compiler refused the body's copy for good
     /// (`refused`).
     OptimizationRefused {
@@ -390,6 +372,18 @@ pub enum TraceEventKind {
         key: Option<String>,
         entered: Option<String>,
         reasons: Vec<(InlineDecline, u32)>,
+    },
+    /// The body's copy lays its code, `in_body`, out once
+    /// more past the making of a block that names the body's variables, which
+    /// stay in registers before it (`split`; nothing more where every way makes
+    /// it), or not, since that is more than a compile lays out or made a copy
+    /// too large to install: they then lie in their slots from the entry on
+    /// (`split-over-limit`, not `apart`).
+    Split {
+        key: Option<String>,
+        entered: Option<String>,
+        in_body: BodyName,
+        apart: bool,
     },
     /// The body's optimized copy for `key` was retired for `reason` --
     /// freed, the body going on in its baseline code -- and its version
@@ -497,12 +491,12 @@ impl TraceEventKind {
             TraceEventKind::OptimizationDropped { .. } => "dropped",
             TraceEventKind::OptimizationDeferred { .. } => "deferred",
             TraceEventKind::Optimized { .. } => "optimized",
-            TraceEventKind::OptimizedTwin { .. } => "optimized-twin",
-            TraceEventKind::OptimizedTwinHeld { .. } => "optimized-twin-held",
             TraceEventKind::OptimizationRefused { .. } => "refused",
             TraceEventKind::Inlined { .. } => "inlined",
             TraceEventKind::InlineDeclined { .. } => "declined",
             TraceEventKind::InlineDeclinedNoBody { .. } => "declined-no-body",
+            TraceEventKind::Split { apart: true, .. } => "split",
+            TraceEventKind::Split { apart: false, .. } => "split-over-limit",
             TraceEventKind::Retired { .. } => "retired",
             TraceEventKind::Invalidated { .. } => "invalidated",
             TraceEventKind::Compacted { .. } => "compacted",
@@ -560,6 +554,16 @@ pub enum CompileRefusal {
     /// The code exits before it reaches a return, a compiled send or a
     /// backward jump.
     ExitsAtOnce,
+    /// The registers dead at each instruction of the body and of what it
+    /// inlines come to more than an optimizing compile takes, as only a body
+    /// of tens of thousands of registers makes them.
+    TooManyDeadRegisters,
+    /// The registers of the body and of what it inlines, times the steps of
+    /// their graph, are more than an optimizing compile takes.
+    TooManyRegisters,
+    /// The body asks for its own activation, as `signal` does, which only
+    /// baseline code gives its frame.
+    MakesItsActivation,
     /// An optimizing compile failed a check of its own, which a build
     /// without debug assertions refuses the copy for rather than stop:
     /// the check's source file and line (`check`).
@@ -577,6 +581,9 @@ impl CompileRefusal {
             crate::jit::Refusal::ZoneFull => CompileRefusal::ZoneFull,
             crate::jit::Refusal::TooLarge => CompileRefusal::TooLarge,
             crate::jit::Refusal::ExitsAtOnce => CompileRefusal::ExitsAtOnce,
+            crate::jit::Refusal::TooManyDeadRegisters => CompileRefusal::TooManyDeadRegisters,
+            crate::jit::Refusal::TooManyRegisters => CompileRefusal::TooManyRegisters,
+            crate::jit::Refusal::MakesItsActivation => CompileRefusal::MakesItsActivation,
             crate::jit::Refusal::Internal(check) => CompileRefusal::Internal(check),
         }
     }
@@ -586,6 +593,9 @@ impl CompileRefusal {
         match self {
             CompileRefusal::JitOff => "jit-off",
             CompileRefusal::TooManyInstructions => "too-many-instructions",
+            CompileRefusal::TooManyDeadRegisters => "too-many-dead-registers",
+            CompileRefusal::TooManyRegisters => "too-many-registers",
+            CompileRefusal::MakesItsActivation => "makes-its-activation",
             CompileRefusal::Unassembled => "unassembled",
             CompileRefusal::ZoneFull => "zone-full",
             CompileRefusal::TooLarge => "too-large",
@@ -627,8 +637,12 @@ impl HoldReason {
 /// at a backward jump.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OsrRefusal {
-    /// The native stack has no room for machine code's frames.
+    /// The thread's stack has no room for the entry and machine code's
+    /// leaves.
     NativeStackFull,
+    /// The activation stack has too little room left past the frame, which
+    /// the depth limit's reserve pushed at the stack's end.
+    ActivationStackFull,
     /// The body has no machine code in this zone any more.
     NoMachineCode,
     /// The frame runs against another feedback base than the one the
@@ -642,8 +656,8 @@ pub enum OsrRefusal {
 }
 
 /// Why a frame at a backward jump did not enter the optimized copy of its
-/// body, or of a caller's that inlined it, at the poll of that loop's head
-/// (`jit::switch_into_optimized`): the first fact of the poll's
+/// body, or of a caller's that inlined it, at that loop's head
+/// (`jit::switch_into_optimized`): the first fact of the head's
 /// (`metadata::EntryFacts`) the frames did not hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OptimizedSwitchRefusal {
@@ -653,9 +667,14 @@ pub enum OptimizedSwitchRefusal {
     /// The poll's scopes hold a block the compile eliminated, which the
     /// frames hold as a closure, or run one.
     EliminatedBlock,
-    /// A frame among the poll's scopes is reified, which optimized code
-    /// keeps no word for.
+    /// A frame among the poll's inlined scopes is reified, which optimized
+    /// code keeps no word for, or the copy's own is, keeps its registers for
+    /// a block, and the copy's returns test for no object.
     FrameReified,
+    /// A frame -- the copy's own, or one a caller's copy would inline --
+    /// made a block that reads its registers by reference, which the
+    /// copy's code never does there and does not describe.
+    RegistersRetained,
     /// An activation is not the scope the poll stops in: another body,
     /// instruction, position, feedback base or continuation.
     ScopeChain,
@@ -668,8 +687,9 @@ pub enum OptimizedSwitchRefusal {
     Constant,
     /// Two words of one value of the copy's hold different values.
     SharedValue,
-    /// The room the copy's frame needs -- on the stack, within the depth
-    /// limit or on the native stack -- is not there.
+    /// The room the copy's frame needs on the activation stack and within
+    /// the depth limit is not there, or the room its leaves need on the
+    /// thread's stack.
     NoRoom,
     /// The frame runs against another feedback base than its copy.
     FeedbackBase,
@@ -682,6 +702,7 @@ impl OptimizedSwitchRefusal {
             OptimizedSwitchRefusal::NoPoll => "no-poll",
             OptimizedSwitchRefusal::EliminatedBlock => "eliminated-block",
             OptimizedSwitchRefusal::FrameReified => "frame-reified",
+            OptimizedSwitchRefusal::RegistersRetained => "registers-retained",
             OptimizedSwitchRefusal::ScopeChain => "scope-chain",
             OptimizedSwitchRefusal::ReceiverClass => "receiver-class",
             OptimizedSwitchRefusal::ValueKind => "value-kind",
@@ -698,6 +719,7 @@ impl OsrRefusal {
     pub fn name(self) -> &'static str {
         match self {
             OsrRefusal::NativeStackFull => "native-stack-full",
+            OsrRefusal::ActivationStackFull => "activation-stack-full",
             OsrRefusal::NoMachineCode => "no-machine-code",
             OsrRefusal::OtherFeedbackBase => "other-feedback-base",
             OsrRefusal::TwinHeld => "twin-held",
@@ -726,7 +748,7 @@ pub enum VacateCause {
     ZoneReplaced,
     /// The host asked for it (`Interpreter::invalidate_caches`).
     Host,
-    /// The cache stress mode's safepoint.
+    /// `CLEAR_CACHES`'s safepoint.
     Stress,
 }
 
@@ -780,13 +802,17 @@ pub enum RecompileWalkEnd {
     /// whose own copy that one would never enter.
     InlinedIntoACopyBelow,
     /// The next frame could not be optimized: no baseline code, a copy
-    /// already, refused, or run too rarely.
+    /// already, refused, a breakpoint in its body, or run too rarely.
     NotRecompilable,
     /// The next frame's plan would not inline the frame the walk came from.
     NotInlined,
-    /// No walk was made: the optimize stress mode requests the spending
+    /// No walk was made: the stress mode `OPTIMIZE_EARLY` requests the spending
     /// frame's own copy, and so does a test's request.
     NotWalked,
+    /// No walk was made: the frame's own copy refused it at a loop's head for
+    /// what the frame brought there, and one compiled from what it brought
+    /// takes the copy's place.
+    RefusedSwitch,
 }
 
 impl RecompileWalkEnd {
@@ -800,6 +826,7 @@ impl RecompileWalkEnd {
             RecompileWalkEnd::NotRecompilable => "not-recompilable",
             RecompileWalkEnd::NotInlined => "not-inlined",
             RecompileWalkEnd::NotWalked => "not-walked",
+            RecompileWalkEnd::RefusedSwitch => "refused-switch",
         }
     }
 }
@@ -862,6 +889,13 @@ pub enum InlineDecline {
     OverRecursionLimit,
     /// The callee's frame would lie past the register ceiling.
     OutOfRegisters,
+    /// The send lies past another whose callee was inlined and never comes
+    /// back, so that nothing was planned there, and that callee is sent after
+    /// all.
+    PastACalleeSentAfterAll,
+    /// The callee never comes back to the copy it is inlined into, and a frame
+    /// came past it to a loop the copy is made for.
+    BeforeAReachedLoop,
 }
 
 impl InlineDecline {
@@ -880,6 +914,8 @@ impl InlineDecline {
             InlineDecline::OverCompileLimit => "over-compile-limit",
             InlineDecline::OverRecursionLimit => "over-recursion-limit",
             InlineDecline::OutOfRegisters => "out-of-registers",
+            InlineDecline::PastACalleeSentAfterAll => "past-a-callee-sent-after-all",
+            InlineDecline::BeforeAReachedLoop => "before-a-reached-loop",
         }
     }
 
@@ -927,14 +963,18 @@ pub enum InvalidationCause {
     /// A full collection reclaimed an application id the copy is keyed on
     /// or tests, which is minted again for another application.
     ReclaimedId,
-    /// A full collection moved the feedback base of a body the copy
-    /// inlined.
-    MovedFeedbackBase,
     /// A breakpoint patched or restored a body the copy inlined, or
     /// switched a method's fast path.
     Breakpoint,
-    /// The invalidate stress mode's round.
+    /// A debugger was attached, or the run it was attached in ended: which
+    /// variables a frame keeps changed for every body.
+    Debugger,
+    /// `DISCARD_OPTIMIZED`'s round.
     Stress,
+    /// A copy compiled from what the frames it refused at a loop's head
+    /// brought there took its place. Nothing under the copy changed: a frame
+    /// that stands in it goes on there.
+    Replaced,
 }
 
 impl InvalidationCause {
@@ -944,9 +984,10 @@ impl InvalidationCause {
             InvalidationCause::Edit => "edit",
             InvalidationCause::BulkForward => "bulk-forward",
             InvalidationCause::ReclaimedId => "reclaimed-id",
-            InvalidationCause::MovedFeedbackBase => "moved-feedback-base",
             InvalidationCause::Breakpoint => "breakpoint",
+            InvalidationCause::Debugger => "debugger",
             InvalidationCause::Stress => "stress",
+            InvalidationCause::Replaced => "replaced",
         }
     }
 }
@@ -962,8 +1003,6 @@ pub enum CodeTier {
     Twin,
     /// An optimized copy.
     Optimized,
-    /// An optimized copy's twin, which runs a reified frame.
-    OptimizedTwin,
 }
 
 impl CodeTier {
@@ -973,25 +1012,22 @@ impl CodeTier {
             CodeTier::Baseline => "baseline",
             CodeTier::Twin => "twin",
             CodeTier::Optimized => "optimized",
-            CodeTier::OptimizedTwin => "optimized-twin",
         }
     }
 }
 
 /// Why machine code was freed. A copy freed by its retirement or its
 /// invalidation is the `deoptimize` category's `Retired` or `Invalidated`
-/// event, and no `Freed` one; an optimized twin freed alone, its copy
-/// staying, is a `Freed` one with the invalidation's cause.
+/// event, and no `Freed` one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FreeCause {
     /// A compaction freed it: little used, or no longer what its body's
     /// slot names.
     Compaction,
-    /// A full collection found its body dead, or its slot no longer
-    /// naming it.
+    /// A full collection found its body dead, its slot no longer naming
+    /// it, or the feedback sites it was compiled against freed, so that no
+    /// activation enters it.
     DeadBody,
-    /// A full collection moved the feedback base it was compiled against.
-    MovedFeedbackBase,
     /// A breakpoint patched or restored its body.
     Breakpoint,
     /// Its body was abandoned for its exits.
@@ -999,9 +1035,6 @@ pub enum FreeCause {
     /// Its body was refused for good once the compiler refused its twin,
     /// since every frame that reifies would exit.
     RefusedForItsTwin,
-    /// It was an optimized twin, and something it relied on that its copy
-    /// did not changed, for the cause given: the line spells the cause.
-    Invalidated(InvalidationCause),
 }
 
 impl FreeCause {
@@ -1010,11 +1043,9 @@ impl FreeCause {
         match self {
             FreeCause::Compaction => "compaction",
             FreeCause::DeadBody => "dead-body",
-            FreeCause::MovedFeedbackBase => "moved-feedback-base",
             FreeCause::Breakpoint => "breakpoint",
             FreeCause::Abandoned => "abandoned",
             FreeCause::RefusedForItsTwin => "refused-for-its-twin",
-            FreeCause::Invalidated(cause) => cause.name(),
         }
     }
 }
@@ -1025,7 +1056,7 @@ pub enum CompactionFreeing {
     /// The least used first, until a quarter of the bodies' room is free,
     /// and at least what the compile that found no room needed.
     ToAQuarter,
-    /// Every body no activation runs: the zone stress mode's.
+    /// Every body no activation runs: `COMPACT_CODE`'s.
     EveryInactiveBody,
 }
 
@@ -1195,14 +1226,6 @@ pub(crate) enum PendingKind {
         type_case_arms: u64,
         eliminated_blocks: u64,
     },
-    OptimizedTwin {
-        key: Option<CustomizationKey>,
-        bytes: usize,
-    },
-    OptimizedTwinHeld {
-        key: Option<CustomizationKey>,
-        reason: HoldReason,
-    },
     OptimizationRefused {
         key: Option<CustomizationKey>,
         reason: CompileRefusal,
@@ -1223,6 +1246,11 @@ pub(crate) enum PendingKind {
     InlineDeclinedNoBody {
         key: Option<CustomizationKey>,
         reasons: Vec<(InlineDecline, u32)>,
+    },
+    Split {
+        key: Option<CustomizationKey>,
+        in_body: Rc<CompiledCode>,
+        apart: bool,
     },
     Retired {
         key: Option<CustomizationKey>,
@@ -1323,12 +1351,11 @@ impl PendingKind {
             | PendingKind::OptimizationNotDue { key, .. }
             | PendingKind::OptimizationDeferred { key, .. }
             | PendingKind::Optimized { key, .. }
-            | PendingKind::OptimizedTwin { key, .. }
-            | PendingKind::OptimizedTwinHeld { key, .. }
             | PendingKind::OptimizationRefused { key, .. }
             | PendingKind::Inlined { key, .. }
             | PendingKind::InlineDeclined { key, .. }
             | PendingKind::InlineDeclinedNoBody { key, .. }
+            | PendingKind::Split { key, .. }
             | PendingKind::Retired { key, .. }
             | PendingKind::Invalidated { key, .. }
             | PendingKind::OptimizationDropped { key, .. }
@@ -1377,11 +1404,10 @@ pub(crate) struct EventTracer {
     /// for (`Interpreter::trace_events_recorded`).
     recorded: u64,
     names: BodyNames,
-    /// Each body whose compile -- or its twin's, or the optimized twin's
-    /// of one of its copies -- was held since that code was last compiled,
-    /// by its address and which code it is, held weakly as the names are:
-    /// so that a body the exhausted zone holds at every entry is traced
-    /// held once, not at each, and one code's hold never stands for
+    /// Each body whose compile -- or its twin's -- was held since that code was
+    /// last compiled, by its address and which code it is, held weakly as the
+    /// names are: so that a body the exhausted zone holds at every entry is
+    /// traced held once, not at each, and one code's hold never stands for
     /// another's.
     held: HashMap<(usize, HeldCode), Weak<CompiledCode>>,
     /// Each body some frame of which was refused the switch into its
@@ -1404,8 +1430,6 @@ pub(crate) enum HeldCode {
     Body,
     /// The body's baseline reifying twin.
     Twin,
-    /// The optimized twin of the body's copy for this key.
-    OptimizedTwin(Option<CustomizationKey>),
 }
 
 /// The loop heads at which a body's frames were refused the switch, each
@@ -1538,31 +1562,6 @@ impl EventTracer {
         self.osr_refusals.remove(&address);
     }
 
-    /// Forgets the hold of the optimized twin of `code`'s copy for `key`,
-    /// now that the twin or a new copy for the key was installed, so that
-    /// its next hold is traced: a new copy's twin is not the one whose
-    /// compile was held. No switch into baseline code is the optimized
-    /// twin's, so the refusals of those stay.
-    pub(crate) fn optimized_twin_compiled(
-        &mut self,
-        code: &Rc<CompiledCode>,
-        key: Option<CustomizationKey>,
-    ) {
-        let address = Rc::as_ptr(code) as usize;
-        self.held.remove(&(address, HeldCode::OptimizedTwin(key)));
-    }
-
-    /// Forgets the hold of the optimized twin of `code`'s copy for `key`,
-    /// now that a new copy for the key was installed, whose twin is not
-    /// the one whose compile was held (`optimized_twin_compiled`).
-    pub(crate) fn optimized_copy_installed(
-        &mut self,
-        code: &Rc<CompiledCode>,
-        key: Option<CustomizationKey>,
-    ) {
-        self.optimized_twin_compiled(code, key);
-    }
-
     /// Drops the memories of dead bodies once there are twice as many as
     /// lived at the last drop.
     fn prune(&mut self) {
@@ -1583,15 +1582,6 @@ impl EventTracer {
     /// How many events wait for a flush (`Interpreter::trace_queue_length`).
     pub(crate) fn queue_length(&self) -> usize {
         self.pending.len()
-    }
-
-    /// The events waiting for a flush, each with its category, for a test
-    /// that reads what a site recorded without a flush.
-    #[cfg(test)]
-    pub(crate) fn pending_kinds(&self) -> impl Iterator<Item = (TraceCategory, &PendingKind)> {
-        self.pending
-            .iter()
-            .map(|pending| (pending.category, &pending.kind))
     }
 
     /// Whether a sink listens for any category or listing: the test a
@@ -1937,22 +1927,6 @@ fn event_kind(
                 eliminated_blocks,
             }
         }
-        PendingKind::OptimizedTwin { key, bytes } => {
-            let (key, entered) = key_fields(key);
-            TraceEventKind::OptimizedTwin {
-                key,
-                entered,
-                bytes,
-            }
-        }
-        PendingKind::OptimizedTwinHeld { key, reason } => {
-            let (key, entered) = key_fields(key);
-            TraceEventKind::OptimizedTwinHeld {
-                key,
-                entered,
-                reason,
-            }
-        }
         PendingKind::OptimizationRefused { key, reason } => {
             let (key, entered) = key_fields(key);
             TraceEventKind::OptimizationRefused {
@@ -1999,6 +1973,19 @@ fn event_kind(
                 key,
                 entered,
                 reasons,
+            }
+        }
+        PendingKind::Split {
+            key,
+            in_body,
+            apart,
+        } => {
+            let (key, entered) = key_fields(key);
+            TraceEventKind::Split {
+                key,
+                entered,
+                in_body: name(&in_body),
+                apart,
             }
         }
         PendingKind::Retired {
@@ -2196,42 +2183,21 @@ mod tests {
         assert!(tracer.first_osr_refusal(&other, 30, OsrRefusal::OtherFeedbackBase));
     }
 
-    /// A body's own hold, its baseline twin's and each copy's optimized
-    /// twin's are remembered apart: none of them stands for another, and
-    /// the optimized twin's install, or a new copy's for its key, forgets
-    /// only its own hold.
+    /// A body's own hold and its twin's are remembered apart: neither stands
+    /// for the other, and a compile forgets only its own.
     #[test]
     fn each_code_of_a_body_is_held_on_its_own() {
         let mut tracer = EventTracer::default();
         let code = body();
-        let copy = HeldCode::OptimizedTwin(None);
         assert!(tracer.first_hold(&code, HeldCode::Twin));
-        assert!(tracer.first_hold(&code, copy), "not the baseline twin's");
-        assert!(tracer.first_hold(&code, HeldCode::Body));
-        assert!(!tracer.first_hold(&code, copy));
-        // The baseline twin compiled leaves the optimized twin's hold.
-        tracer.body_compiled(&code, true);
-        assert!(!tracer.first_hold(&code, copy));
-        assert!(tracer.first_hold(&code, HeldCode::Twin));
-        // The optimized twin installed forgets its hold alone.
-        tracer.optimized_twin_compiled(&code, None);
-        assert!(tracer.first_hold(&code, copy));
-        assert!(!tracer.first_hold(&code, HeldCode::Twin));
+        assert!(tracer.first_hold(&code, HeldCode::Body), "not the twin's");
         assert!(!tracer.first_hold(&code, HeldCode::Body));
-        // A copy retired or freed with its twin never installed, and a new
-        // copy for the key installed: the new copy's twin's first hold is
-        // traced, and another key's stays remembered.
-        let other = HeldCode::OptimizedTwin(Some(CustomizationKey {
-            receiver: crate::mixin::DispatchId::from_counter(
-                crate::mixin::DispatchId::FIRST_MINTED,
-            ),
-            entered: crate::mixin::DispatchId::from_counter(crate::mixin::DispatchId::FIRST_MINTED),
-        }));
-        assert!(tracer.first_hold(&code, other));
-        assert!(!tracer.first_hold(&code, copy));
-        tracer.optimized_copy_installed(&code, None);
-        assert!(tracer.first_hold(&code, copy));
-        assert!(!tracer.first_hold(&code, other));
+        tracer.body_compiled(&code, true);
+        assert!(!tracer.first_hold(&code, HeldCode::Body));
+        assert!(tracer.first_hold(&code, HeldCode::Twin));
+        tracer.body_compiled(&code, false);
+        assert!(!tracer.first_hold(&code, HeldCode::Twin));
+        assert!(tracer.first_hold(&code, HeldCode::Body));
     }
 
     /// The memories of dead bodies are dropped once they pass the

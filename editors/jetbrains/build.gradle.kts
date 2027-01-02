@@ -69,10 +69,22 @@ val executableSuffix = if (System.getProperty("os.name").startsWith("Windows")) 
  */
 val cargoBuildAsTheSuite = listOf("cargo", "build", "--workspace", "--tests")
 
+/**
+ * Whether `target/debug/` holds the binaries of this very checkout already,
+ * extracted from the archive a CI job runs its gate from: no Cargo build runs
+ * then, which would build the workspace a second time for binaries that are
+ * there. The gate that says so holds them to the archive before and after this
+ * build (`xtask/src/archive.rs`). The tests take them from where Cargo puts
+ * them and their inputs are the same sources, so that a result still comes from
+ * Gradle's cache where nothing it derives from changed.
+ */
+val binariesAreBuilt = providers.environmentVariable("NS_NEXT_BINARIES_ARE_BUILT").isPresent
+
 val buildLanguageServerDebug = tasks.register<Exec>("buildLanguageServerDebug") {
     description = "Builds ns-next-analyzer (debug) with Cargo for the tests."
     workingDir = repositoryRoot
     commandLine(cargoBuildAsTheSuite)
+    enabled = !binariesAreBuilt
 }
 
 /**
@@ -202,10 +214,25 @@ val lexerComparisonTest = tasks.register<Test>("lexerComparisonTest") {
     description = "Compares the Kotlin lexer with ns-syntax's, through ns-next-analyzer dump-tokens."
     runsLikeUnitTests(LEXER_COMPARISON_TEST)
 
-    dependsOn(buildLanguageServerDebug)
+    // The `lean` gate names the server it has just built by this variable,
+    // and no Cargo build runs here: `buildLanguageServerDebug` would build
+    // the whole workspace's test targets for the one binary that is there.
+    // The server is named, never inferred from a file that exists, which may
+    // be stale. A run over a named one is neither up to date nor cached, and
+    // the name is an input, so that no later run without it takes this
+    // run's result for its own.
+    val builtLanguageServer = providers.environmentVariable("NS_NEXT_BUILT_LANGUAGE_SERVER").orNull
+    if (builtLanguageServer == null) {
+        dependsOn(buildLanguageServerDebug)
+    } else {
+        inputs.property("builtLanguageServer", builtLanguageServer)
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
     systemProperty(
         "nsNext.languageServer",
-        repositoryRoot.resolve("target/debug/ns-next-analyzer$executableSuffix").absolutePath,
+        builtLanguageServer
+            ?: repositoryRoot.resolve("target/debug/ns-next-analyzer$executableSuffix").absolutePath,
     )
     // `dump-tokens` runs `main` -- its processor check, which records the
     // platform's reach -- and the command's dispatch, then lexes each file
@@ -266,6 +293,7 @@ val buildRuntimeDebug = tasks.register<Exec>("buildRuntimeDebug") {
     description = "Builds ns-next (debug) with Cargo for the tests."
     workingDir = repositoryRoot
     commandLine(cargoBuildAsTheSuite)
+    enabled = !binariesAreBuilt
 }
 
 /**
@@ -351,6 +379,17 @@ tasks.withType<PrepareSandboxTask>().configureEach {
     // anything this plugin does.
     disabledPlugins.add("com.intellij.modules.ultimate")
 }
+
+// The distribution's Code Provenance plugin starts a process of its own,
+// `chatter observe`, on the directory of the first project a JVM opens. In
+// a test that is the test's temporary directory, which Windows refuses to
+// delete while the process has it open, so that the first test of a task
+// failed in its teardown when it ended before the process did. Only the tests'
+// sandboxes leave the plugin out: the IDE `runIde` starts is the user's, with
+// everything the distribution brings (`TestSandboxTest`).
+tasks.withType<PrepareSandboxTask>()
+    .matching { task -> task.name.startsWith("prepareTest") }
+    .configureEach { disabledPlugins.add("com.intellij.code.provenance") }
 
 /**
  * The directory under `bin/` for the platform this build runs on -- only its

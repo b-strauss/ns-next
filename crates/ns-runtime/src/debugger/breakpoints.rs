@@ -5,8 +5,8 @@
 //! method breakpoint by its method, the run to cursor, the slots they
 //! patched, keyed by their body and index, the token that lets a resumed
 //! stop go past its breakpoint once, the stop a `Breakpoint` arm asked
-//! for, and, in a debug build, the breakpoint stress mode's patches ("The
-//! breakpoint stress mode"). On the `Mutator`, since the run loop's arm,
+//! for, and, in a debug build, `PATCH_STATEMENTS`'s patches ("The stress mode
+//! `PATCH_STATEMENTS`"). On the `Mutator`, since the run loop's arm,
 //! a module's build and an install, which run inside an entry, reach
 //! nothing else.
 
@@ -26,16 +26,22 @@ use super::remote::{
     BreakpointId, BreakpointState, Event, HitCondition, LineBreakpoint, LogPart, MethodBreakpoint,
     MethodBreakpointState, ModuleName, StopReason,
 };
+#[cfg(debug_assertions)]
+use super::stack::StackFrame;
 use super::stepping::{FilterDecisions, Holder, StepFilters, inlined_blocks};
 use crate::Root;
 use crate::bytecode::{CompiledCode, Instruction};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
+#[cfg(debug_assertions)]
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, CodeId, FrameReference, Heap, MixinId};
 use crate::interpreter::Mutator;
 use crate::interpreter::core_library::{shipped_module_named_by_id, shipped_module_text};
+#[cfg(debug_assertions)]
+use crate::jit::held;
 use crate::mixin::{Mixin, MixinMethod};
 
-/// The size of the breakpoint stress mode's table of resolved bodies from
+/// The size of `PATCH_STATEMENTS`'s table of resolved bodies from
 /// which each doubling forgets the dead ones.
 #[cfg(debug_assertions)]
 const STRESSED_FLOOR: usize = 1024;
@@ -52,6 +58,9 @@ const NO_STATEMENT: &str = "no statement starts at or after that position";
 pub(crate) struct Breakpoints {
     /// The number the next breakpoint takes.
     next_id: u32,
+    /// The depth count of the depth limit below the base of the run the loop
+    /// runs now (`replace_depth_below_run`).
+    depth_below_run: usize,
     /// The count of installs, raised after each (`text_revision`).
     text_revision: u64,
     /// Each module's line breakpoints, by the module's name.
@@ -121,8 +130,8 @@ pub(crate) struct Breakpoints {
     fast_paths_switched: bool,
     /// Each method whose fast path a patch of its body switched off, by
     /// its body's address: the removal of the body's last patch, of
-    /// whichever kind but the breakpoint stress mode's, switches it back
-    /// on (`switch_fast_paths_back`).
+    /// whichever kind but `PATCH_STATEMENTS`'s, switches it back on
+    /// (`switch_fast_paths_back`).
     switched_off: IdentityMap<usize, Rc<MixinMethod>>,
     /// The attached debugger's arming lock, under which a step holds and
     /// drops its request bit (`debugger::stepping`), as the agent arms
@@ -151,23 +160,24 @@ pub(crate) struct Breakpoints {
     /// (`super::unwinding::RestartedFrames`): on the `Mutator`, as the
     /// variables a stop shows are read there.
     pub(super) restarted: super::unwinding::RestartedFrames,
-    /// Every body the breakpoint stress mode patched, or found nothing to
-    /// patch in, by its address: each is resolved once. Held weakly, as
+    /// Every body the stress mode `PATCH_STATEMENTS` patched, or found nothing
+    /// to patch in, by its address: each is resolved once. Held weakly, as
     /// the metadata cache holds a body: the allocation stays, so that no
     /// other body takes its address, but a body nothing patched is not
     /// kept alive.
     #[cfg(debug_assertions)]
     stressed: IdentityMap<usize, std::rc::Weak<CompiledCode>>,
-    /// How many times a `Breakpoint` arm went past a slot the breakpoint
-    /// stress mode patched since the mode was last switched on.
-    #[cfg(debug_assertions)]
-    stress_hits: usize,
     /// How many times a step went on from a suspended frame, the first
     /// unfiltered one below the frame the program goes on in
     /// (`stepping::continue_as_step_into`). For tests, which a suspension
     /// alone does not tell that the step took that path.
     #[cfg(debug_assertions)]
     steps_from_suspended: usize,
+    /// How many times a walk over the frames asked one for its sender
+    /// (`held::sender`). For tests, which hold what a stop and a step do to
+    /// how deep they stand.
+    #[cfg(debug_assertions)]
+    senders_asked: u64,
 }
 
 /// A breakpoint's record as the reach's decision reads it.
@@ -284,8 +294,7 @@ enum PatchKind {
     OneShot(OneShot),
     /// The run to cursor's target, taken in any activation.
     RunTo,
-    /// The breakpoint stress mode's, which never stops
-    /// (`patch_running_for_stress`).
+    /// `PATCH_STATEMENTS`'s, which never stops (`patch_running_for_stress`).
     #[cfg(debug_assertions)]
     Stress,
 }
@@ -319,7 +328,7 @@ impl PatchKind {
         matches!(self, PatchKind::OneShot(_) | PatchKind::RunTo)
     }
 
-    /// Whether this is the breakpoint stress mode's, which outlives every
+    /// Whether this is `PATCH_STATEMENTS`'s, which outlives every
     /// debugger.
     fn is_stress(self) -> bool {
         #[cfg(debug_assertions)]
@@ -405,7 +414,10 @@ pub(crate) struct PendingStop {
 /// that fetch counts no breakpoint the reach counted, so that each reach
 /// counts each breakpoint once. `passed` it neither counts nor stops for;
 /// `held`, whose stop was not made, it stops for uncounted. Consumed or
-/// dropped by the next `Breakpoint` arm, as the token is.
+/// dropped by the next `Breakpoint` arm, as the token is; dropped before,
+/// as the token is too, where the slot gets its original back
+/// (`Breakpoints::sweep`) and where the debugger has the frame popped or
+/// begun again (`Breakpoints::forget_the_stopped_fetch`).
 pub(crate) struct CountedReach {
     pub(crate) activation: ActivationReference,
     pub(crate) body: usize,
@@ -485,11 +497,17 @@ impl PendingStop {
     /// The stop is not made: the reach it was decided at is remembered,
     /// so that the frame's fetch of the slot again counts none of its
     /// breakpoints once more, nor evaluates a condition decided there. A
-    /// condition not evaluated yet is evaluated by that fetch, once.
+    /// condition not evaluated yet is evaluated by that fetch, once. Nothing
+    /// is remembered where nothing patches the slot any more, as a token is
+    /// not (`Breakpoints::go_past_once`): that fetch reaches no arm, and the
+    /// reach would outlive its activation.
     pub(crate) fn not_made(self, table: &mut Breakpoints) {
         let PendingStop {
             slot, hits, passed, ..
         } = self;
+        if !table.patches.contains_key(&(slot.body, slot.index)) {
+            return;
+        }
         let held = hits
             .lines
             .into_iter()
@@ -561,7 +579,7 @@ pub(crate) struct Standing {
     pub(crate) exits: Vec<BreakpointId>,
     pub(crate) one_shots: Vec<OneShot>,
     pub(crate) run_to: bool,
-    /// Whether the breakpoint stress mode patched the slot.
+    /// Whether the stress mode `PATCH_STATEMENTS` patched the slot.
     pub(crate) stress: bool,
 }
 
@@ -638,6 +656,18 @@ impl Breakpoints {
     /// to another declaration's version.
     pub(crate) fn forget_filter_decisions(&mut self) {
         self.filter_decisions.forget();
+    }
+
+    /// The depth count below the base of the run the loop runs now, by which a
+    /// stop knows how many frames the run has without reading them.
+    pub(crate) fn depth_below_run(&self) -> usize {
+        self.depth_below_run
+    }
+
+    /// Sets `depth_below_run` for the run the loop runs now, answering the one
+    /// it replaces, which the run's end sets again.
+    pub(crate) fn replace_depth_below_run(&mut self, below: usize) -> usize {
+        std::mem::replace(&mut self.depth_below_run, below)
     }
 
     /// How many installs have replaced a module's text: what a reader of
@@ -723,11 +753,11 @@ impl Breakpoints {
     }
 
     /// Whether a token or a reach whose stop was not made waits for its
-    /// frame's fetch of the slot again. The pause stress mode evaluates
-    /// nothing then: the suspend stress mode follows the token only to the
-    /// top frame it resumes (`move_past_once`), and under an evaluation the
-    /// token's frame lies below it, so a suspension there would leave the
-    /// token naming an offset another activation takes.
+    /// frame's fetch of the slot again. The stress mode `PAUSE_DEBUGGER`
+    /// evaluates nothing then: the stress mode `SUSPEND_FRAMES` follows the
+    /// token only to the top frame it resumes (`move_past_once`), and under an
+    /// evaluation the token's frame lies below it, so a suspension there would
+    /// leave the token naming an offset another activation takes.
     #[cfg(debug_assertions)]
     pub(crate) fn waits_for_a_fetch(&self) -> bool {
         self.past_once.is_some() || self.counted_reach.is_some()
@@ -817,6 +847,29 @@ impl Breakpoints {
         self.counted_reach.take()
     }
 
+    /// Drops the token and the reach whose stop was not made: the debugger
+    /// ends the run, restarts a frame or has one return, so the frame both
+    /// name, the one the stop stands in, does not fetch its slot again as it
+    /// goes on. It is popped, and the blocks the unwind runs reuse its
+    /// offset, or begun again, which reaches the slot anew.
+    pub(crate) fn forget_the_stopped_fetch(&mut self) {
+        self.past_once = None;
+        self.counted_reach = None;
+    }
+
+    /// The token and the reach whose stop was not made name `top`, the
+    /// frame the stop stands in, on top again after an evaluation: the
+    /// stress mode `SUSPEND_FRAMES` may have resumed it elsewhere under it,
+    /// where `move_past_once` does not follow.
+    pub(crate) fn stopped_frame_is(&mut self, top: ActivationReference) {
+        if let Some(past) = &mut self.past_once {
+            past.activation = top;
+        }
+        if let Some(reach) = &mut self.counted_reach {
+            reach.activation = top;
+        }
+    }
+
     /// Drops the token, the reach whose stop was not made and the reported
     /// home: a run ended, which may leave the token's slot unexecuted and
     /// the home's unwind not arrived.
@@ -827,12 +880,18 @@ impl Breakpoints {
     }
 
     /// The activation of the token and of the reach whose stop was not
-    /// made moved from `from` to `onto`: the suspend stress mode suspended
-    /// the stack and resumed its top elsewhere. Both follow the frame, or
-    /// its fetch of the slot again would go past no token, or count the
-    /// reach's breakpoints twice.
+    /// made moved from `from` to `onto`: the stress mode `SUSPEND_FRAMES`
+    /// suspended the stack and resumed its top elsewhere. Both follow the
+    /// frame, or its fetch of the slot again would go past no token, or count
+    /// the reach's breakpoints twice. Not while an evaluation runs, whose
+    /// frames are the ones moved: the first suspension under it takes the
+    /// frame both name off the stack, whose handle no later one may be compared
+    /// with, and `stopped_frame_is` has them name it again once it is on top.
     #[cfg(debug_assertions)]
     pub(crate) fn move_past_once(&mut self, from: ActivationReference, onto: ActivationReference) {
+        if self.evaluation.is_some() {
+            return;
+        }
         if let Some(past) = &mut self.past_once
             && past.activation.same(from)
         {
@@ -1016,13 +1075,6 @@ impl Breakpoints {
             .collect()
     }
 
-    /// Whether `code` is the body of a method a method breakpoint names:
-    /// the cut, which pops compiled frames without the unwinder, leaves a
-    /// frame of it to the unwinder, which reports its exit.
-    pub(crate) fn reports_exits_of(&self, code: &Rc<CompiledCode>) -> bool {
-        self.has_method_breakpoints() && !self.exits_of(code).is_empty()
-    }
-
     /// Records `home`, a frame object, as the home whose method's exit a
     /// stop at a non-local return reported.
     pub(crate) fn report_home(&mut self, home: Root) {
@@ -1097,6 +1149,21 @@ impl Breakpoints {
             for kind in &mut patch.kinds {
                 if let PatchKind::OneShot(one_shot) = kind
                     && gone(one_shot.holder)
+                {
+                    one_shot.holder = Holder::Left;
+                }
+            }
+        }
+    }
+
+    /// The one-shot that notes the return of the activation a step was taken in
+    /// (`OneShot::leaves`) is for `Holder::Left` from here on: that activation
+    /// left, and its caller is waited for no more.
+    pub(crate) fn forget_the_origin_s_caller(&mut self) {
+        for patch in self.patches.values_mut() {
+            for kind in &mut patch.kinds {
+                if let PatchKind::OneShot(one_shot) = kind
+                    && one_shot.leaves
                 {
                     one_shot.holder = Holder::Left;
                 }
@@ -1216,9 +1283,9 @@ impl Breakpoints {
     }
 
     /// Switches the fast path of each method a patch switched off back on
-    /// once no breakpoint but the breakpoint stress mode's stands in its
-    /// body: the mode's patches never stop, so they keep no send from the
-    /// fast path, and they stay for as long as the mode is on.
+    /// once no breakpoint but `PATCH_STATEMENTS`'s stands in its body: the
+    /// mode's patches never stop, so they keep no send from the fast path, and
+    /// they stay for as long as the mode is on.
     fn switch_fast_paths_back(&mut self) {
         if self.switched_off.is_empty() {
             return;
@@ -1611,9 +1678,7 @@ fn patch_method(
     method: &Rc<MixinMethod>,
 ) {
     let code = &method.code;
-    let count = code.instruction_count();
-    let entry =
-        usize::from(count > 1 && matches!(code.instruction(0), Instruction::MakeVector { .. }));
+    let entry = super::stepping::first_statement(code);
     let table = &mut mutator.breakpoints;
     table.add(code, entry, PatchKind::Entry(id), Some(method));
     for (index, instruction) in code.instructions().iter().enumerate() {
@@ -1627,45 +1692,42 @@ fn patch_method(
         }
     }
     mutator.heap.code_id(code);
-    let level = Cache::level(mutator, mixin);
-    let metadata_of = |body: &Rc<CompiledCode>| {
-        level
-            .iter()
-            .find(|(held, _)| Rc::ptr_eq(held, body))
-            .and_then(|(_, metadata)| metadata.clone())
-    };
+    let described: HashSet<usize, IdentityBuildHasher> = Cache::level(mutator, mixin)
+        .iter()
+        .filter(|(_, metadata)| metadata.is_some())
+        .map(|(body, _)| address(body))
+        .collect();
+    // Each block once, however many bodies make it.
     let mut pending: Vec<Rc<CompiledCode>> = vec![Rc::clone(code)];
-    let mut walked: Vec<Rc<CompiledCode>> = Vec::new();
+    let mut walked: HashSet<usize, IdentityBuildHasher> = HashSet::default();
     while let Some(body) = pending.pop() {
-        if walked.iter().any(|held| Rc::ptr_eq(held, &body)) {
+        if !walked.insert(address(&body)) {
             continue;
         }
-        walked.push(Rc::clone(&body));
-        let Some(metadata) = metadata_of(&body) else {
-            continue;
-        };
-        for block in inlined_blocks(&body, &metadata) {
-            for (index, instruction) in block.instructions().iter().enumerate() {
+        if !Rc::ptr_eq(&body, code) {
+            for (index, instruction) in body.instructions().iter().enumerate() {
                 if matches!(instruction, Instruction::NonLocalReturn { .. }) {
                     mutator
                         .breakpoints
-                        .add(&block, index, PatchKind::Exit(id), None);
-                    mutator.heap.code_id(&block);
+                        .add(&body, index, PatchKind::Exit(id), None);
+                    mutator.heap.code_id(&body);
                 }
             }
-            pending.push(block);
+        }
+        if described.contains(&address(&body)) {
+            pending.extend(inlined_blocks(&body));
         }
     }
 }
 
-/// Removes every breakpoint, each slot no breakpoint stress patch holds
+/// Removes every breakpoint, each slot no patch of `PATCH_STATEMENTS` holds
 /// given its original back, ends any step, drops a stop not served yet
 /// and puts the step filters and the exception breakpoints back to their
 /// default: the debugger that set them is gone or replaced.
 pub(crate) fn clear(mutator: &mut Mutator<'_>) {
     super::stepping::end(mutator);
     let table = &mut mutator.breakpoints;
-    // The breakpoint stress mode's patches stay: they are the mode's, not
+    // `PATCH_STATEMENTS`'s patches stay: they are the mode's, not
     // the debugger's, and the mode resolves each body once.
     table.remove_kinds(|kind| !kind.is_stress(), |_| false);
     table.modules.clear();
@@ -1687,22 +1749,41 @@ pub(crate) fn clear(mutator: &mut Mutator<'_>) {
     settle(mutator);
 }
 
+/// Every body a slot of which the table patched or restored since it was last
+/// asked, once each, by the code ids, which a run numbers alike every time. In
+/// the order of the bodies' addresses, which the host's allocator decides, a
+/// copy that inlined one of two bodies changed together, and whose own body is
+/// the other, would be freed for the one in one run and with the other in the
+/// next: the trace's events and `JitStatistics::invalidated_copies` tell the
+/// two apart.
+fn take_changed(mutator: &mut Mutator<'_>) -> Vec<Rc<CompiledCode>> {
+    let mut changed = std::mem::take(&mut mutator.breakpoints.changed);
+    let mut seen: HashSet<usize, IdentityBuildHasher> = HashSet::default();
+    changed.retain(|code| seen.insert(address(code)));
+    // Those without an id come first: no copy names one, so their order frees
+    // the same.
+    changed.sort_by_cached_key(|code| mutator.heap.minted_code_id(code).map(CodeId::index));
+    changed
+}
+
 /// Settles what the table changed since it last did: the machine code of
 /// every body a slot of which it patched or restored is freed, with every
 /// optimized copy that inlined the body (`jit::free_for_patch`), so that
-/// the body is compiled again with its patches lowered as exits; and once
+/// the body is compiled again with its patches lowered as exits, and a frame
+/// that stands in code freed so leaves it as its callee returns
+/// (`jit::give_up_for_patches`); and once
 /// a method's fast path was switched, every cache is vacated and every
 /// optimized copy freed, since each recorded what the fast path decided,
 /// a copy that inlined a quick method without naming its body among them
 /// (`docs/design/debugger.md`, "A breakpoint in a method with a fast
 /// path"). Setting a breakpoint is rare, so neither costs a send a check.
 pub(crate) fn settle(mutator: &mut Mutator<'_>) {
-    let mut changed = std::mem::take(&mut mutator.breakpoints.changed);
-    changed.sort_by_key(address);
-    changed.dedup_by(|left, right| Rc::ptr_eq(left, right));
+    let changed = take_changed(mutator);
     for code in &changed {
         crate::jit::free_for_patch(mutator, code);
     }
+    crate::jit::give_up_for_patches(mutator, &changed);
+    mutator.reclaim_unlinked();
     if std::mem::take(&mut mutator.breakpoints.fast_paths_switched) {
         crate::interpreter::inline_cache::vacate_every_cache(
             mutator,
@@ -1974,33 +2055,34 @@ impl Mutator<'_> {
     }
 }
 
-/// The breakpoint stress mode's side of the safepoint
-/// (`Interpreter::set_stress_breakpoints`): every running activation's
-/// body the mode has not resolved yet, from the top down to the first
-/// whose body it has, gets every statement start its metadata names
-/// patched with a breakpoint that never stops, and the machine code of
-/// every body patched is freed (`settle`), so that every statement start
-/// of such a body is a `Breakpoint` slot, interpreted or lowered as an
-/// exit. The walk stops at the first body resolved before, which
-/// keeps a deep recursion's safepoints from walking its whole stack. A
-/// body is found at its first entry: the mode's hold brings an
-/// interpreted push here with its frame on top, and a body is compiled
-/// only at its second entry. A push in machine code never takes the
-/// hold, which lowers no depth limit, so a body first entered there --
-/// under the JIT stress mode, or called by the machine code of a body
-/// without metadata -- is missed unless a later safepoint finds it above
-/// every resolved frame (`docs/design/debugger.md`, "The breakpoint
-/// stress mode"). A body without metadata -- an image's without source --
-/// is resolved to no slot.
+/// `PATCH_STATEMENTS`'s side of the safepoint (`Interpreter::set_stress`):
+/// every running activation's body the mode has not resolved yet, from the top
+/// down to the first whose body it has, gets every statement start its metadata
+/// names patched with a breakpoint that never stops, and the machine code of
+/// every body patched is freed (`settle`), so that every statement start of
+/// such a body is a `Breakpoint` slot, interpreted or lowered as an exit. The
+/// walk stops at the first body resolved before, which keeps a deep recursion's
+/// safepoints from walking its whole stack. A body is found at its first entry:
+/// the mode's hold brings an interpreted push here with its frame on top, and a
+/// body is compiled only at its second entry. A push in machine code never
+/// takes the hold, which lowers no depth limit, so a body first entered there
+/// -- under the stress mode `COMPILE_EARLY`, or called by the machine code of a
+/// body without metadata -- is missed unless a later safepoint finds it above
+/// every resolved frame (`docs/design/debugger.md`, "The stress mode
+/// `PATCH_STATEMENTS`"). A body without metadata -- an image's without source
+/// -- is resolved to no slot.
 #[cfg(debug_assertions)]
 pub(crate) fn patch_running_for_stress(mutator: &mut Mutator<'_>) {
-    let mut next = mutator.heap.top_activation();
-    while let Some(activation) = next {
-        let code = mutator.heap.activation_code(activation);
+    let mut next = ScopeCursor::innermost(&mutator.heap);
+    while let Some(scope) = next
+        && scope.name().is_some()
+    {
+        let code = scope.code(&mutator.heap);
         if mutator.breakpoints.stressed.contains_key(&address(&code)) {
             break;
         }
-        let (code, _, metadata) = super::stack::running_body(mutator, activation);
+        let frame = StackFrame::of_scope(&mutator.heap, scope);
+        let (code, _, metadata) = super::stack::body(mutator, &frame);
         let starts: Vec<usize> = metadata
             .iter()
             .flat_map(|metadata| metadata.statements.iter())
@@ -2029,50 +2111,24 @@ pub(crate) fn patch_running_for_stress(mutator: &mut Mutator<'_>) {
         stressed.insert(address(&code), Rc::downgrade(&code));
         // A sender suspended into its frame object is resolved once it is
         // resumed, at the safepoint its frame next reaches on top.
-        if mutator
-            .heap
-            .activation_suspended_sender(activation)
-            .is_some()
-        {
-            break;
-        }
-        next = mutator.heap.activation_sender(activation);
+        next = held::sender(mutator, scope);
     }
     settle(mutator);
 }
 
-/// The breakpoint stress mode is switched off: every slot only its
+/// The stress mode `PATCH_STATEMENTS` is switched off: every slot only its
 /// patches held gets its original back, the bodies it resolved are
-/// forgotten and its count of hits starts again.
+/// forgotten.
 #[cfg(debug_assertions)]
 pub(crate) fn end_stress(mutator: &mut Mutator<'_>) {
     let table = &mut mutator.breakpoints;
     table.remove_kinds(PatchKind::is_stress, |_| false);
     table.stressed.clear();
-    table.stress_hits = 0;
     settle(mutator);
 }
 
 #[cfg(debug_assertions)]
 impl Breakpoints {
-    /// A `Breakpoint` arm reached a slot the breakpoint stress mode
-    /// patched.
-    pub(crate) fn count_stress_hit(&mut self) {
-        self.stress_hits += 1;
-    }
-
-    /// How many times a `Breakpoint` arm reached a slot the breakpoint
-    /// stress mode patched.
-    pub(crate) fn stress_hits(&self) -> usize {
-        self.stress_hits
-    }
-
-    /// Counts the breakpoint stress mode's hits from 0 again, its patches
-    /// kept: at the boot's end (`Interpreter::restart_stress_schedules`).
-    pub(crate) fn restart_stress_hits(&mut self) {
-        self.stress_hits = 0;
-    }
-
     /// A step went on from a suspended frame.
     pub(crate) fn count_step_from_suspended(&mut self) {
         self.steps_from_suspended += 1;
@@ -2081,6 +2137,16 @@ impl Breakpoints {
     /// How many times a step went on from a suspended frame.
     pub(crate) fn steps_from_suspended(&self) -> usize {
         self.steps_from_suspended
+    }
+
+    /// A walk asked a frame for its sender.
+    pub(crate) fn count_sender_asked(&mut self) {
+        self.senders_asked += 1;
+    }
+
+    /// How many times a walk asked a frame for its sender.
+    pub(crate) fn senders_asked(&self) -> u64 {
+        self.senders_asked
     }
 }
 
@@ -2130,6 +2196,33 @@ mod tests {
             crate::compiler::Lowering::Optimized,
             None,
         ))
+    }
+
+    /// The bodies a step's end restores are freed in the order of their ids,
+    /// whatever order the allocator placed them in.
+    // spec: vm.compiler.boot-path-invisible
+    #[test]
+    fn the_bodies_changed_are_freed_by_their_ids() {
+        let mut interpreter = crate::Interpreter::bootstrap();
+        let mut bodies: Vec<Rc<CompiledCode>> =
+            (0..8).map(|_| method_of_several_statements()).collect();
+        // Numbered against the order of their addresses.
+        bodies.sort_by_key(|code| std::cmp::Reverse(address(code)));
+        interpreter.enter(|mutator| {
+            for body in &bodies {
+                mutator.heap.code_id(body);
+            }
+            for body in &bodies {
+                let slots = [0, 1].map(|index| (index, PatchKind::OneShot(one_shot())));
+                mutator.breakpoints.add_all(body, &slots, None);
+            }
+            mutator.breakpoints.remove_one_shots();
+            let changed = super::take_changed(mutator);
+            assert_eq!(changed.len(), bodies.len(), "each once");
+            for (changed, body) in changed.iter().zip(&bodies) {
+                assert!(Rc::ptr_eq(changed, body));
+            }
+        });
     }
 
     fn one_shot() -> OneShot {

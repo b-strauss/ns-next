@@ -1,0 +1,5 @@
+rules = ["semantics.block.closure", "semantics.block.non-local-return", "vm.compiler.fallback-closure-by-reference", "vm.activation.outer-reach"]
+stdout = '''
+144 247 349
+5
+'''

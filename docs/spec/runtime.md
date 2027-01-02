@@ -352,12 +352,12 @@ nodes on a queue in the order they were put on it.
    whose `hash` is its own answers as that method does.
 r[runtime.value.is-value]
 Whether *object* is a value object, as an `Ephemeron`'s `key:` and a
-`WeakMap`'s `at:put:` ask of a key before refusing a value: an object
-under construction is neither a value nor an ordinary object yet, and the
-question signals `cannot tell whether an instance of C is a value: it is
-still under construction, and an instance of a value class is a value
-only once its factory has returned` for it, naming its class, instead of
-answering.
+`WeakMap`'s `at:put:` ask of a key and a `WeakArray`'s `at:put:` of an
+element before refusing a value: an object under construction is neither a
+value nor an ordinary object yet, and the question signals `cannot tell
+whether an instance of C is a value: it is still under construction, and an
+instance of a value class is a value only once its factory has returned` for
+it, naming its class, instead of answering.
 
 ## Unwinding and exceptions
 
@@ -491,14 +491,20 @@ A builder `fromSource:` in the list declares a module
    installed and did not before, and whose construction is still running
    -- an activation of one of its initializer bodies is on the stack --,
    is under construction from then on, whether its layout changed or
-   not, until its factory returns. Then move the install epoch. Before this step, an install that
-   would leave an object passing as a value without being one signals and
-   changes nothing
-   ([`runtime.install.values`](#r-runtime.install.values)), and so does
-   one whose layout change would reach an instance ForwardIdentity
-   refuses: signal `cannot migrate an instance of Inner, which is not an
-   ordinary object`. Either refusal holds only for an object the program
-   reaches when the install commits: one nothing reaches refuses nothing.
+   not, until its factory returns. Let go of every object that was no
+   value and is one now, one under construction from then on among them,
+   wherever it is held weakly, as though it had died: a `WeakArray`'s slot
+   naming it becomes `nil`, and an `Ephemeron` keyed by it loses its key,
+   its value and its finalizer
+   ([`runtime.memory.weak`](#r-runtime.memory.weak),
+   [`runtime.memory.ephemeron`](#r-runtime.memory.ephemeron)). Then move
+   the install epoch. Before this step, an install that would leave an object
+   passing as a value without being one signals and changes nothing
+   ([`runtime.install.values`](#r-runtime.install.values)), and so does one
+   whose layout change would reach an instance ForwardIdentity refuses: signal
+   `cannot migrate an instance of Inner, which is not an ordinary object`.
+   Either refusal holds only for an object the program reaches when the
+   install commits: one nothing reaches refuses nothing.
 6. A running activation finishes with the code it began with; every send
    after step 5 finds the new methods.
 
@@ -670,21 +676,70 @@ across every collection and every move, and from a replaced object to
 its replacement under ForwardIdentity. A value object's hash follows its
 `=`.
 
+r[runtime.memory.variable-lifetime]
+A variable -- an argument, a slot of a method or a block, a loop's or a
+conditional's temporary -- reaches its object until its last read: once no
+way on from where its activation stands reads the variable before it is
+assigned again, it keeps nothing alive. An argument of a send is read when
+the send takes it, and from then on only what the callee still needs of it
+keeps it. Where a variable's last read lies is decided by the body as it is
+compiled, never by whether, or how, the body was compiled to machine code.
+Kept beyond that are
+
+- the receiver, `self`, until its activation ends;
+- the values a block captured and the variables it shares with its
+  activation or reads or writes there, itself or through a block inside it,
+  while the block is reachable, and while it runs until it returns;
+- the arguments of `on:do:`, `ensure:` and `ifCurtailed:`, and so what
+  `retry` runs again, until their activation ends;
+- every variable of every activation, to its activation's end, from the
+  attachment of a debugger to the end of the run in which it is detached:
+  what was dropped before the attachment is not available, and a frame that
+  lacks an argument, a captured value or the vector its variables share
+  refuses a restart;
+- every variable of an activation whose body is past the bounds of the
+  analysis, to its activation's end. The bounds are far past any body the
+  core library, the corpus or the benchmarks compile to, and the body alone
+  decides whether it is past them.
+
+What keeps nothing alive is seen through a `WeakArray`, an `Ephemeron` or
+an install, which evaluates a changed superclass clause for the class
+objects the program reaches ([`runtime.install.superclass`](#r-runtime.install.superclass))
+and may take the identity of a module nothing reaches any more
+([`runtime.install.module`](#r-runtime.install.module)): no program reads a
+variable that was dropped.
+
 r[runtime.memory.weak]
 A `WeakArray` holds its elements weakly: an element nothing else reaches
 becomes `nil` at a collection, and until then it is answered as stored.
-A literal's object -- a `String`, `Symbol`, `LargeInteger` or boxed
-`Float` a `LoadLiteral` made -- is reached by its body for as long as the
-body lives
-([`bytecode.instruction.load-literal`](bytecode.md#r-bytecode.instruction.load-literal)),
-so a weak element, or an ephemeron's key, that is one survives every
-collection until then.
+An element is `nil` or an object that is no value (§3.1.1). A value has
+no identity ([`semantics.value.identity`](language/semantics.md#r-semantics.value.identity)),
+so whether anything else reaches it is no question about it: `at:put:`,
+and `copyWith:` through it, signals an `ArgumentError` carrying the value,
+`at:put: requires an object that is not a value, got ` followed by its
+`printString`, and stores nothing, for every value but `nil` -- a number,
+a Boolean, a `String`, a `Symbol`, an instance of a value class, a class
+object whose enclosing objects are values. A future among the arguments
+that is not resolved yet is resolved first; then the index is checked, then
+the value, a future judged by the value it stands for. An error the
+future's computation signals is the send's, and nothing is stored. An
+object under construction is refused as
+[`runtime.value.is-value`](#r-runtime.value.is-value) says. An element an
+install makes a value leaves its slot
+([`runtime.install`](#r-runtime.install)).
 
 r[runtime.memory.ephemeron]
 An `Ephemeron` holds its key weakly and its value and finalizer only
 while its key is reached from outside ephemerons: once nothing else
 reaches the key, a collection sets all three to `nil`. A chain of
-ephemerons whose keys only each other reach dies together. An instance of a
-program's subclass of `Ephemeron` is an ordinary object, which holds all
-three strongly. The
-finalizer is kept and never run.
+ephemerons whose keys only each other reach dies together. A key is `nil`
+or an object that is no value, judged as a `WeakArray`'s element is
+([`runtime.memory.weak`](#r-runtime.memory.weak)): `key:` signals an
+`ArgumentError` carrying the value, `key: requires an object that is not a
+value, got ` followed by its `printString`, for every other, and a future
+whose computation signals leaves the key as it was. An install that makes
+a key a value sets all three to `nil`
+([`runtime.install`](#r-runtime.install)). An instance of a program's
+subclass of `Ephemeron` is an ordinary object, which holds all three
+strongly: its `key:` refuses a value alike, and an install clears nothing
+of it. The finalizer is kept and never run.

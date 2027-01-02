@@ -1170,7 +1170,9 @@ chain's start (`chain_start`): the receiver's class for `Public`, `Protected`
 and `DoesNotUnderstand` — for a class object, its metaclass — N itself
 for `Private`, and S (`sends::super_start`), for the two `super`
 chains. `level` is 0 in the common case, and a target more than `u16::MAX`
-levels up is not recorded; nor is `Unhandled`. A release `Target` is 16 bytes
+levels up is not recorded; nor is `Unhandled`, nor a slot that answers as a
+`super` send's `doesNotUnderstand:`, whose receiver is checked at every send
+(`Mutator::check_super_handler_slot`). A release `Target` is 16 bytes
 and a `CacheEntry` 24, both pinned: an `Rc` needs a pointer-sized payload
 beside the 4-byte guard. A 16-byte entry that holds an index instead of an
 `Rc` was measured and not adopted (below).
@@ -1312,16 +1314,14 @@ reached are written afresh from their entries (`refresh_cells`,
 `refresh_cells_entering`, `refresh_all_cells`), and when its machine code
 is freed or moved, the cells that named it: a compaction of the code zone
 remaps every cell's entry address through its plan before any byte moves,
-a freed body's to the miss stub (`InlineCaches::remap_cell_entries`), and
-a body freed because its family's range slid has every cell that named it
-written afresh (`refresh_cells_entering_any`; [execution.md](execution.md),
-"The code zone"). A block's activation is no entry's target: a `value`
-send's entry names `Closure`'s method, whose cell names a closure stub,
+a freed body's to the miss stub (`InlineCaches::remap_cell_entries`;
+[execution.md](execution.md), "The code zone"). A block's activation is
+no entry's target: a `value` send's entry names `Closure`'s method, whose cell names a closure stub,
 and the stub finds the block's machine code by the closure's code id in
 the machine entry table ([execution.md](execution.md), "Stage 4:
 closures, non-local return, allocation and the barrier"), never through
 a cell. In a debug build every
-`NS_NEXT_STRESS_SCAVENGE` scavenge first checks every cell against its
+`NS_NEXT_STRESS_COLLECT_NURSERY` scavenge first checks every cell against its
 entry (`InlineCaches::verify_cells`) -- a vacant entry's cell whole, its
 entry word 0 as well as its guard, since the polymorphic stub jumps to
 the entry of a cell whose guard is vacant -- allowing only a miss stub's
@@ -1394,8 +1394,8 @@ follows the live families, not the most it ever held.
   ranges down when the free ranges cover at least a quarter of the
   table, the code zone's fraction ([execution.md](execution.md), "The
   code zone"), so neither table compacts for a hole of a few entries. A
-  debug build's collect stress mode (`NS_NEXT_STRESS_COLLECT`) slides
-  whenever any range is free, so that the stress gate runs every slide.
+  debug build's stress mode `COLLECT_HEAP` (`NS_NEXT_STRESS_COLLECT_HEAP`)
+  slides whenever any range is free, so that the stress gate runs every slide.
   The slide (`InlineCaches::plan_slide`, a `SiteSlide`) packs the live
   ranges -- every family's and every decoded closure's -- from 0 in
   ascending order; a base is moved by a binary search over them
@@ -1416,19 +1416,29 @@ follows the live families, not the most it ever held.
   neither side table is written. The run loop carries the running
   frame's base across the safepoint in `FrameRegisters`, and reads it
   again from the frame after the safepoint (`vm::run`).
-- **A moved family loses its machine code.** A compiled send addresses
-  its cell from the base the body was compiled against, and a closure
-  template carries the base as an immediate, so every installed body
-  whose base moved, or lies in no live range, is freed after the heap's
-  holders took the new bases (`Mutator::free_code_of_moved_bases`), its
-  slot put back to counting, and compiled again on demand: its machine
-  entry row, whose `FeedbackBase` word names the old base, is cleared,
-  and every cell that named the body is written afresh from its entry,
-  which names the miss stub, so none names freed code; a frame stopped
-  in such a body resumes interpreted. Addressing cells from a base
-  register instead would change the hot path; the quarter threshold
-  keeps the recompiles rare. Machine code never runs here: the
-  collection runs at the safepoint or between runs.
+- **A moved family keeps its machine code**
+  (`r[vm.machine.moved-base-rewrites-code]`). A compiled send addresses its
+  cell from the base its body was compiled against, and a closure's
+  template carries the base as an immediate, so, after the heap's holders
+  took the new bases, every such place in every installed body is
+  rewritten, from a list the body keeps, with the base in its machine
+  entry row (`Mutator::rewrite_code_of_moved_bases`;
+  [execution.md](execution.md), "The code of a moved range is
+  rewritten"). No code is freed and no cell written: the bodies and
+  their entries stay where they are, and a frame stopped in one goes on
+  in it. Machine code never runs here: the collection runs at the
+  safepoint or between runs. The other way, addressing the cells from a
+  base register, would load the base for every send or keep it in a
+  register of its own.
+- **Code compiled against a freed range goes with the range**, in the
+  same collection and also when nothing slides
+  (`Mutator::free_code_of_freed_ranges`, over the starts
+  `InlineCaches::forget_families` answers), or the next family in the
+  range would share its sites with code compiled for another. A family's
+  code dies with its root body; what is left is a block's body compiled
+  against a decoded closure's range, which its method keeps alive. So
+  every base a slide meets lies in a live range, which a debug build
+  asserts.
 
 `CacheStatistics` counts the slides (`site_slides`), the sites they moved
 (`sites_moved`) and the decoded closures' ranges still recorded
@@ -1807,10 +1817,10 @@ and the records past a
 family the table forgets go with the table, so that no record keeps the
 code of a body nothing else reaches alive (`interpreter/reclaim.rs`,
 `a_body_an_initializer_cell_entered_dies_after_its_class_is_replaced`). The
-debug check of the cells (`Interpreter::verify_cells`, the install stress
-mode) also verifies that no record outlives its entry, that every cell
-and every walk reads as its record, and every `Regular` application's class objects
-against it (`Heap::verify_regular_applications`).
+debug check of the cells (`Interpreter::verify_cells`, the stress mode
+`VERIFY_CACHES`) also verifies that no record outlives its entry, that every
+cell and every walk reads as its record, and every `Regular` application's class
+objects against it (`Heap::verify_regular_applications`).
 
 Open: [issue 98](../issues/0098-initializer-leaf-copies-its-decided-step-through-memory.md),
 the initializer leaf copies its decided `Step` through memory.
@@ -1819,24 +1829,23 @@ the initializer leaf copies its decided `Step` through memory.
 
 The entries are designed for invalidation
 (`r[vm.dispatch.invalidation-after-change]`): they hold no handle, so
-`InlineCaches::invalidate`
-(`Interpreter::invalidate_caches`) vacates every site, clears the pool and its
-free list, and vacates the global cache, keeping every family's range, since
-running activations keep their bases — the next send through a vacated site
-fills the same index again. Vacating writes only the entries that hold
-something, a vacant entry's cell and row being vacant whole already: every
-writer leaves them so, and `InlineCaches::verify_cells` checks it under the
-stress modes that verify the cells, since reading each skipped cell back at
-every vacate would cost more than the skip saves. A debug-build stress mode,
-`NS_NEXT_STRESS_CACHES=1`, invalidates at every safepoint
-(`interpreter/safepoint.rs`, ahead of the move stress mode's schedule, either
-mode keeping the safepoint request set), so that filling, transitions and
-invalidation run under the whole suite; `Interpreter::cache_invalidations`
-counts them. The bulk forward's leaf invalidates every cache this way after
-its walk ([object-model.md](object-model.md), "`become:` is an eager bulk
-forward"), the private and super slot accessors' verified pair included
-("Slot accessors" above), and so do a breakpoint's switch of a method's fast
-path and the stress mode.
+`InlineCaches::invalidate` (`Interpreter::invalidate_caches`) vacates every
+site, clears the pool and its free list, and vacates the global cache, keeping
+every family's range, since running activations keep their bases — the next send
+through a vacated site fills the same index again. Vacating writes only the
+entries that hold something, a vacant entry's cell and row being vacant whole
+already: every writer leaves them so, and `InlineCaches::verify_cells` checks it
+under the stress modes that verify the cells, since reading each skipped cell
+back at every vacate would cost more than the skip saves. A debug-build stress
+mode, `NS_NEXT_STRESS_CLEAR_CACHES=1`, invalidates at every safepoint
+(`interpreter/safepoint.rs`, ahead of `MOVE_OBJECTS`'s schedule, either mode
+keeping the safepoint request set), so that filling, transitions and
+invalidation run under the whole suite; `Interpreter::stress_count` counts the
+mode's. The bulk forward's leaf invalidates every cache this way after its walk
+([object-model.md](object-model.md), "`become:` is an eager bulk forward"), the
+private and super slot accessors' verified pair included ("Slot accessors"
+above), and so do a breakpoint's switch of a method's fast path and the stress
+mode.
 
 **An install vacates exactly what it makes stale**
 (`r[vm.dispatch.invalidation-after-change]`). Every lookup an install changes
@@ -1865,22 +1874,20 @@ factory entry stays: its class side is not the one replaced. The dependency key 
 of [liveness-and-reflection.md](liveness-and-reflection.md), "Caches and
 their dependency keys": the application, never the class object.
 
-The install stress mode, `NS_NEXT_STRESS_INSTALL=1` (debug builds,
-`Interpreter::set_stress_install` for a test), checks the criterion after
-every commit, the suite's installs all among them: every entry the
-caches kept -- each site's, each polymorphic slot's, each global entry
-and the verified pair -- is compared with what a fresh lookup decides for
-its key, and every cell with its entry, and a difference panics, naming
-the entry (`Mutator::verify_caches_against_lookups`,
-`interpreter/inline_cache/verify.rs`). An entry's key names applications
-by their dispatch ids, so the check finds one live object of each id in
-one walk of the space and looks up from it with the lookups alone, never
-`act`, so that it changes nothing it inspects; an entry whose guard no
-live object has can never hit and is skipped, as is a site of a loose
-range, whose body no family names. A lexical site's non-private entry
-is keyed by its receiver alone, so its lookup is made without N's
-private member, which the global entry of the same send, whose rule
-names N, is checked with.
+The stress mode `VERIFY_CACHES`, `NS_NEXT_STRESS_VERIFY_CACHES=1` (debug builds,
+`Interpreter::set_stress` for a test), checks the criterion after every commit,
+the suite's installs all among them: every entry the caches kept -- each site's,
+each polymorphic slot's, each global entry and the verified pair -- is compared
+with what a fresh lookup decides for its key, and every cell with its entry, and
+a difference panics, naming the entry (`Mutator::verify_caches_against_lookups`,
+`interpreter/inline_cache/verify.rs`). An entry's key names applications by
+their dispatch ids, so the check finds one live object of each id in one walk of
+the space and looks up from it with the lookups alone, never `act`, so that it
+changes nothing it inspects; an entry whose guard no live object has can never
+hit and is skipped, as is a site of a loose range, whose body no family names. A
+lexical site's non-private entry is keyed by its receiver alone, so its lookup
+is made without N's private member, which the global entry of the same send,
+whose rule names N, is checked with.
 
 **A collection scrubs selectively**
 (`r[vm.dispatch.freed-ids-scrubbed]`). A full collection that frees a guard id
@@ -1947,19 +1954,19 @@ No instruction changed shape except in the width of its site:
 #### Verification
 
 The oracle: the reference lowering runs uncached and the optimized lowering
-cached, and both are held to every `goldens/**/*.ns` and the outcome
-recorded beside it, and to `run-corpus` from source and
-as a binary, so a cache defect shows as the two lowerings disagreeing. The seven
-goldens under `goldens/runtime/cache/`, added before any
-cache existed, pin the outcomes a cache could change. `NS_NEXT_STRESS_CACHES=1`
-is a gate of its own beside `NS_NEXT_STRESS_MOVES`; the two are not combined,
-because an entry holds no handle for a move to break, and emptied caches would
-leave the moves hardly any hit to run under. The suite takes about 1 min 5 s
-under it, against about 3 min 9 s under the move stress mode. A test that
-observes cache states turns the mode off for its own interpreter
-(`Interpreter::set_stress_caches(false)`), so that it still runs, and asserts,
-under the gate. Targeted tests pin, through a test view of a site's state
-(`Interpreter::call_site_states`), in
+cached, and both are held to every `goldens/**/*.ns` and the outcome recorded
+beside it, and to `run-corpus` from source and as a binary, so a cache defect
+shows as the two lowerings disagreeing. The seven goldens under
+`goldens/runtime/cache/`, added before any cache existed, pin the outcomes a
+cache could change. `NS_NEXT_STRESS_CLEAR_CACHES` is on in the stress run
+`debugger-steps` and in none with `NS_NEXT_STRESS_MOVE_OBJECTS`: an entry holds
+no handle for a move to break, and emptied caches would leave the moves hardly
+any hit to run under.
+A test that observes cache states
+turns the mode off for its own interpreter
+(`Interpreter::set_stress(StressMode::ClearCaches, false)`), so that it still
+runs, and asserts, under the gate. Targeted tests pin, through a test view of a
+site's state (`Interpreter::call_site_states`), in
 `crates/ns-runtime/tests/inline_caches.rs`, `stress.rs`, `image.rs` and
 `opcode_tags.rs`, `inline_cache.rs`'s unit tests and
 `crates/ns-cli/tests/run_goldens.rs`:

@@ -1,0 +1,3 @@
+rules = ["runtime.does-not-understand", "runtime.send", "vm.machine.eliminated-block-made-once"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''20000'''

@@ -13,10 +13,11 @@ use crate::interpreter::Arguments;
 use std::rc::Rc;
 
 use crate::builtins::primitive::{ActivationPrimitive, Primitive};
-use crate::bytecode::{CodeKind, UnwindMarker};
+use crate::bytecode::UnwindMarker;
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, FrameReference};
-use crate::interpreter::unwind::WalkedActivation;
 use crate::interpreter::{Signal, Step, unwind};
+use crate::jit::held;
 use crate::types::*;
 use crate::{Mutator, Symbol};
 
@@ -82,7 +83,19 @@ pub(crate) fn execute<'gc>(
             Some(Ok(Step::Value(Value::nil())))
         }
         ActivationPrimitive::Terminate => {
-            mutator.last_unhandled_stack = mutator.heap.describe_activations();
+            // The stack is the host's, whose run this ends; an evaluation's
+            // error ends the evaluation, and the program's frames below it,
+            // however many stand, are read by none.
+            if !mutator.breakpoints.evaluating() {
+                let topmost = held::read_all(mutator);
+                let members = &mutator.debug_metadata.members;
+                let lines = mutator.heap.describe_activations(members, topmost);
+                mutator.last_unhandled_compiled = (mutator.heap.scopes_from(topmost).zip(&lines))
+                    .filter(|(scope, _)| scope.is_compiled(&mutator.heap))
+                    .map(|(_, line)| line.clone())
+                    .collect();
+                mutator.last_unhandled_stack = lines;
+            }
             // Within an evaluation the termination ends at the evaluation's
             // base, whose answer is this exception, held here, the one
             // place that knows it.
@@ -127,6 +140,9 @@ pub(crate) fn execute<'gc>(
         ActivationPrimitive::ExceptionCaught => {
             let activation = arguments.first(&mutator.heap)?;
             let frame = mutator.heap.object_frame(activation.as_object()?)?;
+            if let Some(physical) = mutator.heap.physical_frame_of_frame(frame) {
+                held::make_readable(mutator, physical, false);
+            }
             let handler = handler_block(mutator, frame)?;
             crate::debugger::exceptions::caught(mutator, subject, activation, handler);
             Some(Ok(Step::Value(handler)))
@@ -160,49 +176,54 @@ fn activation_leaf<'gc>(
     subject: Value<'gc>,
     arguments: Arguments<'_, 'gc>,
 ) -> Option<Result<Step<'gc>, Signal<'gc>>> {
+    // Before anything is read, which the hook may have forgotten.
+    #[cfg(all(test, ns_jit))]
+    if matches!(leaf, SubjectLeaf::NextHandler)
+        && let Some(hook) = mutator.jit.before_search
+    {
+        hook(mutator);
+    }
     let object = subject.as_object()?;
     let frame = mutator.heap.object_frame(object)?;
-    let running = mutator.heap.frame_is_running(frame);
+    // Of a frame that stands in machine code nothing is read, nor of the one
+    // it returns to, before its headers are written.
+    if let Some(physical) = mutator.heap.physical_frame_of_frame(frame) {
+        let sender = matches!(leaf, SubjectLeaf::Sender);
+        held::make_readable(mutator, physical, sender);
+    }
+    // None for an activation that has returned.
+    let scope = ScopeCursor::of_running_frame(&mutator.heap, frame);
+    let running = scope.is_some();
     let answer = match leaf {
-        SubjectLeaf::Sender => {
-            match running
-                .then(|| mutator.heap.frame_sender_frame(frame))
-                .flatten()
-            {
-                Some(sender) => Value::object(mutator.new_activation_object(sender)),
-                None => Value::nil(),
+        SubjectLeaf::Sender => match scope.and_then(|scope| scope.sender(&mutator.heap)) {
+            Some(sender) => {
+                let sender = held::reified(mutator, sender);
+                Value::object(mutator.new_activation_object(sender))
             }
-        }
+            None => Value::nil(),
+        },
         SubjectLeaf::MethodName => match running.then(|| method_name(mutator, frame)).flatten() {
             Some(name) => Value::object(mutator.new_string(name)),
             None => Value::nil(),
         },
-        // The running activation the walk starts from, or none for a
-        // returned one, which is the `running` test made once.
-        SubjectLeaf::NextHandler => match WalkedActivation::of_running_frame(&mutator.heap, frame)
-            .and_then(|start| next_active_handler(mutator, start))
-        {
-            Some(handler) => Value::object(mutator.new_activation_object(handler)),
-            None => Value::nil(),
-        },
-        SubjectLeaf::HandlerClass => {
-            if !running {
-                return None;
+        SubjectLeaf::NextHandler => {
+            match scope.and_then(|start| next_active_handler(mutator, frame, start)) {
+                Some(handler) => Value::object(mutator.new_activation_object(handler)),
+                None => Value::nil(),
             }
-            let (class_register, _, _) = handler_registers(mutator, frame)?;
-            mutator.heap.frame_local(frame, class_register)
+        }
+        SubjectLeaf::HandlerClass => {
+            let scope = scope?;
+            let (class_register, _, _) = handler_registers(mutator, scope)?;
+            held::register(mutator, scope, class_register)
         }
         SubjectLeaf::SetHandlerActive => {
-            if !running {
-                return None;
-            }
-            let (_, _, active_register) = handler_registers(mutator, frame)?;
+            let scope = scope?;
+            let (_, _, active_register) = handler_registers(mutator, scope)?;
             let active = arguments
                 .first(&mutator.heap)
                 .and_then(|value| value.as_boolean())?;
-            mutator
-                .heap
-                .frame_set_local(frame, active_register, Value::boolean(active));
+            held::set_register(mutator, scope, active_register, Value::boolean(active));
             subject
         }
         // Both name the frame rather than the activation, as every unwind
@@ -236,12 +257,13 @@ fn activation_leaf<'gc>(
 
 /// The handler block of the `on:do:` activation `frame` names; `None` for
 /// a returned activation or one that runs no `on:do:`.
-fn handler_block<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Option<Value<'gc>> {
-    if !mutator.heap.frame_is_running(frame) {
-        return None;
-    }
-    let (_, block_register, _) = handler_registers(mutator, frame)?;
-    Some(mutator.heap.frame_local(frame, block_register))
+fn handler_block<'gc>(
+    mutator: &mut Mutator<'gc>,
+    frame: FrameReference<'gc>,
+) -> Option<Value<'gc>> {
+    let scope = ScopeCursor::of_running_frame(&mutator.heap, frame)?;
+    let (_, block_register, _) = handler_registers(mutator, scope)?;
+    Some(held::register(mutator, scope, block_register))
 }
 
 /// The object for `activation`: its frame object, reified on the first
@@ -256,14 +278,18 @@ fn activation_object<'gc>(
 
 /// `"{class}>>{selector}"` for the running activation of `frame` when it
 /// runs a method: the class that declares it, named as `Class>>name` and
-/// `Metaclass>>name` answer, and the selector its mixin holds the method's
-/// code under. A factory's activation is named as its entry's method on
-/// the metaclass, `Foo class>>new`. `None` for an activation running a
-/// block, an initializer or a clause, which have no selector to report.
-/// Read off the frame, which records the kind, code and class its stack
-/// frame had, so a suspended activation is named as a married one is.
+/// `Metaclass>>name` answer, and the selector the version of its mixin that
+/// holds the method's code holds it under, an install having replaced or
+/// removed the method since or not, as the debugger names the frame
+/// (`debugger::stack::method_running`). A factory's activation is named as
+/// its entry's method on the metaclass, `Foo class>>new`. `None` for an
+/// activation running a block, an initializer or a clause, which have no
+/// selector to report. Read off the frame, which records the kind, code and
+/// class its stack frame had, so a suspended activation is named as a married
+/// one is.
 fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Option<String> {
-    if let FrameKind::Factory(class) = mutator.heap.frame_kind(frame) {
+    let kind = mutator.heap.frame_kind(frame);
+    if let FrameKind::Factory(class) = kind {
         // Read through the metaclass (`Heap::class_factory`): a body-less
         // declaration's class object applies its last clause's mixin and
         // has its declaration's factory.
@@ -274,25 +300,25 @@ fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Optio
             factory.selector
         ));
     }
-    let code = mutator.heap.frame_code(frame)?;
-    if code.kind != CodeKind::Method {
+    let FrameKind::Method(method) = kind else {
         return None;
-    }
+    };
     let class = mutator.heap.frame_current_class(frame)?;
-    let application = mutator.heap.class_application(class)?;
-    let method = application
-        .mixin
-        .compiled_methods()
-        .find(|method| Rc::ptr_eq(&method.code, &code))?;
+    let (_, selector) = crate::debugger::stack::method_running(
+        &mutator.heap,
+        &mutator.debug_metadata.members,
+        class,
+        method.selector,
+        &method.code,
+    )?;
     Some(format!(
-        "{}>>{}",
-        mutator.heap.class_display_name(class),
-        method.selector
+        "{}>>{selector}",
+        mutator.heap.class_display_name(class)
     ))
 }
 
-/// The frame of the first activation outward of `start` -- not `start`
-/// itself -- whose code carries the `on:do:` marker and whose
+/// The frame of the first activation outward of `start`, the scope of
+/// `frame` -- not `start` itself -- whose code carries the `on:do:` marker and whose
 /// handler is active, reified only once it is found; `None` past the
 /// run's base. The walk goes on into suspended frames, as `sender` does.
 /// It reifies nothing it passes, so that a signal allocates the same
@@ -305,13 +331,15 @@ fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Optio
 /// (`docs/design/debugger.md`, "Evaluation", "Its errors"); and a walk
 /// that starts below the base -- the search of an exception the program
 /// signalled before the stop, which the expression passes or signals
-/// again -- finds none either.
+/// again -- finds none either. So no frame of the program's is read, however many
+/// stand.
 fn next_active_handler<'gc>(
     mutator: &mut Mutator<'gc>,
-    start: WalkedActivation<'gc>,
+    frame: FrameReference<'gc>,
+    start: ScopeCursor<'gc>,
 ) -> Option<FrameReference<'gc>> {
     let evaluating = mutator.breakpoints.evaluating();
-    if evaluating && !reaches_evaluation_base(&mutator.heap, start) {
+    if evaluating && !runs_within_the_evaluation(mutator, frame) {
         return None;
     }
     let mut walked = start;
@@ -319,40 +347,43 @@ fn next_active_handler<'gc>(
         if evaluating && walked.is_evaluation_base(&mutator.heap) {
             return None;
         }
+        held::make_sender_readable(mutator, walked);
         walked = walked.sender(&mutator.heap)?;
         if let Some(UnwindMarker::Handler {
             active_register, ..
         }) = walked.unwind_marker(&mutator.heap)
-            && walked.local(&mutator.heap, active_register).as_boolean() == Some(true)
+            && held::register(mutator, walked, active_register).as_boolean() == Some(true)
         {
-            return Some(walked.reified(&mut mutator.heap));
+            return Some(held::reified(mutator, walked));
         }
     }
 }
 
-/// Whether `start`, or a sender of it, is the base of the expression the
-/// debugger evaluates: whether `start` runs within the evaluation.
-fn reaches_evaluation_base<'gc>(
-    heap: &crate::heap::Heap<'gc>,
-    start: WalkedActivation<'gc>,
-) -> bool {
-    let mut walked = Some(start);
-    while let Some(activation) = walked {
-        if activation.is_evaluation_base(heap) {
+/// Whether the scope of `frame`, which runs, runs within the expression the
+/// debugger evaluates: whether the walk from the top meets it no later than the
+/// evaluation's base, where it ends (`checked::lies_above_the_base` says why it
+/// meets each).
+fn runs_within_the_evaluation<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) -> bool {
+    let mut walked = ScopeCursor::innermost(&mutator.heap);
+    while let Some(scope) = walked {
+        if scope.is_scope_of(&mutator.heap, frame) {
             return true;
         }
-        walked = activation.sender(heap);
+        if scope.is_evaluation_base(&mutator.heap) {
+            return false;
+        }
+        walked = held::sender(mutator, scope);
     }
     false
 }
 
-/// The registers of the `on:do:` marker of the code `frame`'s activation
-/// runs, if it carries one.
+/// The registers of the `on:do:` marker of the code `scope` runs, if it
+/// carries one.
 fn handler_registers<'gc>(
     mutator: &Mutator<'gc>,
-    frame: FrameReference<'gc>,
+    scope: ScopeCursor<'gc>,
 ) -> Option<(u16, u16, u16)> {
-    match mutator.heap.frame_unwind_marker(frame)? {
+    match scope.unwind_marker(&mutator.heap)? {
         UnwindMarker::Handler {
             class_register,
             block_register,
@@ -477,6 +508,13 @@ fn terminate<'gc>(mutator: &Mutator<'gc>, arguments: Arguments<'_, 'gc>) -> Sign
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debugger::metadata::again::Member;
+    use crate::debugger::stack::{self, MemberIndexes, StackFrame};
+    use crate::debugger::values::StopValues;
+    use crate::heap::ActivationHeader;
+    use crate::heap::walk::{ScopeCursor, StackPosition};
+    use crate::interpreter::inline_cache::FeedbackBase;
+    use crate::mixin::{METHOD_TABLES_WALKED, MethodEntry};
     use crate::{Interpreter, SourceOrigin};
     use indoc::indoc;
     use std::path::PathBuf;
@@ -490,6 +528,209 @@ mod tests {
           public fresh = ( ^Inner new )
         )
     "};
+
+    /// Every name of a frame whose body two selectors name, as an image may
+    /// write it, takes the first of them by text, whichever was interned first
+    /// and whichever the frame was sent under: the activation's text, the
+    /// debugger's name and kind, of the frame running and suspended, the member
+    /// its blocks are named by, and the host's line, which lists running frames
+    /// alone.
+    // spec: vm.compiler.boot-path-invisible
+    #[test]
+    fn every_name_of_a_frame_whose_body_two_methods_share_is_the_same() {
+        // Interned in this order, so numbered in it.
+        for [declared, added] in [["sharedA", "sharedB"], ["sharedD", "sharedC"]] {
+            let source = SOURCE.replace("answer", declared);
+            let module = ns_syntax::parse(&source).expect("parse");
+            let resolved = crate::resolve(
+                module,
+                Rc::from(source.as_str()),
+                SourceOrigin::File(PathBuf::from("t.ns")),
+            )
+            .expect("resolve");
+            let mut interpreter = Interpreter::bootstrap();
+            let outer = interpreter.load_module(&resolved);
+            let (declared, added) = (Symbol::intern(declared), Symbol::intern(added));
+            let first = declared.as_str().min(added.as_str());
+            interpreter.enter(|mutator| {
+                let class = mutator.fetch(&outer).as_object().expect("a class");
+                let outer_mixin = Rc::clone(
+                    &mutator
+                        .heap
+                        .class_application(class)
+                        .expect("a class object")
+                        .mixin,
+                );
+                let outer_id = mutator.heap.known_mixin_id(&outer_mixin);
+                let id = mutator.heap.nested_of(outer_id.expect("registered"))[0];
+                let mut sharing = (*mutator.heap.mixin(id).expect("a row")).clone();
+                let mut second = (**sharing.compiled_method(declared).expect("declared")).clone();
+                second.selector = added;
+                let second = MethodEntry::Compiled(Rc::new(second));
+                sharing.methods.insert(added, second);
+                mutator.replace_mixin(id, Rc::new(sharing));
+            });
+            let instance = interpreter.instantiate(&outer, &[]).ok().expect("an Outer");
+            let Ok(inner) = interpreter.send(&instance, Symbol::intern("inner"), &[]) else {
+                panic!("inner failed");
+            };
+            for sent in [declared, added] {
+                interpreter.enter(|mutator| {
+                    let class = mutator.fetch(&inner).as_object().expect("a class");
+                    let mixin = Rc::clone(
+                        &mutator
+                            .heap
+                            .class_application(class)
+                            .expect("a class object")
+                            .mixin,
+                    );
+                    let method = Rc::clone(mixin.compiled_method(sent).expect("a method"));
+                    let code = Rc::clone(&method.code);
+                    assert!(Rc::ptr_eq(
+                        &code,
+                        &mixin.compiled_method(declared).expect("declared").code
+                    ));
+                    let activation = push(mutator, class, method);
+                    let frame = mutator.heap.reify(activation);
+                    let members = &mutator.debug_metadata.members;
+                    let topmost = ScopeCursor::innermost(&mutator.heap);
+                    let lines = mutator.heap.describe_activations(members, topmost);
+                    assert_eq!(lines[0], format!("{first} at 0"), "sent {sent}");
+                    let running = StackFrame::running(activation);
+                    assert_eq!(names(mutator, frame, &running), [first; 3], "sent {sent}");
+
+                    mutator.heap.suspend_activations(StackPosition::OUTERMOST);
+                    let suspended =
+                        StackFrame::of_scope(&mutator.heap, ScopeCursor::in_object(frame));
+                    assert_eq!(names(mutator, frame, &suspended), [first; 3], "sent {sent}");
+                    let resumed = mutator
+                        .heap
+                        .resume_activation(frame, FeedbackBase::NOT_ASSIGNED);
+                    mutator.heap.pop_activation(resumed);
+
+                    let member = MemberIndexes::default().member_holding(&mixin, &code);
+                    let Some(Member::Method(named)) = member else {
+                        panic!("the debugger names no method: {member:?}");
+                    };
+                    assert_eq!(named.as_str(), first);
+                });
+            }
+        }
+    }
+
+    /// Pushes an activation of `method`, sent to nil, at the level `class`.
+    fn push<'gc>(
+        mutator: &mut Mutator<'gc>,
+        class: ClassReference<'gc>,
+        method: Rc<crate::mixin::MixinMethod>,
+    ) -> ActivationReference {
+        let temporary_count = method.code.local_count - crate::bytecode::HEADER_REGISTERS;
+        let header = ActivationHeader {
+            receiver: Value::nil(),
+            current_class: Some(class),
+            kind: ActivationKind::Method(method.selector),
+            feedback_base: FeedbackBase::NOT_ASSIGNED,
+            code: Rc::clone(&method.code),
+            method: Some(method),
+            then: Continuation::Deliver,
+            counted: true,
+        };
+        mutator
+            .heap
+            .push_activation(header, Arguments::NONE, temporary_count.into())
+            .expect("the stack holds the frame")
+    }
+
+    /// A stack through every method of a class is named in one walk of the
+    /// class's methods, by the host's lines, by the origins the debugger asks
+    /// and by the activations' texts together: a walk for each frame would cost
+    /// the square of the methods.
+    #[test]
+    fn a_stack_through_every_method_of_a_class_walks_them_once() {
+        let methods: String = (0..50)
+            .map(|index| format!("public answer{index} = ( ^{index} )\n"))
+            .collect();
+        let source = SOURCE.replace("public answer = ( ^1 )", &methods);
+        let module = ns_syntax::parse(&source).expect("parse");
+        let origin = SourceOrigin::File(PathBuf::from("t.ns"));
+        let resolved = crate::resolve(module, Rc::from(source.as_str()), origin).expect("resolve");
+        let mut interpreter = Interpreter::bootstrap();
+        let outer = interpreter.load_module(&resolved);
+        let instance = interpreter.instantiate(&outer, &[]).ok().expect("an Outer");
+        let Ok(inner) = interpreter.send(&instance, Symbol::intern("inner"), &[]) else {
+            panic!("inner failed");
+        };
+        interpreter.enter(|mutator| {
+            let class = mutator.fetch(&inner).as_object().expect("a class");
+            let mixin = Rc::clone(
+                &mutator
+                    .heap
+                    .class_application(class)
+                    .expect("a class")
+                    .mixin,
+            );
+            let activations: Vec<ActivationReference> = mixin
+                .compiled_methods()
+                .map(|method| push(mutator, class, Rc::clone(method)))
+                .collect();
+            assert_eq!(activations.len(), 50);
+
+            let walked = METHOD_TABLES_WALKED.get();
+            assert_eq!(
+                mutator
+                    .heap
+                    .describe_activations(
+                        &mutator.debug_metadata.members,
+                        ScopeCursor::innermost(&mutator.heap)
+                    )
+                    .len(),
+                50
+            );
+            for activation in &activations {
+                let origin = stack::origin(mutator, &StackFrame::running(*activation));
+                let method = mutator.heap.activation_method(*activation).expect("one");
+                let Some(Member::Method(selector)) = origin.map(|origin| origin.member) else {
+                    panic!("no method");
+                };
+                assert_eq!(selector, method.selector);
+                let frame = mutator.heap.reify(*activation);
+                let text = method_name(mutator, frame);
+                assert_eq!(text, Some(format!("Inner>>{selector}")));
+            }
+            assert_eq!(METHOD_TABLES_WALKED.get() - walked, 1);
+            for activation in activations.into_iter().rev() {
+                mutator.heap.pop_activation(activation);
+            }
+        });
+    }
+
+    /// The selectors the activation's text, the debugger's name and its kind of
+    /// `frame`, which `stack_frame` names, give it.
+    fn names<'gc>(
+        mutator: &mut Mutator<'gc>,
+        frame: FrameReference<'gc>,
+        stack_frame: &StackFrame,
+    ) -> [String; 3] {
+        let text = method_name(mutator, frame).expect("it runs a method");
+        let named = stack::stack_trace(
+            mutator,
+            &mut stack::RunFrames::only(stack_frame.clone()),
+            (0, 1),
+            0..0,
+            false,
+            &mut StopValues::starting_at(0, Vec::new()),
+        );
+        let crate::debugger::FrameKind::Method { selector } = named[0].kind.clone() else {
+            panic!("a method's frame is a {:?}", named[0].kind);
+        };
+        let selector_in = |name: &str| {
+            name.rsplit_once(">>")
+                .expect("a method's name")
+                .1
+                .to_owned()
+        };
+        [selector_in(&text), selector_in(&named[0].name), selector]
+    }
 
     /// A handler for an exception class catches an instance of the class
     /// as it was before an edit replaced its mixin, and the other way

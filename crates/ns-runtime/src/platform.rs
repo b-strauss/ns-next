@@ -47,9 +47,9 @@ use crate::{ArbitraryInteger, Mutator, Symbol};
 ///
 /// Never inlined: `builtins::execute`, which every leaf enters, would
 /// take on the stack traffic of the writes and of the termination's boxed
-/// error, wide loads on the hottest leaves' path for a send that is an
-/// exit anyway (`builtins::execute`, whose budget `xtask/src/codegen.rs`
-/// holds).
+/// error, wide loads on the hottest leaves' path for a send whose write costs
+/// many times the call (`builtins::execute`, whose budget
+/// `xtask/src/codegen.rs` holds).
 #[inline(never)]
 pub(crate) fn execute<'gc>(
     mutator: &mut Mutator<'gc>,
@@ -75,11 +75,10 @@ const STANDARD_OUTPUT_CLOSED_MESSAGE: &str = "the standard output is closed";
 /// error 232 maps to as well -- ends the run; any other error is ignored,
 /// as a failed flush always was.
 ///
-/// Machine code runs both transcript rows through an exit, never as a leaf
-/// (`builtins/primitive.rs`, the rows `transcript:show:ifFail:` and
-/// `transcriptNewLine:ifFail:`): a leaf's signal hands the send to the
-/// interpreter, which runs it again from the start, and the send run again
-/// would find the flag set and be dropped, so the run would never end.
+/// Machine code calls both transcript rows as rows that hand over how they
+/// ended (`MachineCall::Unwinding`), never as a leaf: a leaf's signal hands the
+/// send to the interpreter, which runs it again from the start, and the send run
+/// again would find the flag set and be dropped, so the run would never end.
 fn write_standard_output<'gc>(
     bytes: &[u8],
     receiver: Value<'gc>,
@@ -178,6 +177,12 @@ pub(crate) mod tests {
             const { Cell::new(false) };
     }
 
+    /// Forgets that a write found the standard output closed, and answers
+    /// whether one did.
+    pub(crate) fn forget_closed_output() -> bool {
+        STANDARD_OUTPUT_CLOSED.swap(false, Ordering::Relaxed)
+    }
+
     /// Writes for ever inside an `ensure:` whose block writes again and
     /// records that it ran to its end.
     const ENSURING_WRITER: &str = indoc! {"
@@ -219,7 +224,7 @@ pub(crate) mod tests {
         STANDARD_OUTPUT_CLOSED_FOR_TESTING.set(true);
         let result = interpreter.send(&instance, Symbol::intern("run:"), &[platform]);
         STANDARD_OUTPUT_CLOSED_FOR_TESTING.set(false);
-        let closed = STANDARD_OUTPUT_CLOSED.swap(false, Ordering::Relaxed);
+        let closed = forget_closed_output();
         match result {
             Err(HostSignal::Error(error)) => {
                 assert_eq!(&*error.message, STANDARD_OUTPUT_CLOSED_MESSAGE);

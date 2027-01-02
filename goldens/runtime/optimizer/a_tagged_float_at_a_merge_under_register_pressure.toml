@@ -1,0 +1,7 @@
+rules = ["vm.machine.float-shadow", "vm.machine.raw-area", "vm.machine.registers-held-between-frame-nodes"]
+stress_modes = ["OPTIMIZE_EARLY", "MOVE_OBJECTS"]
+stdout = '''
+72432000
+3e+293
+3e+293
+'''

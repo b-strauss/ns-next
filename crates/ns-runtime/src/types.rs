@@ -189,6 +189,18 @@ pub enum BuiltinClass {
 }
 
 impl BuiltinClass {
+    /// The kind of `value`'s class, one that carries none itself.
+    pub(crate) fn of_immediate(value: Value<'_>) -> BuiltinClass {
+        match value.kind() {
+            ValueKind::Nil => BuiltinClass::UndefinedObject,
+            ValueKind::Boolean(true) => BuiltinClass::True,
+            ValueKind::Boolean(false) => BuiltinClass::False,
+            ValueKind::SmallInteger(_) => BuiltinClass::Integer,
+            ValueKind::SmallFloat(_) => BuiltinClass::Float,
+            ValueKind::Object(_) => unreachable!("an object carries its own class"),
+        }
+    }
+
     /// Every builtin class, in declaration order. `Mutator::builtin_class`
     /// indexes by discriminant, so the bootstrap builds them in this order.
     /// A class added later is appended rather than slotted in beside its
@@ -477,6 +489,13 @@ pub enum Continuation<'gc> {
     /// suspension and an image never meet one. A continuation because every
     /// return asks for one already, and nothing else of the frame.
     ArmingWithheld(Box<ArmingWithheld<'gc>>),
+    /// Compiled frames stand between the activation, whose frame an exit
+    /// rebuilt, and the one below it on the stack: the topmost of them made
+    /// the call it returns to, and is entered again with its value
+    /// (`jit::held`). A frame that machine code pushed delivers, so that this
+    /// stands for `Deliver` alone, until the frame is made the interpreter's or
+    /// suspended. No image has one, which is written while nothing runs.
+    IntoStanding,
 }
 
 /// What an activation that returns from a stretch of machine code it

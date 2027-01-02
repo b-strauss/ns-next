@@ -1,10 +1,11 @@
 //! `WeakArray`'s leaves, `garbageCollect`, `Ephemeron`'s fields, and the
-//! question `Ephemeron` asks of a key, whether it is a value. A
+//! question a program asks of a weak key, whether it is a value. A
 //! `WeakArray` is fixed-size once made, as an `Array` is, and refuses an
 //! index or a size in `Array`'s texts, so a program meets one sequence
 //! protocol whichever it holds; what differs is that the collectors clear
-//! a slot whose object nothing else reaches (`docs/design/core-library.md`,
-//! "Weak references").
+//! a slot whose object nothing else reaches, and that the leaf which stores
+//! an element refuses a value, as the one which stores an ephemeron's key
+//! does (`docs/design/core-library.md`, "Weak references").
 
 use crate::builtins::collections::{
     IntegerArgument, integer_argument, not_an_integer, out_of_range,
@@ -22,7 +23,9 @@ use crate::{Mutator, Symbol};
 /// among them, which holds no weak slots, so that the failure block's
 /// `super` send runs. An `Ephemeron` leaf declines for a subject that is
 /// neither an `Ephemeron` nor an instance of a class that inherits
-/// `Ephemeron`'s mixin. `garbageCollect` never declines, and
+/// `Ephemeron`'s mixin. The two leaves that store what is held weakly
+/// decline for a value as well (`taken_weakly`), whose refusal
+/// `Kernel.ns` signals. `garbageCollect` never declines, and
 /// `objectIsValue:` only for a future it would answer `false` to.
 pub(crate) fn execute<'gc>(
     mutator: &mut Mutator<'gc>,
@@ -40,9 +43,7 @@ pub(crate) fn execute<'gc>(
         WeakPrimitive::EphemeronKey => ephemeron_field(mutator, receiver, KEY).map(Ok),
         WeakPrimitive::EphemeronValue => ephemeron_field(mutator, receiver, VALUE).map(Ok),
         WeakPrimitive::EphemeronFinalizer => ephemeron_field(mutator, receiver, FINALIZER).map(Ok),
-        WeakPrimitive::EphemeronSetKey => {
-            ephemeron_set_field(mutator, receiver, KEY, arguments).map(Ok)
-        }
+        WeakPrimitive::EphemeronSetKey => ephemeron_set_key(mutator, receiver, selector, arguments),
         WeakPrimitive::EphemeronSetValue => {
             ephemeron_set_field(mutator, receiver, VALUE, arguments).map(Ok)
         }
@@ -56,8 +57,8 @@ pub(crate) fn execute<'gc>(
         // answered: it is no value yet, but answering `false` would let a
         // weak structure key an object that becomes a value the moment its
         // factory returns, so the question waits for that as `=` and
-        // `hash` do -- and `Ephemeron>>key:` and `WeakMap>>at:put:`, which
-        // ask it, need no check of their own.
+        // `hash` do -- and `WeakMap>>at:put:`, which asks it, needs no
+        // check of its own.
         WeakPrimitive::IsValue => {
             let answer = crate::interpreter::future::declines_for_a_future(
                 mutator,
@@ -150,8 +151,50 @@ fn element_at<'gc>(
     )
 }
 
-/// `at:put:`: stores the value, any object, and answers it. A refused
-/// index writes nothing.
+/// Whether a weak holder -- `receiver`, sent `selector` -- takes `value`:
+/// `Some(Ok(()))` for `nil` and an object that is no value. `None`, the
+/// leaf declining, for a value, whose refusal `Kernel.ns` signals, since
+/// its text ends in the value's `printString`, which only Newspeak can
+/// produce. A future is judged by its value: for one not resolved yet the
+/// leaf declines, so that it is forced and the leaf runs again
+/// (`interpreter::future::after_a_failed_leaf`). An instance of a value class whose factory has not
+/// returned is refused here, as `objectIsValue:` refuses it.
+///
+/// The leaf that stores decides, not a question asked before it: whoever
+/// sends it -- `Kernel.ns`, machine code, a debugger's evaluation, a host
+/// -- stores no value.
+fn taken_weakly<'gc>(
+    mutator: &Mutator<'gc>,
+    receiver: Value<'gc>,
+    selector: Symbol,
+    value: Value<'gc>,
+) -> Option<Result<(), NewspeakError<'gc>>> {
+    let judged = if mutator.futures_made {
+        crate::interpreter::future::seen_through(&mutator.heap, value)
+    } else {
+        value
+    };
+    let Some(object) = judged.as_object() else {
+        return judged.is_nil().then_some(Ok(()));
+    };
+    if mutator.futures_made && mutator.as_future(judged).is_some() {
+        return None;
+    }
+    if mutator.heap.object_under_construction(object) {
+        return Some(Err(instantiate::under_construction_error(
+            mutator,
+            instantiate::ValueQuestion::IsValue,
+            selector,
+            receiver,
+            object,
+        )));
+    }
+    (!instantiate::is_a_value(mutator, object)).then_some(Ok(()))
+}
+
+/// `at:put:`: stores the value, `nil` or an object that is no value
+/// (`taken_weakly`), and answers it. The index is judged first; a refusal
+/// of either writes nothing.
 fn element_at_put<'gc>(
     mutator: &mut Mutator<'gc>,
     receiver: Value<'gc>,
@@ -164,6 +207,9 @@ fn element_at_put<'gc>(
         Err(error) => return Some(Err(error)),
     };
     let value = arguments.try_get(&mutator.heap, 1).unwrap_or(Value::nil());
+    if let Err(error) = taken_weakly(mutator, receiver, selector, value)? {
+        return Some(Err(error));
+    }
     mutator.heap.weak_array_set_element(object, position, value);
     Some(Ok(value))
 }
@@ -264,12 +310,27 @@ fn ephemeron_field<'gc>(
         .instance_field(object, base.checked_add(index)?)
 }
 
+/// `key:`: makes the argument, `nil` or an object that is no value
+/// (`taken_weakly`), the key and answers the receiver. An instance of a
+/// subclass, whose slots hold strongly, refuses a value alike, so that the
+/// protocol it inherits is one.
+fn ephemeron_set_key<'gc>(
+    mutator: &mut Mutator<'gc>,
+    receiver: Value<'gc>,
+    selector: Symbol,
+    arguments: Arguments<'_, 'gc>,
+) -> Option<Result<Value<'gc>, NewspeakError<'gc>>> {
+    let key = arguments.first(&mutator.heap).unwrap_or(Value::nil());
+    if let Err(error) = taken_weakly(mutator, receiver, selector, key)? {
+        return Some(Err(error));
+    }
+    ephemeron_set_field(mutator, receiver, KEY, arguments).map(Ok)
+}
+
 /// Stores the argument, any object, in the field at `index` of
 /// `receiver`'s ephemeron state, as `ephemeron_field` finds it, through the
 /// write barrier, and answers the receiver; `None` when `receiver` has
-/// none. `key:`'s refusal of a value is `Kernel.ns`'s, before it sends
-/// this: its text ends in the key's `printString`, which only Newspeak can
-/// produce.
+/// none.
 fn ephemeron_set_field<'gc>(
     mutator: &mut Mutator<'gc>,
     receiver: Value<'gc>,
@@ -316,8 +377,8 @@ fn collect<'gc>(mutator: &mut Mutator<'gc>, receiver: Value<'gc>) -> Value<'gc> 
 
 /// Whether `subject` is a value (§3.1.1): an immediate -- a SmallInteger,
 /// a SmallFloat, nil, true, false -- always, and an object when
-/// `instantiate::is_a_value` accepts it. A weak structure refuses such a
-/// key, since an equal one can always be made again and an entry under it
+/// `instantiate::is_a_value` accepts it. A weak map refuses such a key,
+/// since an equal one can always be made again and an entry under it
 /// would vanish or not as the collector happened to run. It answers only a
 /// Boolean, so it hands the program nothing it did not already hold; and
 /// it declines for a future it would answer `false` to, so that a future

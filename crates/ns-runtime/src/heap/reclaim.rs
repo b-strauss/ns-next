@@ -249,24 +249,18 @@ impl Heap<'_> {
     /// vectors afresh. Holds numbers only, no handle.
     pub(crate) fn stack_roots_into(&self, roots: &mut StackRoots) {
         roots.clear();
-        for offset in self.stack.offsets() {
-            let activation = self.activation_handle(offset);
-            roots
-                .entered_levels
-                .push(self.activation_entered_level(activation));
-            roots
-                .recorded_guards
-                .push(self.activation_receiver_and_recorded_guard(activation).1);
-            roots
-                .feedback_bases
-                .push(self.activation_feedback_base(activation));
-            roots.codes.push(self.activation_code_id(activation));
+        for frame in self.interpreters_frames() {
+            let level = self.walked_entered_level_of(frame);
+            roots.entered_levels.push(level);
+            let guard = self.walked_recorded_guard_of(frame);
+            roots.recorded_guards.push(guard);
+            let feedback = self.walked_feedback_base_of(frame);
+            roots.feedback_bases.push(feedback);
+            roots.codes.push(self.walked_code_id_of(frame));
         }
         roots.entered_levels.extend(
             self.suspensions
-                .rows
-                .iter()
-                .flatten()
+                .suspended()
                 .map(|suspension| suspension.entered_level),
         );
     }

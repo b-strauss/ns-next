@@ -1,0 +1,94 @@
+/// newspeak-spec.pdf 3.1.1: a value has no identity, so whether nothing
+/// else reaches it is no question about it. A WeakArray refuses every
+/// value but nil, as an Ephemeron refuses one as its key: `at:put:`
+/// signals an ArgumentError that carries the value, for a SmallInteger, a
+/// LargeInteger, Floats inside and outside the range an immediate holds, a
+/// Fraction, a Boolean, Strings and Symbols, literal or made at run time,
+/// an instance of a value class -- one that claims to be nil too -- and a
+/// class object whose enclosing objects are values. It takes nil, plain
+/// objects and a class object nested in one. The index is checked first,
+/// and a refused store leaves the slot as it was. `copyWith:` refuses its
+/// element alike and answers no WeakArray.
+class AWeakArrayRefusesAValue = Value () (
+  public class Maker = Object new () (
+    public class Made = Object new () ()
+  )
+
+  public class Plain = Object new () ()
+
+  public class Point x: anX = Value new (
+    |
+      public x = anX.
+    |
+  ) (
+    public isNil = (
+      ^true.
+    )
+
+    public printString = (
+      ^'a Point'.
+    )
+  )
+
+  /// Shows the text of the ArgumentError `action` signals, once with
+  /// whether it carries `value`, or `accepted`.
+  attempt: action with: value in: platform = (
+    platform transcript
+        show: ([
+          action value.
+          'accepted'.
+        ] on: platform kernel ArgumentError do: [:error |
+          (error argument == value) printString , ' ' , error messageText.
+        ]);
+        newLine.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      weak = kernel WeakArray new: 2.
+      maker = Maker new.
+      plain = Plain new.
+    |
+    weak at: 1 put: plain.
+    {
+      42.
+      2 raisedTo: 70.
+      1.5.
+      2.0e300.
+      1 / 3.
+      true.
+      false.
+      'literal'.
+      'made' , ' at run time'.
+      #literal.
+      ('made' , 'AtRunTime') asSymbol.
+      Point x: 1.
+      kernel WeakArray.
+      Point.
+      self class.
+    } do: [:value |
+      attempt: [weak at: 1 put: value] with: value in: platform.
+      (weak at: 1) == plain ifFalse: [
+        transcript
+            show: 'the slot changed';
+            newLine.
+      ].
+    ].
+    attempt: [weak copyWith: 7] with: 7 in: platform.
+    attempt: [weak at: 3 put: 7] with: 3 in: platform.
+    attempt: [weak at: 'one' put: 7] with: 'one' in: platform.
+    {plain. maker. maker Made. weak. Array new: 1. [plain]. nil} do: [:taken |
+      transcript
+          print: (weak at: 2 put: taken) == taken;
+          show: ' ';
+          print: (weak at: 2) == taken;
+          show: ' ';
+          print: ((weak copyWith: taken) at: 3) == taken;
+          newLine.
+    ].
+    /// The read that keeps `plain` until every line is written.
+    plain isNil.
+  )
+)

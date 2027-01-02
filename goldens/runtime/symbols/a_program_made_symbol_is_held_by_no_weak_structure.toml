@@ -1,0 +1,10 @@
+rules = ["semantics.literal.symbol", "runtime.memory.weak", "runtime.memory.ephemeron"]
+stdout = '''
+'at:put: requires an object that is not a value, got #Hopefully unique string1'
+'key: requires an object that is not a value, got #Hopefully unique string3'
+nil
+nil
+#Hopefully unique string2
+true
+true
+'''

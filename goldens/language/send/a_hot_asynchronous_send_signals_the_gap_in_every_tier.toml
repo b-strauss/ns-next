@@ -1,4 +1,5 @@
 rules = ["semantics.gap.actors"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 3000
 asynchronous send of `+` needs actors, which ns-next does not build yet (§5.6)

@@ -10,10 +10,11 @@ use std::rc::Rc;
 
 use indoc::{formatdoc, indoc};
 use ns_runtime::{
-    CallSiteState, HostResult, HostSignal, Interpreter, JitStatistics, Lowering, MethodSide,
-    Printing, Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent,
-    TraceEventKind, TraceFilter, TraceSettings, TraceSink, Value, ValueKind,
+    CallSiteState, EntryCounts, HostResult, HostSignal, Interpreter, JitStatistics, Lowering,
+    MethodSide, Printing, Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory,
+    TraceEvent, TraceEventKind, TraceFilter, TraceSettings, TraceSink, Value, ValueKind,
 };
+use unattended::attach_unattended;
 
 /// A trace sink that keeps every event it receives where the test reads
 /// it.
@@ -47,15 +48,15 @@ fn load_spending_with(source: &str, lowering: Lowering) -> (Interpreter, Root) {
     // gate runs the suite once with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(true);
     // Off whatever the environment says, for the same reason: a body the
-    // breakpoint stress mode patched is neither optimized nor inlined, and
-    // its baseline code exits at every statement.
+    // stress mode `PATCH_STATEMENTS` patched is neither optimized nor inlined,
+    // and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
-    // The step stress mode is off for the same reason: a body a step's one-shot
-    // breakpoints patched loses its machine code and every copy that inlined
-    // it.
+    interpreter.set_stress(StressMode::PatchStatements, false);
+    // The stress mode `STEP_DEBUGGER` is off for the same reason: a body a
+    // step's one-shot breakpoints patched loses its machine code and every copy
+    // that inlined it.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_step(false);
+    interpreter.set_stress(StressMode::StepDebugger, false);
     let class = interpreter.load_module(&resolved);
     (interpreter, class)
 }
@@ -133,6 +134,8 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         site_slot_hits: after.site_slot_hits - before.site_slot_hits,
         called_entries: after.called_entries - before.called_entries,
         exits: after.exits - before.exits,
+        interpreted_calls: after.interpreted_calls - before.interpreted_calls,
+        callees_from_cells: after.callees_from_cells - before.callees_from_cells,
         pushes_refused: after.pushes_refused - before.pushes_refused,
         stack_growths: after.stack_growths - before.stack_growths,
         stack_growth_refusals: after.stack_growth_refusals - before.stack_growth_refusals,
@@ -167,7 +170,6 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         eliminated_blocks: after.eliminated_blocks - before.eliminated_blocks,
         materialized_blocks: after.materialized_blocks - before.materialized_blocks,
         optimized_bodies_resumed: after.optimized_bodies_resumed - before.optimized_bodies_resumed,
-        optimized_twin_requests: after.optimized_twin_requests - before.optimized_twin_requests,
         customized_copies: after.customized_copies - before.customized_copies,
         dispatched_calls: after.dispatched_calls - before.dispatched_calls,
         forced_exits: after.forced_exits - before.forced_exits,
@@ -177,21 +179,54 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         made_not_entrant: after.made_not_entrant - before.made_not_entrant,
         refused_for_good: after.refused_for_good - before.refused_for_good,
         invalidated_copies: after.invalidated_copies - before.invalidated_copies,
-        invalidated_twins: after.invalidated_twins - before.invalidated_twins,
         budget_exits: after.budget_exits - before.budget_exits,
         recompilees_above: after.recompilees_above - before.recompilees_above,
-        poll_reentries: after.poll_reentries - before.poll_reentries,
-        poll_deoptimizations: after.poll_deoptimizations - before.poll_deoptimizations,
-        polls_without_an_entry: after.polls_without_an_entry - before.polls_without_an_entry,
         optimized_switches: after.optimized_switches - before.optimized_switches,
         optimized_switches_folding: after.optimized_switches_folding
             - before.optimized_switches_folding,
-        optimized_switches_into_twins: after.optimized_switches_into_twins
-            - before.optimized_switches_into_twins,
-        optimized_twins: after.optimized_twins - before.optimized_twins,
+        optimized_switches_reified: after.optimized_switches_reified
+            - before.optimized_switches_reified,
         optimized_switch_refusals: after.optimized_switch_refusals
             - before.optimized_switch_refusals,
-        switch_back_armings: after.switch_back_armings - before.switch_back_armings,
+        replaced_copies: after.replaced_copies - before.replaced_copies,
+        scopes_left_interpreted: after.scopes_left_interpreted - before.scopes_left_interpreted,
+        raw_area_frames_materialized: after.raw_area_frames_materialized
+            - before.raw_area_frames_materialized,
+        raw_area_frames_refused: after.raw_area_frames_refused - before.raw_area_frames_refused,
+        entries_without_room: entries_since(
+            after.entries_without_room,
+            before.entries_without_room,
+        ),
+        entries_returned: entries_since(after.entries_returned, before.entries_returned),
+        stands: after.stands - before.stands,
+        stretches_held: after.stretches_held - before.stretches_held,
+        operations_called: after.operations_called - before.operations_called,
+        operations_unwound: after.operations_unwound - before.operations_unwound,
+        operations_pushed: after.operations_pushed - before.operations_pushed,
+        operations_by_the_loop: after.operations_by_the_loop - before.operations_by_the_loop,
+        returns_into_standing: after.returns_into_standing - before.returns_into_standing,
+        frames_peeled: after.frames_peeled - before.frames_peeled,
+        frames_set_apart: after.frames_set_apart - before.frames_set_apart,
+        frames_read: after.frames_read - before.frames_read,
+        frames_passed: after.frames_passed - before.frames_passed,
+        compactions_under_frames: after.compactions_under_frames - before.compactions_under_frames,
+        copies_freed_under_frames: after.copies_freed_under_frames
+            - before.copies_freed_under_frames,
+        leaving_frames: after.leaving_frames - before.leaving_frames,
+        exits_at_a_return: after.exits_at_a_return - before.exits_at_a_return,
+        folding_entries_returned: after.folding_entries_returned - before.folding_entries_returned,
+    }
+}
+
+/// `since`, for a count of each way into machine code.
+fn entries_since(after: EntryCounts, before: EntryCounts) -> EntryCounts {
+    EntryCounts {
+        at_a_push: after.at_a_push - before.at_a_push,
+        after_a_send: after.after_a_send - before.after_a_send,
+        at_a_loop_head: after.at_a_loop_head - before.at_a_loop_head,
+        by_a_call: after.by_a_call - before.by_a_call,
+        by_a_closure_call: after.by_a_closure_call - before.by_a_closure_call,
+        after_standing: after.after_standing - before.after_standing,
     }
 }
 
@@ -227,17 +262,21 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The JIT stress mode's setting compiles every body at its first
+    /// `COMPILE_EARLY`'s setting compiles every body at its first
     /// entry and enters machine code that exits at once, so that a program
     /// runs the entry stub, the exit and the resumption on every push and
     /// still answers right. The optimized lowering's `self answer` is a
     /// cached lexical send, which `run`'s machine code makes itself; the
     /// reference lowering leaves every send uncached, so that `run` leaves
     /// its machine code at its first send and the interpreter's sends call
-    /// `answer`'s (`jit::called`).
+    /// `answer`'s (`jit::called`). `OPTIMIZE_EARLY` is off: the run-out of
+    /// `answer`'s budget would leave `run`'s machine code, whose next send
+    /// the interpreter makes, and pushes where a compaction freed
+    /// `answer`'s code meanwhile.
     fn the_stress_setting_enters_machine_code_on_every_push(lowering) {
         let (mut interpreter, class) = load_with(THREE_ANSWERS, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 42);
@@ -255,7 +294,7 @@ ns_runtime::for_each_lowering! {
                     "`run` calls `answer`'s machine code three times, the first through the miss"
                 );
             }
-        } else if !the_zone_stress_mode_is_on() {
+        } else if !the_stress_mode_compact_code_is_on() {
             assert_eq!(
                 done.machine_entries, 3,
                 "the two base activations the host pushes, the factory's and `run`'s, and \
@@ -345,12 +384,12 @@ ns_runtime::for_each_lowering! {
         "};
         let (mut interpreter, class) = load_with(&source, lowering);
         // The room past the stubs, not the zone's size, is what the test
-        // fixes, since the stubs' size is the architecture's: 1,344 bytes,
-        // which on x64 makes a zone of three pages.
+        // fixes, since the stubs' size is the architecture's: two of the
+        // program's methods, 704 bytes each on x64 with debug assertions.
         interpreter.set_jit_zone_bytes(1 << 20);
         let stubs = interpreter.table_sizes().zone_used_bytes;
-        interpreter.set_jit_zone_bytes(stubs + 1_344);
-        interpreter.set_jit_stress(true);
+        interpreter.set_jit_zone_bytes(stubs + 1_472);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), count * (count - 1));
         let done = since(interpreter.jit_statistics(), before);
@@ -407,7 +446,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 500_000_500_000);
@@ -459,7 +498,7 @@ ns_runtime::for_each_lowering! {
                 done.compiled_bodies >= 1
                     || MODES_THAT_COMPILE_AT_FIRST_ENTRY
                         .into_iter()
-                        .any(the_stress_mode_is_on),
+                        .any(StressMode::is_on_in_environment),
                 "`run`, at its second entry"
             );
         }
@@ -556,7 +595,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         assert_eq!(
             run_described(&mut interpreter, &class),
             ["1152921504606846977"]
@@ -592,7 +631,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut compiled, compiled_class) = load_with(source, lowering);
-        compiled.set_jit_stress(true);
+        compiled.set_stress(StressMode::CompileEarly, true);
         let before = compiled.jit_statistics();
         let in_machine_code = run_described(&mut compiled, &compiled_class);
         assert!(since(compiled.jit_statistics(), before).machine_entries >= 1);
@@ -629,14 +668,15 @@ const ALLOCATING_LOOP: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// The machine code exits at the poll that found the scavenge
-    /// requested, the interpreter takes the safepoint, and the frame goes
-    /// back into the machine code at the loop's head, where the rest of
-    /// the loop runs.
+    /// Where the safepoint takes the exit, the machine code exits at the poll
+    /// that found the scavenge requested, the interpreter takes the safepoint,
+    /// and the frame goes back into the machine code at the loop's head, where
+    /// the rest of the loop runs.
     // spec: vm.machine.safepoint-request-bits
     fn a_back_edge_poll_takes_the_safepoint(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATING_LOOP, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_every_safepoint_exits(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 199_999);
@@ -685,13 +725,15 @@ const ALLOCATING_LOOP_WITH_A_CALL: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A compiled call made while a scavenge is requested is refused by
+    /// A compiled call made while a safepoint that takes the exit is
+    /// requested is refused by
     /// its callee's one depth compare, the request having lowered the
     /// depth limit word, and the interpreter takes the push.
     // spec: vm.machine.decline-before-write
     fn a_compiled_call_at_a_requested_safepoint_is_refused(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATING_LOOP_WITH_A_CALL, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_every_safepoint_exits(true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 199_999);
@@ -710,10 +752,10 @@ ns_runtime::for_each_lowering! {
     /// the frame at its loop's head, and once the safepoint is served the
     /// frame switches into machine code there, as the jump would have
     /// switched it: the counting loop sent once, its body compiled at its
-    /// first interpreted backward jump, run while the cache stress mode
-    /// holds the request, so that no interpreted backward jump gets past
-    /// the safepoint's test -- every compile at a backward jump, and every
-    /// switch, is the safepoint's. The allocating loop, with no request
+    /// first interpreted backward jump, run while the stress mode
+    /// `CLEAR_CACHES` holds the request, so that no interpreted backward jump
+    /// gets past the safepoint's test -- every compile at a backward jump, and
+    /// every switch, is the safepoint's. The allocating loop, with no request
     /// held, switches at its first backward jump, its scavenges' requests
     /// found by machine code's polls.
     // spec: vm.machine.switch-is-safepoint
@@ -729,7 +771,7 @@ ns_runtime::for_each_lowering! {
         {
             let (mut interpreter, class) = load_with(COUNTING_LOOP, lowering);
             interpreter.set_jit_compile_at_back_jump(1);
-            interpreter.set_stress_caches(true);
+            interpreter.set_stress(StressMode::ClearCaches, true);
             let (answer, done) = run_measured(&mut interpreter, &class);
             assert_eq!(answer, 500_500);
             if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -755,12 +797,14 @@ ns_runtime::for_each_lowering! {
 /// interpreter runs: `allocate:`'s machine code runs below
 /// `allocateFrom:`'s, called through its cell, or below the interpreter's
 /// send. From the twentieth round on, `allocate:` first sends `start`,
-/// whose machine code exits at its send of a message the class's
-/// `doesNotUnderstand:` answers with 0, so that `allocate:`'s frame,
-/// materialized with it, goes on in its machine code when `start`
+/// whose machine code exits at its send of a message the setter of the
+/// class's slot `doesNotUnderstand` answers, so that `allocate:`'s frame,
+/// which stands below it, goes on in its machine code when `start`
 /// returns to it, and its loop runs there.
 const ALLOCATING_CALLEE: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | public doesNotUnderstand ::= nil. |
+    ) (
       allocate: round = (
         |
           index ::= round < 20 ifTrue: [0] ifFalse: [self start].
@@ -776,9 +820,7 @@ const ALLOCATING_CALLEE: &str = indoc! {"
         ^self allocate: round
       )
       start = (
-        ^self unknownStart
-      )
-      public doesNotUnderstand: message = (
+        self unknownStart.
         ^0
       )
       public run = (
@@ -795,19 +837,18 @@ const ALLOCATING_CALLEE: &str = indoc! {"
     ) : ()
 "};
 
-/// A poll that finds a scavenge requested in a called body stops the
-/// body's frame at its loop's head, and once the safepoint is served the
-/// frame goes back into machine code there, wherever the stop reached the
-/// run loop: as the stop of a body called below a compiled sender, the
-/// exit materializing both frames, or below the interpreter's send, in the
-/// first twenty rounds, and as the stop of the machine code a frame went
-/// on in when a send returned to it, in the last twenty. The safepoint
-/// clears the request it served, so that the turn after it finds no poll
-/// to stop at: a scavenge takes one poll's exit at most, and each such
-/// exit is a called body's stop that goes back in here, since no request
-/// left standing stops the frame again for another way back to take it.
-/// Only the optimized lowering: the reference lowering's sends exit, and
-/// its answer is the same.
+/// A poll that finds a safepoint requested in a called body, which takes the
+/// exit, stops the body's frame at its loop's head, and once the safepoint is
+/// served the frame goes back into machine code there, wherever the stop
+/// reached the run loop: as the stop of a body called below a compiled sender,
+/// the exit materializing both frames, or below the interpreter's send, in the
+/// first twenty rounds, and as the stop of the machine code a frame went on in
+/// when a send returned to it, in the last twenty. The safepoint clears the
+/// request it served, so that the turn after it finds no poll to stop at: a
+/// scavenge takes one poll's exit at most, and each such exit is a called
+/// body's stop that goes back in here, since no request left standing stops
+/// the frame again for another way back to take it. Only the optimized
+/// lowering: the reference lowering's sends exit, and its answer is the same.
 // spec: vm.machine.switch-is-safepoint
 #[test]
 fn a_called_body_goes_back_into_machine_code_after_its_safepoint() {
@@ -815,6 +856,7 @@ fn a_called_body_goes_back_into_machine_code_after_its_safepoint() {
     // `run` stays interpreted, its sends calling machine code.
     interpreter.set_jit_compile_at_back_jump(u32::MAX);
     interpreter.set_jit_counting(true);
+    interpreter.set_every_safepoint_exits(true);
     let scavenges = interpreter.collector_statistics().scavenges;
     let (answer, done) = run_measured(&mut interpreter, &class);
     let scavenges = interpreter.collector_statistics().scavenges - scavenges;
@@ -837,6 +879,7 @@ fn a_called_body_goes_back_into_machine_code_after_its_safepoint() {
 
 /// A counting loop all of templates, so that its body is entered at its
 /// second entry wherever the thread has the room.
+#[cfg(debug_assertions)]
 const COUNTING_LOOP: &str = indoc! {"
     class Subject = Object new () (
       public run = (
@@ -857,7 +900,7 @@ const COUNTING_LOOP: &str = indoc! {"
 /// body's optimization budget the JIT's own.
 fn run_spending(source: &str, lowering: Lowering) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_jit_counting(true);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
@@ -901,9 +944,9 @@ ns_runtime::for_each_lowering! {
     fn a_hot_loop_requests_its_body_s_optimization(lowering) {
         let (answer, statistics) = run_spending(HOT_LOOP, lowering);
         assert_eq!(answer, 20_000_100_000);
-        // The invalidate stress mode frees the copies the requests made,
-        // and each body asks for its copy again at its next spend.
-        if the_stress_mode_is_on("INVALIDATE") {
+        // The stress mode `DISCARD_OPTIMIZED` frees the copies the requests
+        // made, and each body asks for its copy again at its next spend.
+        if StressMode::DiscardOptimized.is_on_in_environment() {
             return;
         }
         let requested = match lowering {
@@ -919,21 +962,19 @@ ns_runtime::for_each_lowering! {
 }
 
 /// Whether a stress mode keeps a hot loop's bodies from running a budget
-/// out: only machine code spends one. The suspend stress mode's held
-/// request stops the loop at every backward jump, and the safepoint
-/// suspends its frame and resumes it, a frame that goes on interpreted
-/// rather than switch back into machine code at the loop's head
-/// (`vm::run`), so that after its first poll the loop never runs in
-/// machine code again. Under the zone stress mode the reference
-/// lowering's `run` runs each turn in machine code only up to its first
-/// send, uncached, which exits, so that it never reaches its backward
-/// jump there, while its blocks, which no activation runs at a
+/// out: only machine code spends one. `SUSPEND_FRAMES`'s held request stops the
+/// loop at every backward jump, and the safepoint suspends its frame and
+/// resumes it, a frame that goes on interpreted rather than switch back into
+/// machine code at the loop's head (`vm::run`), so that after its first poll
+/// the loop never runs in machine code again. Under the stress mode
+/// `COMPACT_CODE` the reference lowering's `run` runs each turn in machine code
+/// only up to its first send, uncached, which exits, so that it never reaches
+/// its backward jump there, while its blocks, which no activation runs at a
 /// safepoint, are freed at every compaction, which clears their budgets
 /// (`docs/issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md`).
 fn spends_no_budget_in_a_loop(lowering: Lowering) -> bool {
-    let suspending = std::env::var_os("NS_NEXT_STRESS_SUSPEND")
-        .is_some_and(|value| !value.is_empty() && value != "0");
-    suspending || (lowering == Lowering::Reference && the_zone_stress_mode_is_on())
+    let suspending = StressMode::SuspendFrames.is_on_in_environment();
+    suspending || (lowering == Lowering::Reference && the_stress_mode_compact_code_is_on())
 }
 
 /// A loop whose every turn sends a method without a loop of its own,
@@ -963,12 +1004,12 @@ const STEPPING_BUDGET: i64 = 50_000;
 
 /// An interpreter with `STEPPING` loaded under `lowering`, every body's
 /// budget `STEPPING_BUDGET`, and an instance to send `run` to: the
-/// optimize stress mode off, whatever the environment says, since it arms
-/// every budget at 0 by design, and these pin what a budget carries.
+/// stress mode `OPTIMIZE_EARLY` off, whatever the environment says, since it
+/// arms every budget at 0 by design, and these pin what a budget carries.
 #[cfg(debug_assertions)]
 fn stepping(lowering: Lowering) -> (Interpreter, Root) {
     let (mut interpreter, class) = load_spending_with(STEPPING, lowering);
-    interpreter.set_optimize_stress(false);
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
     interpreter.set_optimization_budget(STEPPING_BUDGET);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     (interpreter, instance)
@@ -999,7 +1040,7 @@ fn run_stepping(interpreter: &mut Interpreter, instance: &Root, before: JitStati
 fn a_full_collection_keeps_what_is_left_of_a_budget() {
     let lowering = Lowering::Optimized;
     {
-        if the_zone_stress_mode_is_on() {
+        if the_stress_mode_compact_code_is_on() {
             // No budget runs out: the compactions free `step:`, which no
             // activation runs between two of its calls, and clear its
             // budget, so that its next compile arms a full one
@@ -1066,7 +1107,7 @@ fn run_optimizing(
 ) -> (Vec<i64>, JitStatistics, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_jit_counting(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
@@ -1082,38 +1123,44 @@ fn run_optimizing(
 
 /// Whether the decisions about optimized code are pinned here: under the
 /// optimized lowering with no stress mode that changes which copy of a
-/// body runs when (`MODES_THAT_CHANGE_THE_COPY`). The wide stress mode
-/// keeps the pins, so that it holds the tiers' decisions too.
+/// body runs when (`MODES_THAT_CHANGE_THE_COPY`). The stress mode
+/// `WIDEN_INSTRUCTIONS` keeps the pins, so that it holds the tiers' decisions
+/// too.
 fn pins_the_tiers(lowering: Lowering) -> bool {
     lowering == Lowering::Optimized
         && !MODES_THAT_CHANGE_THE_COPY
-            .iter()
-            .any(|mode| the_stress_mode_is_on(mode))
+            .into_iter()
+            .any(StressMode::is_on_in_environment)
 }
 
 /// The stress modes that change which copy of a body runs when: by their
 /// compactions, collections, suspensions, moves and stops, by compiling or
 /// optimizing every body at once, or by leaving machine code at every
-/// poll or interrupt point -- the cache stress mode among them, since it
-/// holds the safepoint request, which every poll takes, and vacates the
-/// caches there -- and by freeing the copies at every tenth interrupt
-/// point optimized code passes, the invalidate stress mode. The wide
-/// stress mode changes no machine code's decision. The switch stress mode
-/// leaves baseline code at every backward jump of a body with a copy.
-const MODES_THAT_CHANGE_THE_COPY: [&str; 13] = [
-    "MOVES",
-    "COLLECT",
-    "SCAVENGE",
-    "SUSPEND",
-    "ZONE",
-    "JIT",
-    "EXIT",
-    "OPTIMIZE",
-    "DEOPT",
-    "CACHES",
-    "INVALIDATE",
-    "PAUSE",
-    "SWITCH",
+/// poll or interrupt point -- the stress mode `CLEAR_CACHES` among them, since
+/// it holds the safepoint request, which every poll takes, and vacates the
+/// caches there -- and by freeing the copies at every tenth interrupt point
+/// optimized code passes, the stress mode `DISCARD_OPTIMIZED`. The stress mode
+/// `WIDEN_INSTRUCTIONS` changes no machine code's decision. The stress mode
+/// `REENTER_LOOPS` leaves baseline code at every backward jump of a body with a
+/// copy, the stress mode `LEAVE_CALLERS` a copy where its frames' callees
+/// return, and the stress mode `INTERPRET_CALLEES` has a copy's callees
+/// interpreted.
+const MODES_THAT_CHANGE_THE_COPY: [StressMode; 15] = [
+    StressMode::MoveObjects,
+    StressMode::CollectHeap,
+    StressMode::CollectNursery,
+    StressMode::SuspendFrames,
+    StressMode::CompactCode,
+    StressMode::CompileEarly,
+    StressMode::ExitLoops,
+    StressMode::OptimizeEarly,
+    StressMode::ForceDeopts,
+    StressMode::ClearCaches,
+    StressMode::DiscardOptimized,
+    StressMode::PauseDebugger,
+    StressMode::ReenterLoops,
+    StressMode::LeaveCallers,
+    StressMode::InterpretCallees,
 ];
 
 /// The squares of 1 to 100,000 summed in one loop: `run`'s back jumps
@@ -1169,7 +1216,12 @@ ns_runtime::for_each_lowering! {
         assert_eq!(answers, vec![expected_sum_of_squares()]);
         if pins_the_tiers(lowering) {
             assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
-            assert!(statistics.optimized_switches >= 1, "{statistics:?}");
+            // One exit in all: the run-out that asks for the compile, after
+            // which the frame's next backward jump is the switch.
+            assert_eq!(statistics.optimization_requests, 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switches, 1, "{statistics:?}");
+            assert_eq!(statistics.budget_exits, 1, "{statistics:?}");
+            assert_eq!(statistics.exits, 1, "{statistics:?}");
             assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
         }
     }
@@ -1183,7 +1235,7 @@ ns_runtime::for_each_lowering! {
 /// in its own frame, `through:` in that of `loop:`, which its copy
 /// inlines, and `keeping:` in a frame married by a block it made and
 /// keeps: its first 3,000 turns allocate nothing, which is where its
-/// budget runs out and it switches into its copy's twin.
+/// budget runs out and it switches into its copy.
 #[cfg(debug_assertions)]
 const A_LOOP_OVER_AN_ALLOCATING_LOOP: &str = indoc! {"
     class Subject = Object new (
@@ -1269,7 +1321,8 @@ const A_LOOP_OVER_AN_ALLOCATING_LOOP: &str = indoc! {"
 /// sends of it with `warming_turns` that make no arrays, every
 /// budget then armed at `budget` and a scavenge due every 64 KiB: answers
 /// what the JIT did and how many scavenges ran, the answer held to the
-/// interpreter's.
+/// interpreter's. Every safepoint takes the exit, as one that does more
+/// than collect does.
 #[cfg(debug_assertions)]
 fn run_over_collections(
     lowering: Lowering,
@@ -1285,7 +1338,8 @@ fn run_over_collections(
     };
     let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_ALLOCATING_LOOP, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     // `allocate:` gets its copy from its own loop, then its senders from
     // turns that make nothing -- `through:` one that inlines `loop:`, since
@@ -1314,12 +1368,13 @@ fn run_over_collections(
 const PLAIN_BUDGET: i64 = 240_000;
 
 ns_runtime::for_each_lowering! {
-    /// A frame whose callee met a scavenge at its own poll is thrown out
-    /// of its copy with it, and switches back at its next backward jump,
-    /// at every scavenge, rather than once its budget has run out.
+    /// A frame whose callee takes the exit for a scavenge at its own poll
+    /// stands in its copy, while the callee's loop goes back into its own at
+    /// its next backward jump, at every scavenge.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn a_caller_s_loop_goes_back_after_its_callee_s_collection(lowering) {
+    // spec: vm.machine.standing-frames
+    // spec: vm.machine.back-into-optimized-code
+    fn a_caller_s_loop_stands_through_its_callee_s_exits(lowering) {
         let (statistics, scavenges) = run_over_collections(lowering, "run:", (2_000, 500), PLAIN_BUDGET);
         if pins_the_tiers(lowering) {
             assert!(scavenges >= 20, "{scavenges} scavenges");
@@ -1327,40 +1382,42 @@ ns_runtime::for_each_lowering! {
                 statistics.optimized_switches >= scavenges - 2,
                 "{scavenges} scavenges, {statistics:?}"
             );
+            assert!(statistics.returns_into_standing >= scavenges - 2, "{statistics:?}");
+            assert_eq!(statistics.budget_exits, 0, "{statistics:?}");
         }
     }
 }
 
 ns_runtime::for_each_lowering! {
-    /// The same for a loop its caller's copy inlined: its frame, which has
-    /// no copy of its own to ask for, switches back into the caller's.
+    /// The same for a loop its caller's copy inlined.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn an_inlined_loop_goes_back_after_its_callee_s_collection(lowering) {
+    // spec: vm.machine.standing-frames
+    fn an_inlined_loop_stands_through_its_callee_s_exits(lowering) {
         let (statistics, scavenges) = run_over_collections(lowering, "through:", (5, 250), PLAIN_BUDGET);
         if pins_the_tiers(lowering) {
             assert!(scavenges >= 20, "{scavenges} scavenges");
             assert!(
-                statistics.optimized_switches_folding >= scavenges - 2,
+                statistics.returns_into_standing >= scavenges - 2,
                 "{scavenges} scavenges, {statistics:?}"
             );
+            assert_eq!(statistics.inlined_frames_materialized, 0, "{statistics:?}");
         }
     }
 }
 
 ns_runtime::for_each_lowering! {
-    /// The same for a reified frame, which switches back into its copy's
-    /// optimized twin.
+    /// The same for a reified frame, whose copy makes a block over it.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn a_reified_caller_goes_back_into_the_twin(lowering) {
+    // spec: vm.machine.standing-frames
+    fn a_reified_caller_stands_through_its_callee_s_exits(lowering) {
         let (statistics, scavenges) = run_over_collections(lowering, "keeping:", (2_000, 500), 20_000);
         if pins_the_tiers(lowering) {
             assert!(scavenges >= 20, "{scavenges} scavenges");
             assert!(
-                statistics.optimized_switches_into_twins >= scavenges - 2,
+                statistics.returns_into_standing >= scavenges - 2,
                 "{scavenges} scavenges, {statistics:?}"
             );
+            assert!(statistics.optimized_switches_reified <= 1, "{statistics:?}");
         }
     }
 }
@@ -1413,13 +1470,14 @@ const ONE_LOOP_OF_TWO_CLASSES: &str = indoc! {"
 /// How many turns -- `work:` sent to a `First`, making `count` arrays a
 /// turn of its loop, then to a `Second`, making none -- it takes until
 /// `work:`'s copy for `Second` is installed, the one for `First` there
-/// from the start, `None` past 1,000 turns, and how many bodies a
-/// collection's exit armed meanwhile.
+/// from the start, `None` past 1,000 turns, and how many scavenges ran
+/// meanwhile.
 #[cfg(debug_assertions)]
 fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64) {
     let (mut interpreter, class) = load_spending_with(ONE_LOOP_OF_TWO_CLASSES, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let first = class_answered(&mut interpreter, &subject, "first");
     let second = class_answered(&mut interpreter, &subject, "second");
@@ -1431,6 +1489,7 @@ fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64
     }
     interpreter.set_optimization_budget(20_000);
     interpreter.set_scavenge_threshold(64 * 1024);
+    let scavenges = interpreter.collector_statistics().scavenges;
     let before = interpreter.jit_statistics();
     let turns = (1..=1_000).find(|_| {
         assert_eq!(
@@ -1440,36 +1499,33 @@ fn turns_to_the_second_copy(lowering: Lowering, count: i64) -> (Option<u64>, u64
         assert_eq!(send_integer(&mut interpreter, &second, "work:", 0), 0);
         since(interpreter.jit_statistics(), before).optimized_bodies > 0
     });
-    (
-        turns,
-        since(interpreter.jit_statistics(), before).switch_back_armings,
-    )
+    let scavenges = interpreter.collector_statistics().scavenges - scavenges;
+    (turns, u64::try_from(scavenges).expect("a count"))
 }
 
 ns_runtime::for_each_lowering! {
-    /// The budget is one per body, and a collection that arms it for a
-    /// frame of `First` keeps what frames of `Second` had spent of it:
-    /// `Second`'s copy comes as soon as it would without a scavenge,
-    /// though one arms the budget between any two of its frames, none of
-    /// which spends the whole of it.
+    /// The budget is one per body, and a collection below a frame of `First`
+    /// keeps what frames of `Second` had spent of it: `Second`'s copy comes
+    /// as soon as it would without a scavenge, though one runs between any two
+    /// of its frames, none of which spends the whole of the budget.
     #[cfg(debug_assertions)]
     // spec: vm.machine.switch-into-optimized-code
-    fn a_collection_s_arming_keeps_another_class_s_wait(lowering) {
+    fn a_collection_below_a_loop_keeps_another_class_s_wait(lowering) {
         let (undisturbed, _) = turns_to_the_second_copy(lowering, 0);
-        let (turns, armings) = turns_to_the_second_copy(lowering, 50);
+        let (turns, scavenges) = turns_to_the_second_copy(lowering, 50);
         if pins_the_tiers(lowering) {
             let undisturbed = undisturbed.expect("a copy without a scavenge");
             let turns = turns.expect("a copy across scavenges");
             assert!(undisturbed >= 5, "{undisturbed} turns");
-            assert!(armings >= turns - 1, "{armings} armings in {turns} turns");
+            assert!(scavenges >= turns - 1, "{scavenges} scavenges in {turns} turns");
             assert!(turns <= 2 * undisturbed, "{turns} turns, {undisturbed} undisturbed");
         }
     }
 }
 
 /// `run:` loops over `ask:`, whose send the `Answerer` that `exiting` sets
-/// does not understand and answers through its `doesNotUnderstand:`:
-/// machine code leaves there, at every call. The `Understanding` that
+/// does not understand and the setter of its slot `doesNotUnderstand`
+/// answers: machine code leaves there, at every call. The `Understanding` that
 /// `staying` sets understands it, so that `run:` gets its copy.
 #[cfg(debug_assertions)]
 const A_LOOP_OVER_AN_EXITING_CALLEE: &str = indoc! {"
@@ -1483,13 +1539,13 @@ const A_LOOP_OVER_AN_EXITING_CALLEE: &str = indoc! {"
           ^1
         )
       ) : ()
-      class Answerer = Object new () (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      ) : ()
+      class Answerer = Object new (
+        | public doesNotUnderstand ::= nil. |
+      ) () : ()
       ask: value = (
-        ^value + answerer unknown
+        | answer |
+        answer:: answerer unknown.
+        ^value + (answer == answerer ifTrue: [1] ifFalse: [answer])
       )
       public staying = (
         answerer:: Understanding new.
@@ -1512,15 +1568,15 @@ const A_LOOP_OVER_AN_EXITING_CALLEE: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// An exit with no safepoint requested arms nothing: it throws the
-    /// caller out of its copy as a collection's does, but at every call,
-    /// where going back at once would only be thrown out again.
+    /// An exit at a send throws its frame out of its copy at every call, where
+    /// going back at the loop's head at once would only be thrown out again:
+    /// no scope is left interpreted for that.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn an_exit_that_is_no_collection_s_arms_nothing(lowering) {
+    // spec: vm.machine.back-into-optimized-code
+    fn an_exit_at_a_send_leaves_no_scope_for_a_switch(lowering) {
         let (mut interpreter, class) = load_spending_with(A_LOOP_OVER_AN_EXITING_CALLEE, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // Both receivers seen before the copy is made, so that neither traps.
         for setting in ["exiting", "staying"] {
@@ -1541,7 +1597,7 @@ ns_runtime::for_each_lowering! {
         if pins_the_tiers(lowering) {
             assert_eq!(interpreter.collector_statistics().scavenges, scavenges);
             assert!(done.optimized_frames_materialized > 0, "{done:?}");
-            assert_eq!(done.switch_back_armings, 0, "{done:?}");
+            assert_eq!(done.scopes_left_interpreted, 0, "{done:?}");
         }
     }
 }
@@ -1612,12 +1668,13 @@ const A_LOOP_THAT_COLLECTS_THEN_TRAPS: &str = indoc! {"
 
 /// What the JIT did, and how many scavenges ran, while `run:` of
 /// `A_LOOP_THAT_COLLECTS_THEN_TRAPS`, its copy made, ran 60 turns, after
-/// each of `settings` was sent.
+/// each of `settings` was sent, every safepoint taking the exit.
 #[cfg(debug_assertions)]
 fn run_after(lowering: Lowering, settings: &[&str]) -> (JitStatistics, u64) {
     let (mut interpreter, class) = load_spending_with(A_LOOP_THAT_COLLECTS_THEN_TRAPS, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_every_safepoint_exits(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     for _ in 0..10 {
         assert_eq!(
@@ -1650,23 +1707,23 @@ fn run_after(lowering: Lowering, settings: &[&str]) -> (JitStatistics, u64) {
 }
 
 ns_runtime::for_each_lowering! {
-    /// Each exit decides for itself whether it is a collection's: a trap
-    /// in a frame that begins its stretch, which nothing walks, arms
-    /// nothing though the last exit before it was a collection's, so that
-    /// the frame does not go straight back to the site it trapped at and
-    /// have its copy retired for it.
+    /// Each exit decides for itself whether it says something against the
+    /// copy: a trap in a frame that begins its stretch, which nothing walks,
+    /// leaves no scope for a switch though the last exit before it was a
+    /// collection's, so that the frame does not go straight back to the site
+    /// it trapped at and have its copy retired for it.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.switch-into-optimized-code
-    fn a_trap_after_a_collection_s_exit_arms_nothing(lowering) {
+    // spec: vm.machine.back-into-optimized-code
+    fn a_trap_after_a_collection_s_exit_leaves_no_scope_for_a_switch(lowering) {
         let (collected, scavenges) = run_after(lowering, &["collecting"]);
         let (trapped, _) = run_after(lowering, &["collecting", "changing"]);
         if pins_the_tiers(lowering) {
             assert!(scavenges >= 1, "{scavenges} scavenges");
-            assert!(collected.switch_back_armings >= 1, "{collected:?}");
+            assert!(collected.scopes_left_interpreted >= 1, "{collected:?}");
             assert_eq!(collected.traps, 0, "{collected:?}");
             assert_eq!(trapped.traps, 1, "{trapped:?}");
             assert_eq!(
-                trapped.switch_back_armings, collected.switch_back_armings,
+                trapped.scopes_left_interpreted, collected.scopes_left_interpreted,
                 "{trapped:?}"
             );
             assert_eq!(trapped.made_not_entrant, 0, "{trapped:?}");
@@ -1694,15 +1751,20 @@ const A_LOOP_MAKING_ARRAYS_ITSELF: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// An allocation that finds eden full leaves for a collection, though
+    /// Where every safepoint takes the exit, an allocation that finds eden
+    /// full leaves for a collection, though
     /// no safepoint is requested yet, also where the frame begins its
-    /// stretch and nothing walks it: each such exit arms its loop's body.
+    /// stretch and nothing walks it: after each such exit the loop goes on
+    /// interpreted and back into the copy at its next backward jump, no
+    /// budget spent in between.
     #[cfg(debug_assertions)]
+    // spec: vm.machine.back-into-optimized-code
     // spec: vm.machine.switch-into-optimized-code
-    fn an_allocation_that_finds_eden_full_arms_its_loop(lowering) {
+    fn a_loop_whose_allocation_finds_eden_full_goes_back_at_its_next_turn(lowering) {
         let (mut interpreter, class) = load_spending_with(A_LOOP_MAKING_ARRAYS_ITSELF, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_every_safepoint_exits(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..10 {
             assert_eq!(send_integer(&mut interpreter, &subject, "run:", 2_000), 200_000);
@@ -1714,7 +1776,9 @@ ns_runtime::for_each_lowering! {
         let done = since(interpreter.jit_statistics(), before);
         if pins_the_tiers(lowering) {
             assert!(done.eden_full_exits >= 10, "{done:?}");
-            assert!(done.switch_back_armings >= 1, "{done:?}");
+            assert_eq!(done.scopes_left_interpreted, done.eden_full_exits, "{done:?}");
+            assert_eq!(done.optimized_switches, done.eden_full_exits, "{done:?}");
+            assert_eq!(done.budget_exits, 0, "{done:?}");
         }
     }
 }
@@ -1777,14 +1841,11 @@ const BOXED_FLOAT_SUM_LOOP: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A loop whose `Float` accumulator no way in brings a shadow of --
+    /// A loop whose `Float` accumulator is a raw double on every way in --
     /// `0.0` in, a computed sum on the back edge -- switches into its
     /// optimized copy all the same when its frame word holds a boxed
-    /// `Float`: the switch is a way into the loop's head whose frame word
-    /// holds the value's shadow, so the head takes the word for the
-    /// shadow or the mark and the switch accepts any `Float` there.
+    /// `Float`, which the switch decodes: it accepts any `Float` there.
     // spec: vm.machine.switch-into-optimized-code
-    // spec: vm.machine.float-shadow
     fn a_boxed_float_loop_sent_once_switches_into_its_optimized_copy(lowering) {
         let (answers, statistics, _) = run_optimizing(BOXED_FLOAT_SUM_LOOP, lowering, 1);
         assert_eq!(answers, vec![100_000]);
@@ -1792,6 +1853,431 @@ ns_runtime::for_each_lowering! {
             assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
             assert!(statistics.optimized_switches >= 1, "{statistics:?}");
             assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        }
+    }
+}
+
+/// Loops the copy's compile knows one `Float` of only: `kept:rare:` takes it
+/// across its loop, `reset:rare:from:` has its loop give the variable the
+/// `Float` of another. A frame no call before showed brings 4.5 instead. Each
+/// answers it doubled, and `reset:rare:from:` the other variable's sum with it.
+const LOOPS_A_FRAME_BRINGS_ANOTHER_FLOAT_TO: &str = indoc! {"
+    class Subject = Object new () (
+      other = (
+        ^4.5
+      )
+
+      kept: turns rare: rare = (
+        | value ::= 0.5. index ::= 0. |
+        turns = 2 ifTrue: [value:: 0.5].
+        rare ifTrue: [value:: self other].
+        [index < turns] whileTrue: [index:: index + 1].
+        ^value
+      )
+
+      reset: turns rare: rare from: start = (
+        | base ::= start * 2.0. value index ::= 0. |
+        {base}.
+        value:: base.
+        rare ifTrue: [value:: self other].
+        [index < turns] whileTrue: [
+          (turns < 10) ifTrue: [value:: base].
+          index:: index + 1.
+        ].
+        ^{value. base}
+      )
+
+      doubled: value = (
+        ^(value * 2.0) floor asInteger
+      )
+
+      public kept: turns = (
+        ^doubled: (kept: turns rare: turns > 10)
+      )
+
+      public reset: turns = (
+        | both = reset: turns rare: turns > 10 from: 0.25. |
+        ^(doubled: (both at: 1)) + (doubled: (both at: 2))
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame that switches in at a loop's head brings a `Float` of its own,
+    /// and past the loop the code answers that one and not the one every way
+    /// of the graph makes: neither of a variable the loop leaves alone nor of
+    /// one it gives another's `Float`.
+    // spec: vm.machine.float-shadow
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_s_own_float_is_answered_past_the_loop_it_switches_in_at(lowering) {
+        for (selector, known, own) in [("kept:", 1, 9), ("reset:", 2, 10)] {
+            let (mut interpreter, class) =
+                load_spending_with(LOOPS_A_FRAME_BRINGS_ANOTHER_FLOAT_TO, lowering);
+            interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_jit_counting(true);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            for turn in 0..20_000 {
+                let answer = send_integer(&mut interpreter, &subject, selector, turn % 7);
+                assert_eq!(answer, known, "{selector}");
+            }
+            let before = interpreter.jit_statistics();
+            let answer = send_integer(&mut interpreter, &subject, selector, 200_000);
+            assert_eq!(answer, own, "{selector}");
+            if pins_the_tiers(lowering) {
+                let done = since(interpreter.jit_statistics(), before);
+                assert!(done.optimized_switches >= 1, "{selector} {done:?}");
+            }
+        }
+    }
+}
+
+/// `call:of:` calls the block it reads out of an array, which lies in the last
+/// of x64's registers a value outlives a leaf call in, past the index and the
+/// array, and in no slot: the receiver of a call the depth limit refuses, at
+/// each of the frames of a turn as `down:below:` puts more frames below them.
+const A_BLOCK_CALLED_FROM_THE_THIRD_REGISTER: &str = indoc! {"
+    class Subject = Object new () (
+      call: index of: blocks = (
+        | block |
+        {index}.
+        block:: blocks at: index.
+        index < 1 ifTrue: [^0].
+        ^(block value) + index + (blocks at: 2)
+      )
+
+      step: count = (
+        ^count = 0
+          ifTrue: [0]
+          ifFalse: [call: 1 of: {[step: count - 1]. count}]
+      )
+
+      down: count below: frames = (
+        ^frames = 0
+          ifTrue: [step: count]
+          ifFalse: [(down: count below: frames - 1) + 0]
+      )
+
+      public down: count = (
+        ^down: count below: 0
+      )
+
+      public overflow: frames = (
+        ^[down: 100000000 below: frames] on: Error do: [:error | error return: 7]
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A refused call of a block leaves the block where the send names it, so
+    /// that the interpreter sends to it again: the registers a call hands its
+    /// callee something in are none an operand may lie in.
+    // spec: vm.machine.decline-before-write
+    fn a_block_call_refused_at_the_depth_limit_keeps_its_receiver(lowering) {
+        let (mut interpreter, class) =
+            load_spending_with(A_BLOCK_CALLED_FROM_THE_THIRD_REGISTER, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_jit_counting(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        for _ in 0..200 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "down:", 50), 1_325);
+        }
+        let before = interpreter.jit_statistics();
+        for frames in 0..6 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "overflow:", frames), 7);
+        }
+        let done = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert!(done.pushes_refused >= 1, "{done:?}");
+        }
+    }
+}
+
+/// `go:` calls `run:`, inlined into it, on blocks it makes at the send, so that
+/// a block lies in a register alone when `run:` calls it; and the blocks leave
+/// by a non-local return.
+#[cfg(debug_assertions)]
+const BLOCKS_CALLED_WHERE_THEY_ARE_MADE: &str = indoc! {"
+    class Subject = Object new () (
+      same: value = (
+      )
+
+      run: block = (
+        ^block value
+      )
+
+      go: seed = (
+        | first ::= seed. second ::= 0. third ::= seed. answer ::= seed. round ::= 0. turn ::= 0. |
+        [round < (seed \\\\ 5)] whileTrue: [
+          [turn < 1.5] whileTrue: [
+            seed \\\\ 13 = 3 ifTrue: [second < (same: second) ifTrue: 0].
+            run: [third * first \\\\ 1000 < (second - third \\\\ 1000) ifTrue: [^{}]].
+            seed \\\\ 7 = 0 ifFalse: [run: [seed \\\\ 2 = [^{answer}]]].
+            turn:: turn + 1.
+          ].
+          round:: round + 1.
+        ].
+        ^{}
+      )
+
+      public down: count = (
+        | sum ::= 0. |
+        1 to: count do: [:index |
+          sum:: sum + ([(go: index) size] on: Error do: [:error | error return: 0])].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// A block's call refused while the stress mode `SUSPEND_FRAMES` holds
+/// safepoints requested finds its receiver where it was, whichever of a
+/// call's stubs and checks refused it.
+#[cfg(debug_assertions)]
+// spec: vm.machine.decline-before-write
+#[test]
+fn a_block_call_refused_at_a_safepoint_keeps_its_receiver() {
+    let answers = |stressed: bool| {
+        let (mut interpreter, class) =
+            load_spending_with(BLOCKS_CALLED_WHERE_THEY_ARE_MADE, Lowering::Optimized);
+        interpreter.set_jit_enabled(stressed);
+        interpreter.set_stress(StressMode::OptimizeEarly, stressed);
+        interpreter.set_stress(StressMode::SuspendFrames, stressed);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        send_integer(&mut interpreter, &subject, "down:", 500)
+    };
+    assert_eq!(answers(true), answers(false));
+}
+
+/// Loops that need the word of one `Float` outside the range an immediate
+/// holds at every turn: `unchanged:` stores it into an array, `largest:` the
+/// largest of three that take turns, `passed:` hands it to a send, `kept:`
+/// keeps it across one and stores it, `swapped:` swaps two across one and
+/// stores both, and `either:` stores it on one of two ways and once more where
+/// they meet. Each answers 1 where the `Float`s are the ones it computed.
+#[cfg(debug_assertions)]
+const LOOPS_OF_ONE_FLOAT: &str = indoc! {"
+    class Subject = Object new (
+      |
+        store = Array new: 3.
+      |
+    ) (
+      scaled: turns = (
+        ^(turns * 1.0e300) + 1.0
+      )
+
+      down: count with: value = (
+        count = 0 ifTrue: [^value].
+        ^self down: count - 1 with: value
+      )
+
+      public unchanged: turns = (
+        | large = self scaled: turns. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          store at: 1 put: large.
+          turn:: turn + 1.
+        ].
+        ^(store at: 1) = (self scaled: turns) ifTrue: [1] ifFalse: [0]
+      )
+
+      public largest: turns = (
+        | large ::= self scaled: turns. largest ::= 0.0. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          large:: 9.0e304 - large.
+          large > largest ifTrue: [largest:: large].
+          store at: 1 put: largest.
+          turn:: turn + 1.
+        ].
+        ^(store at: 1) = (9.0e304 - (self scaled: turns)) ifTrue: [1] ifFalse: [0]
+      )
+
+      public passed: turns = (
+        | large = self scaled: turns. turn ::= 0. right ::= true. |
+        [turn < turns] whileTrue: [
+          (self down: 12 with: large) = large ifFalse: [right:: false].
+          turn:: turn + 1.
+        ].
+        ^right ifTrue: [1] ifFalse: [0]
+      )
+
+      public kept: turns = (
+        | large = self scaled: turns. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          self down: 12 with: turn.
+          store at: 1 put: large.
+          turn:: turn + 1.
+        ].
+        ^(store at: 1) = (self scaled: turns) ifTrue: [1] ifFalse: [0]
+      )
+
+      public swapped: turns = (
+        | one ::= self scaled: turns. other ::= (self scaled: turns) * 2.0. held turn ::= 0. |
+        [turn < turns] whileTrue: [
+          held:: one.
+          one:: other.
+          other:: held.
+          store at: 1 put: one.
+          self down: 12 with: turn.
+          store at: 2 put: other.
+          turn:: turn + 1.
+        ].
+        ^((store at: 1) = (self scaled: turns) and: [(store at: 2) = ((self scaled: turns) * 2.0)])
+          ifTrue: [1] ifFalse: [0]
+      )
+
+      public either: turns = (
+        | large = self scaled: turns. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          turn \\\\ 2 = 0 ifTrue: [store at: 1 put: large].
+          store at: 2 put: large.
+          turn:: turn + 1.
+        ].
+        ^((store at: 1) = large and: [(store at: 2) = large]) ifTrue: [1] ifFalse: [0]
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Optimized code keeps the word it made of a `Float64`, across turns,
+    /// ways that meet and calls: a loop that needs the word of an unchanged
+    /// one at every turn makes one `Float`, not one a turn, and every use has
+    /// the value.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.float-shadow
+    // spec: semantics.number.exact
+    fn a_loop_makes_one_float_of_a_double_it_needs_every_turn(lowering) {
+        for loops in ["unchanged:", "largest:", "passed:", "kept:", "swapped:", "either:"] {
+            let (mut interpreter, class) = load_spending_with(LOOPS_OF_ONE_FLOAT, lowering);
+            interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            for _ in 0..4 {
+                assert_eq!(send_integer(&mut interpreter, &subject, loops, 2_000), 1, "{loops}");
+            }
+            interpreter.set_scavenge_threshold(64 * 1024);
+            interpreter.scavenge_now();
+            let before = interpreter.collector_statistics().scavenges;
+            // One `Float` a turn would fill the threshold seven times.
+            let answer = send_integer(&mut interpreter, &subject, loops, 20_000);
+            assert_eq!(answer, 1, "{loops}");
+            let scavenges = interpreter.collector_statistics().scavenges - before;
+            if pins_the_tiers(lowering) {
+                assert_eq!(scavenges, 0, "{loops}");
+            }
+        }
+    }
+}
+
+/// A loop that stores one unchanged `Float64` makes one `Float` of it in a
+/// body of as many registers as one may have, whose frame has words for the
+/// values its code holds and none for a variable nothing reads. The bound of a
+/// frame is `represent`'s
+/// `a_frame_too_wide_for_a_map_to_name_a_word_is_refused`. In the optimized
+/// lowering alone, since the reference lowering makes a loop of sends to
+/// blocks, each a body of its own.
+#[cfg(debug_assertions)]
+// spec: vm.machine.float-shadow
+// spec: vm.machine.raw-area
+#[test]
+fn a_body_of_as_many_registers_as_there_may_be_is_optimized() {
+    for locals in [65_450, 65_508] {
+        let declared: Vec<String> = (0..locals).map(|index| format!("local{index}")).collect();
+        let source = formatdoc! {"
+            class Subject = Object new (
+              |
+                store = Array new: 1.
+              |
+            ) (
+              scaled: turns = (
+                ^(turns * 1.0e300) + 1.0
+              )
+              public down: count = (
+                ^count = 0 ifTrue: [0] ifFalse: [self down: count - 1]
+              )
+              public unchanged: turns = (
+                | large = self scaled: turns. turn ::= 0. {declared} |
+                [turn < turns] whileTrue: [
+                  store at: 1 put: large.
+                  self down: 1.
+                  turn:: turn + 1.
+                ].
+                ^(store at: 1) = (self scaled: turns) ifTrue: [1] ifFalse: [0]
+              )
+            ) : ()
+        ", declared = declared.join(" ")};
+        let (mut interpreter, class) = load_spending_with(&source, Lowering::Optimized);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        for _ in 0..4 {
+            assert_eq!(
+                send_integer(&mut interpreter, &subject, "unchanged:", 2_000),
+                1
+            );
+        }
+        interpreter.set_scavenge_threshold(64 * 1024);
+        interpreter.scavenge_now();
+        let before = interpreter.collector_statistics().scavenges;
+        // One `Float` a turn would fill the threshold several times.
+        assert_eq!(
+            send_integer(&mut interpreter, &subject, "unchanged:", 20_000),
+            1
+        );
+        let scavenges = interpreter.collector_statistics().scavenges - before;
+        if pins_the_tiers(Lowering::Optimized) {
+            let statistics = interpreter.jit_statistics();
+            assert_eq!(scavenges, 0, "{locals} locals");
+            let refused = statistics.optimization_requests - statistics.optimized_bodies;
+            assert_eq!(refused, 0, "{statistics:?}");
+        }
+    }
+}
+
+/// `run:` keeps one `Float` outside an immediate's range in two locals, one of
+/// which a block it stores at every turn copies: it answers 1 where both hold
+/// what it computed.
+#[cfg(debug_assertions)]
+const A_FLOAT_A_BLOCK_COPIES: &str = indoc! {"
+    class Subject = Object new (
+      |
+        store = Array new: 1.
+      |
+    ) (
+      public run: turns = (
+        | large ::= (turns * 1.0e300) + 1.0. copied = large. sum ::= 0.0. turn ::= 0. |
+        [turn < turns] whileTrue: [
+          store at: 1 put: [copied].
+          sum:: large - copied.
+          turn:: turn + 1.
+        ].
+        ^(sum = 0.0 and: [(store at: 1) value = large]) ifTrue: [1] ifFalse: [0]
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An exit may box one double twice, for a register whose word was made
+    /// already and for one that holds it raw: the frame goes back into the code
+    /// that holds one value for both, since two boxes of one double are one
+    /// value.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.float-shadow
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_double_an_exit_boxed_twice_is_one_value_at_the_switch(lowering) {
+        let (mut interpreter, class) = load_spending_with(A_FLOAT_A_BLOCK_COPIES, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::ForceDeopts, true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let before = interpreter.jit_statistics();
+        for _ in 0..4 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "run:", 2_000), 1);
+        }
+        assert_eq!(send_integer(&mut interpreter, &subject, "run:", 20_000), 1);
+        let done = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert!(done.forced_exits > 100 && done.optimized_switches > 10, "{done:?}");
+            assert_eq!(done.optimized_switch_refusals, 0, "{done:?}");
         }
     }
 }
@@ -1826,21 +2312,88 @@ const A_SUM_OF_EITHER_KIND: &str = indoc! {"
 ns_runtime::for_each_lowering! {
     /// A frame whose word holds a `SmallInteger` where the copy keeps a
     /// `Float64` is refused the switch at the loop's head, as a value of
-    /// another kind -- the poll's entry decodes the word unchecked -- and
-    /// goes on in baseline code, answering the interpreter's sum.
+    /// another kind -- the head's entry decodes the word unchecked -- and
+    /// goes on in baseline code until a copy that takes either replaces that
+    /// one, answering the interpreter's sum.
+    // spec: vm.machine.refusal-is-feedback
     // spec: vm.machine.switch-into-optimized-code
     fn a_frame_holding_an_integer_where_the_copy_keeps_a_float_is_refused(lowering) {
         let (mut interpreter, class) = load_spending_with(A_SUM_OF_EITHER_KIND, lowering);
         interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         expect_ok(interpreter.send(&subject, Symbol::intern("warm"), &[]), "warm");
         let before = interpreter.jit_statistics();
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 100_000);
         let done = since(interpreter.jit_statistics(), before);
         if pins_the_tiers(lowering) {
-            assert_eq!(done.optimized_switches, 0, "{done:?}");
-            assert!(done.optimized_switch_refusals >= 1, "{done:?}");
+            assert_eq!(done.optimized_switch_refusals, 1, "{done:?}");
+            assert_eq!(done.replaced_copies, 1, "{done:?}");
+            // The addition's site has seen `Float`s alone, since a sum of two
+            // `SmallInteger`s takes the baseline's fast path, which records
+            // nothing: the copy that takes the frame traps there and is retired
+            // for one that sends.
+            assert_eq!(done.made_not_entrant, 1, "{done:?}");
+            assert_eq!(done.optimized_switches, 3, "{done:?}");
+        }
+    }
+}
+
+/// `count:from:` counts the turns that begin with `state` holding the `mark`,
+/// which every turn from `at` on leaves in it, the first having run the method
+/// to the end with no such turn: the copy compiled meanwhile knows `found` as
+/// a send that never ran, and `ASSIGNED` as the one way `state` comes round.
+const A_VARIABLE_THAT_COMES_ROUND_ONE_WAY: &str = indoc! {"
+    class Subject = Object new (
+      | mark = Object new. |
+    ) (
+      found = (
+        ^mark.
+      )
+      count: turns from: at = (
+        |
+          state ::= mark.
+          index ::= 0.
+          seen ::= 0.
+        |
+        [index < turns] whileTrue: [
+          state == mark ifTrue: [seen:: seen + 1].
+          index < at
+            ifTrue: [state:: ASSIGNED]
+            ifFalse: [
+              index = at ifTrue: [self count: 100000 from: 100000].
+              state:: self found.
+            ].
+          index:: index + 1.
+        ].
+        ^seen.
+      )
+      public run = (
+        ^self count: 100000 from: 10.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// What a frame that switches at a loop's head must hold is read off what
+    /// the head takes, not off what the back edge brings it: a variable every
+    /// compiled way round leaves a constant, a number, a Boolean or another
+    /// variable's value in, but the way into the loop anything, holds an
+    /// object as the frame comes, and the frame enters, the object counted in
+    /// the turn it enters at.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_enters_with_what_only_the_back_edge_never_brings(lowering) {
+        for assigned in ["3", "index", "index < turns", "seen"] {
+            let source = A_VARIABLE_THAT_COMES_ROUND_ONE_WAY.replace("ASSIGNED", assigned);
+            let (mut interpreter, class) = load_spending_with(&source, lowering);
+            interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            let (answer, statistics) = run_measured(&mut interpreter, &class);
+            assert_eq!(answer, 100_000 - 10, "{assigned}");
+            if pins_the_tiers(lowering) {
+                assert_eq!(statistics.optimized_switch_refusals, 0, "{assigned}: {statistics:?}");
+                assert!(statistics.optimized_switches >= 2, "{assigned}: {statistics:?}");
+            }
         }
     }
 }
@@ -1879,9 +2432,8 @@ const INNER_LOOP_SENT_FROM_A_LOOP: &str = indoc! {"
 ns_runtime::for_each_lowering! {
     /// A frame of `count:` at its loop's backward jump switches, with
     /// `run`'s frame below it, into `run`'s copy, which inlined `count:`:
-    /// at the poll of the inlined loop's head, `count:`'s activation
-    /// folded into the copy's frame as the poll's own re-entry folds the
-    /// scopes its exit wrote, and the answer is the interpreter's.
+    /// at the inlined loop's head, `count:`'s activation folded into the
+    /// copy's frame, and the answer is the interpreter's.
     // spec: vm.machine.switch-into-optimized-code
     fn an_inlined_loop_s_frame_switches_into_its_caller_s_copy(lowering) {
         let (answers, statistics, _) = run_optimizing(INNER_LOOP_SENT_FROM_A_LOOP, lowering, 1);
@@ -1892,11 +2444,26 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `run`, sent once, whose loop makes a block a turn and calls it: its
-/// frame is reified at the first turn, so that no copy can take it in
-/// while it lives.
-const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
-    class Subject = Object new () (
+/// `keeping`, sent once, whose loop makes a block a turn, stores it and calls
+/// it: its frame is reified at the first turn, long before its copy is
+/// compiled, which makes the block over it. `run`'s block goes nowhere, so
+/// that its copy eliminates it and tests for no frame's object.
+const LOOPS_MAKING_A_BLOCK: &str = indoc! {"
+    class Subject = Object new (
+      | kept |
+    ) (
+      public keeping = (
+        |
+          sum ::= 0.
+          index ::= 1.
+        |
+        [index <= 100000] whileTrue: [
+          kept:: [sum:: sum + index].
+          kept value.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
       public run = (
         |
           sum ::= 0.
@@ -1915,18 +2482,32 @@ const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// A frame reified by the block its loop makes every turn switches,
-    /// once `run`'s copy is installed, into the copy's optimized twin,
-    /// compiled for it -- whose `MakeClosure` makes the closure over the
-    /// frame and whose return divorces it -- and answers the
+    /// once `keeping`'s copy is installed, into the copy, whose `MakeClosure`
+    /// makes the closure over the frame's object, made in the interpreter,
+    /// and whose return ends it, and answers the
     /// interpreter's sum, refused nothing.
     // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.reify-only-in-twin
-    fn a_loop_making_a_block_switches_into_the_optimized_twin(lowering) {
-        let (answers, statistics, _) = run_optimizing(A_LOOP_MAKING_A_BLOCK, lowering, 1);
+    fn a_reified_loop_enters_the_copy_itself(lowering) {
+        let (answers, statistics) = send_optimizing(LOOPS_MAKING_A_BLOCK, lowering, &["keeping"]);
         assert_eq!(answers, vec![100_000 * 100_001 / 2]);
         if pins_the_tiers(lowering) {
-            assert_eq!(statistics.optimized_twins, 1, "{statistics:?}");
-            assert_eq!(statistics.optimized_switches_into_twins, 1, "{statistics:?}");
+            assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+            assert!(statistics.budget_exits <= 2, "{statistics:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A frame reified by a block its copy eliminates enters that copy, whose
+    /// returns test for no object, refused nothing.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_reified_loop_enters_a_copy_that_makes_no_block(lowering) {
+        let (answers, statistics) = send_optimizing(LOOPS_MAKING_A_BLOCK, lowering, &["run"]);
+        assert_eq!(answers, vec![100_000 * 100_001 / 2]);
+        if pins_the_tiers(lowering) {
+            assert_eq!(statistics.optimized_switches_reified, 1, "{statistics:?}");
             assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
             assert!(statistics.budget_exits <= 2, "{statistics:?}");
         }
@@ -1934,10 +2515,10 @@ ns_runtime::for_each_lowering! {
 }
 
 /// `run` makes a block every turn, which reifies its frame, and hands
-/// `check:with:` another, which its copy eliminates and which the copy's
-/// poll at the loop's head holds: no poll of the copy takes a frame, so
-/// that neither the copy nor its optimized twin can ever take `run`'s.
-const A_REIFIED_FRAME_NO_POLL_TAKES: &str = indoc! {"
+/// `check:with:` another, `HANDED`, which its copy eliminates. Where that is
+/// `pass`, the copy holds it at the loop's head: it takes no frame there, so
+/// that it can never take `run`'s.
+const A_REIFIED_FRAME_BESIDE_AN_ELIMINATED_BLOCK: &str = indoc! {"
     class Subject = Object new () (
       check: value with: block = (
         block value: value.
@@ -1945,12 +2526,13 @@ const A_REIFIED_FRAME_NO_POLL_TAKES: &str = indoc! {"
       public run = (
         |
           index ::= 0.
+          pass = [:value | value].
           kept
         |
         [index < 100000] whileTrue: [
           kept:: [index].
           index:: index + 1.
-          self check: index with: [:value | value].
+          self check: index with: HANDED.
         ].
         ^kept value.
       )
@@ -1958,19 +2540,38 @@ const A_REIFIED_FRAME_NO_POLL_TAKES: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A reified frame whose own copy can never take it -- no poll of the
-    /// copy takes frames -- is not sent to the interpreter at every budget
+    /// A reified frame whose own copy can never take it -- the copy takes a
+    /// frame at none of its loops' heads -- is not sent to the interpreter at every budget
     /// to find no copy there: its run-outs wait the plain wait in its
     /// baseline twin.
     // spec: vm.machine.switch-into-optimized-code
     fn a_reified_frame_no_copy_takes_is_not_sent_to_switch(lowering) {
-        let (answers, statistics, _) = run_optimizing(A_REIFIED_FRAME_NO_POLL_TAKES, lowering, 1);
+        let source = A_REIFIED_FRAME_BESIDE_AN_ELIMINATED_BLOCK.replace("HANDED", "pass");
+        let (answers, statistics, _) = run_optimizing(&source, lowering, 1);
         assert_eq!(answers, vec![100_000]);
         if pins_the_tiers(lowering) {
             assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
             assert_eq!(statistics.optimized_switches, 0, "{statistics:?}");
             // The exits of the run-outs that asked for the copies, not
             // one at each of the hundreds of run-outs after them.
+            assert!(statistics.budget_exits < 10, "{statistics:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// An eliminated block that lives within a turn alone keeps no frame out:
+    /// the back edge leaves it in a register that nothing reads from the
+    /// loop's head on, and a frame, reified or not, enters there.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_enters_past_an_eliminated_block_the_head_needs_no_more(lowering) {
+        let source =
+            A_REIFIED_FRAME_BESIDE_AN_ELIMINATED_BLOCK.replace("HANDED", "[:value | value]");
+        let (answers, statistics, _) = run_optimizing(&source, lowering, 1);
+        assert_eq!(answers, vec![100_000]);
+        if pins_the_tiers(lowering) {
+            assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
             assert!(statistics.budget_exits < 10, "{statistics:?}");
         }
     }
@@ -2022,13 +2623,153 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// Assignments through a setter of the program's own, `keep:`, which
+/// evaluates the block it is handed, each read for its value, the block:
+/// `returned` answers it, `handed` hands it on and `chosen` takes one of
+/// two, a round adding 1, 4 and 8 or 16; `valued` sends it `value` in a
+/// loop of its own, adding 2 a turn, so that it runs its budget out
+/// whatever becomes of the methods it sends: the stress mode `COMPACT_CODE`
+/// frees those, and their budgets with them, at every compaction.
+const A_BLOCK_AN_ASSIGNMENT_ANSWERS: &str = indoc! {"
+    class Subject = Object new (
+      | kept ::= 0. |
+    ) (
+      keep: block = (
+        kept:: block value
+      )
+      evaluate: block = (
+        ^block value
+      )
+      returned = (
+        ^keep:: [1]
+      )
+      valued = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (keep:: [2]) value.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      handed = (
+        ^evaluate: (keep:: [4])
+      )
+      chosen: first = (
+        ^(first ifTrue: [keep:: [8]] ifFalse: [keep:: [16]]) value
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + returned value + handed + (chosen: index \\\\ 2 = 0).
+          index:: index + 1.
+        ].
+        ^sum + valued
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An assignment through a setter answers what was assigned, a block
+    /// the compile knows as any other value, though the setter is inlined
+    /// with it: the block outlives the send in its argument slot, so that
+    /// what reads the assignment reads the block, never the `nil` an
+    /// eliminated block's register holds.
+    // spec: vm.machine.eliminated-block-made-once
+    // spec: vm.compiler.argument-slots-top-live-registers
+    fn a_block_an_assignment_through_a_setter_answers_is_the_block(lowering) {
+        let (answers, statistics, _) =
+            run_optimizing(A_BLOCK_AN_ASSIGNMENT_ANSWERS, lowering, 3);
+        assert_eq!(answers, vec![3_000 * (1 + 2 + 4 + 12); 3]);
+        assert_some_optimized(&statistics, lowering);
+    }
+}
+
+/// `answer` hands a block to a method inlined with it and stops, if at
+/// all, past that send, where it adds; it loops itself, so that it runs
+/// its budget out whatever becomes of the methods it sends. `named` does
+/// so with a block a local holds, after a send whose answer lies in the
+/// slot: a callee with a frame has the block copied there, and one
+/// answered without a frame leaves the answer.
+const A_BLOCK_HANDED_ON_BEFORE_AN_ADDITION: &str = indoc! {"
+    class Subject = Object new (
+      | turns = 3000. |
+    ) (
+      evaluate: block = (
+        ^block value
+      )
+      one = (
+        ^1
+      )
+      answer = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < turns] whileTrue: [
+          sum:: (evaluate: [6]) + one + sum.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      named = (
+        | block = [3]. |
+        one.
+        ^(evaluate: block) + one
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < turns] whileTrue: [
+          sum:: sum + named.
+          index:: index + 1.
+        ].
+        ^sum + answer
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// While a debugger keeps every variable, a frame past a send keeps
+    /// the send's argument slot as well, and optimized code says of the
+    /// block the compile eliminated there that it is the block. Where the
+    /// slot may hold the block or what it held before, the block is made,
+    /// since no description could say which. The replay, which reads every
+    /// description back, refuses a compile that forgets a block a slot
+    /// holds.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    fn a_block_in_a_slot_is_described_past_its_send_under_a_debugger(lowering) {
+        let (mut interpreter, class) =
+            load_spending_with(A_BLOCK_HANDED_ON_BEFORE_AN_ADDITION, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_jit_counting(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let _remote = attach_unattended(&mut interpreter);
+        assert!(interpreter.keeps_every_variable());
+        let before = interpreter.jit_statistics();
+        for _ in 0..3 {
+            assert_eq!(send_unary(&mut interpreter, &subject, "run"), 3_000 * (7 + 4));
+        }
+        let statistics = since(interpreter.jit_statistics(), before);
+        assert_some_optimized(&statistics, lowering);
+    }
+}
+
 /// `run` makes two blocks over `sum` before its loop, which reifies its
 /// frame, keeps them in slots, and adds every index through one of them;
 /// `afterwards`, sent after `run` returned, adds through the one and
 /// reads through the other: the blocks reach `sum` wherever the frame
 /// keeps it -- its registers by reference, under the reference lowering,
-/// which the frame's divorce copies into the frame object -- before the
-/// switch into the optimized twin, after it, and after the return.
+/// which the frame's divorce keeps for the frame object -- before the
+/// switch into the copy, after it, and after the return.
 const BLOCKS_OVER_A_SWITCHED_FRAME: &str = indoc! {"
     class Subject = Object new (
       |
@@ -2066,7 +2807,7 @@ fn send_optimizing(
 ) -> (Vec<i64>, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     interpreter.set_jit_counting(true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
@@ -2078,31 +2819,473 @@ fn send_optimizing(
 }
 
 ns_runtime::for_each_lowering! {
-    /// Blocks made before the switch write and read the frame's variables
-    /// after the frame switched into its copy's optimized twin, and after
-    /// its return divorced it, as the interpreter's would.
+    /// Blocks made before the switch write and read the frame's variables after
+    /// the frame switched into its copy, and after its return divorced it, as
+    /// the interpreter's would.
     // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.reify-only-in-twin
-    fn blocks_made_before_the_switch_see_the_twin_s_frame(lowering) {
+    fn blocks_made_before_the_switch_see_the_copy_s_frame(lowering) {
         let (answers, statistics) =
             send_optimizing(BLOCKS_OVER_A_SWITCHED_FRAME, lowering, &["run", "afterwards"]);
         let sum = 100_000 * 100_001 / 2;
         assert_eq!(answers, vec![sum, sum + 1000]);
         if pins_the_tiers(lowering) {
-            assert_eq!(statistics.optimized_switches_into_twins, 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switches_reified, 1, "{statistics:?}");
         }
     }
 }
 
-/// `run` loops with a block that returns from it non-locally, made every
-/// turn, which reifies its frame: `check:ifFound:` runs the block at
-/// 99,999, whose `^` returns from `run`'s frame in the optimized twin;
-/// `around` is the home of a block `inner`'s loop runs at 99,999, whose
-/// `^` passes `inner`'s frame in the twin.
-const A_NON_LOCAL_RETURN_THROUGH_THE_TWIN: &str = indoc! {"
-    class Subject = Object new () (
+/// `add:to:`, called in `run`'s loop, makes two blocks past index 9000, long
+/// after its copy was compiled, and `keep:and:or:` stores both. `add:to:` is
+/// too large to be inlined into `run`'s copy, which would leave the making to
+/// the interpreter. `warmed` makes them once, and `both` runs the last two.
+const TWO_BLOCKS_PAST_THE_COPY: &str = indoc! {"
+    class Subject = Object new (
+      |
+        public first
+        public second
+      |
+    ) (
+      keep: one and: other or: sum = (
+        first:: one.
+        second:: other.
+        ^sum
+      )
+      add: index to: total = (
+        | padding ::= 0. |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        ^padding + (self
+          keep: (index > 9000 ifTrue: [[total]] ifFalse: [nil])
+          and: (index > 9000 ifTrue: [[index]] ifFalse: [nil])
+          or: total + index)
+      )
+      public warmed = (
+        ^self add: 9001 to: 0
+      )
+      public both = (
+        ^first value + second value
+      )
+      public run = (
+        |
+          total ::= 0.
+          index ::= 1.
+        |
+        [index <= 10000] whileTrue: [
+          total:: self add: index to: total.
+          index:: index + 1.
+        ].
+        ^total
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Optimized code makes the frame object its first block names and hands
+    /// the second the same one, without the baseline body's twin: no
+    /// activation of `add:to:` in machine code made a block before its copy
+    /// was compiled, so that one would be compiled now.
+    // spec: vm.machine.reify-only-in-twin
+    // spec: vm.activation.reify-once
+    fn two_blocks_of_an_optimized_method_share_one_home(lowering) {
+        let (mut interpreter, class) = load_spending_with(TWO_BLOCKS_PAST_THE_COPY, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_jit_counting(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        // A first entry, interpreted, so that the copy expects the blocks
+        // though no machine code of the body's has made one.
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        assert_eq!(send_unary(&mut interpreter, &subject, "warmed"), 9_001);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        let before = interpreter.jit_statistics();
+        assert_eq!(send_unary(&mut interpreter, &subject, "run"), 50_005_000);
+        let statistics = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert_some_optimized(&statistics, lowering);
+            assert_eq!(statistics.compiled_twins, 0, "{statistics:?}");
+        }
+        let blocks = ["first", "second"].map(|selector| {
+            expect_ok(
+                interpreter.send(&subject, Symbol::intern(selector), &[]),
+                selector,
+            )
+        });
+        interpreter.enter(|mutator| {
+            let homes = blocks.each_ref().map(|block| {
+                let heap = mutator.heap();
+                let closure = mutator.fetch(block).as_object().expect("a closure");
+                let mut frame = heap.closure_captured_frame(closure).expect("a captured frame");
+                while let Some(home) = heap.frame_home(frame) {
+                    frame = home;
+                }
+                frame
+            });
+            assert!(homes[0].same(homes[1]), "the blocks of one activation name one home");
+        });
+        assert_eq!(send_unary(&mut interpreter, &subject, "both"), 50_005_000);
+    }
+}
+
+/// `find:`, called in `run`'s loop, makes a block that returns from it past
+/// index 9000 and hands it on: `keep:` stores it and runs it while `find:`
+/// runs. Both are too large to be inlined, as a method's block that ends an
+/// inlined scope, or passes one, is returned from by the interpreter.
+/// `afterwards` runs the last one once `find:` has returned, and `warmed` makes
+/// and runs one.
+const A_BLOCK_THAT_RETURNS_FROM_OPTIMIZED_CODE: &str = indoc! {"
+    class Subject = Object new (
+      | kept |
+    ) (
+      keep: block = (
+        | padding ::= 0. |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        kept:: block.
+        ^block isNil ifTrue: [padding] ifFalse: [block value]
+      )
+      find: index = (
+        | padding ::= 0. |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        ^(self keep: (index > 9000 ifTrue: [[^index * 2]] ifFalse: [nil])) + index + padding
+      )
+      public warmed = (
+        ^self find: 9001
+      )
+      public run = (
+        |
+          total ::= 0.
+          index ::= 1.
+        |
+        [index <= 10000] whileTrue: [
+          total:: total + (self find: index).
+          index:: index + 1.
+        ].
+        ^total
+      )
+      public afterwards = (
+        ^kept value
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The `^` of a block optimized code made returns from the activation
+    /// that made it while it runs, ending the object the block names, so
+    /// that the same block answers `cannotReturn:` once the method is gone.
+    // spec: vm.machine.reify-only-in-twin
+    // spec: vm.machine.cut-pops-as-returns-pop
+    // spec: runtime.unwind
+    fn a_block_returns_from_its_optimized_method_while_it_runs(lowering) {
+        let source = A_BLOCK_THAT_RETURNS_FROM_OPTIMIZED_CODE;
+        let (mut interpreter, class) = load_spending_with(source, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_jit_counting(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        // A first entry, interpreted, so that the copy expects the blocks
+        // though no machine code of the body's has made one.
+        interpreter.set_stress(StressMode::CompileEarly, false);
+        assert_eq!(send_unary(&mut interpreter, &subject, "warmed"), 18_002);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        let before = interpreter.jit_statistics();
+        let twice_past_nine_thousand: i64 = (9_001..=10_000).sum();
+        assert_eq!(
+            send_unary(&mut interpreter, &subject, "run"),
+            10_000 * 10_001 / 2 + twice_past_nine_thousand
+        );
+        let statistics = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert_some_optimized(&statistics, lowering);
+            assert_eq!(statistics.compiled_twins, 0, "{statistics:?}");
+            assert!(statistics.cuts >= 900, "{statistics:?}");
+        }
+        match interpreter.send(&subject, Symbol::intern("afterwards"), &[]) {
+            Err(HostSignal::Error(error)) => {
+                assert!(error.message.contains("cannotReturn"), "{}", error.message);
+            }
+            Ok(_) => panic!("a block returned from a method that had ended"),
+            Err(HostSignal::Return) => panic!("a non-local return escaped"),
+        }
+    }
+}
+
+/// `keeping`, no Boolean, keeps the closure a conditional on it makes, which
+/// reads and writes its method's variable by reference, and runs it at each
+/// `value`: in the loop of the method, which reads and writes the variable
+/// too, and once the method has returned. What the variable holds differs:
+/// `tagged:` a `SmallInteger`; `raw:` a `Float` the loop computes; `cased:`
+/// what `twice:` sends `+` to, a `Float` until the block writes a `Vec` at
+/// some turns; `checked:` a `Float` until the block writes a
+/// `SmallInteger`. `beside:` computes a `Float` no block names, beside one
+/// a block does.
+const A_BLOCK_AND_ITS_METHOD_SHARE_A_VARIABLE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        keeping = Keeping new.
+        vec = Vec new.
+      |
+    ) (
+      class Keeping = Object new (
+        | held ::= nil. |
+      ) (
+        public ifTrue: action = (
+          held:: action.
+        )
+        public value = (
+          ^held value
+        )
+      )
+      class Vec = Object new () (
+        public + other = (
+          ^41
+        )
+      )
+      twice: value = (
+        ^value + value
+      )
+      tagged: limit = (
+        |
+          shared ::= 0.
+          sum ::= 0.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          shared:: shared + 3.
+          shared
+        ].
+        [index < limit] whileTrue: [
+          shared:: shared + index.
+          keeping value.
+          sum:: sum + shared.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      raw: limit = (
+        |
+          shared ::= 0.5.
+          sum ::= 0.0.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          shared:: shared + 3.0.
+          shared asInteger
+        ].
+        [index < limit] whileTrue: [
+          shared:: shared + 1.0.
+          keeping value.
+          sum:: sum + shared.
+          index:: index + 1.
+        ].
+        ^sum asInteger
+      )
+      cased: limit = (
+        |
+          shared ::= 0.5.
+          sum ::= 0.0.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          index \\\\ 7 = 3 ifTrue: [shared:: vec].
+          index
+        ].
+        [index < limit] whileTrue: [
+          shared:: 1.5 * 2.0.
+          keeping value.
+          sum:: sum + (self twice: shared).
+          index:: index + 1.
+        ].
+        ^sum asInteger
+      )
+      checked: limit = (
+        |
+          shared ::= 0.5.
+          sum ::= 0.0.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          index \\\\ 7 = 3 ifTrue: [shared:: index].
+          index
+        ].
+        [index < limit] whileTrue: [
+          shared:: 1.5 * 2.0.
+          keeping value.
+          sum:: sum + (shared * 2.0).
+          index:: index + 1.
+        ].
+        ^sum asInteger
+      )
+      beside: limit = (
+        |
+          shared ::= 0.
+          alone ::= 0.5.
+          index ::= 0.
+        |
+        keeping ifTrue: [
+          shared:: shared + 3.
+          shared
+        ].
+        [index < limit] whileTrue: [
+          alone:: alone + 1.0.
+          keeping value.
+          alone:: alone * 1.0.
+          index:: index + 1.
+        ].
+        ^alone asInteger + shared
+      )
+      public tagged = (
+        ^(self tagged: 20000) + keeping value + keeping value
+      )
+      public raw = (
+        ^(self raw: 20000) + keeping value + keeping value
+      )
+      public cased = (
+        ^(self cased: 20000) + keeping value + keeping value
+      )
+      public checked = (
+        ^(self checked: 20000) + keeping value + keeping value
+      )
+      public beside = (
+        ^(self beside: 20000) + keeping value + keeping value
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A kept fallback block and the method whose variable it names see each
+    /// other's writes while the method runs in optimized code, whatever the
+    /// copy would otherwise have kept of the variable across the block's run,
+    /// and the block goes on with the variable once the method has returned.
+    // spec: vm.machine.fallback-closure-as-interpreter
+    // spec: vm.machine.reify-only-in-twin
+    fn a_kept_fallback_block_and_its_method_share_a_variable(lowering) {
+        let source = A_BLOCK_AND_ITS_METHOD_SHARE_A_VARIABLE;
+        for selector in ["tagged", "raw", "cased", "checked", "beside"] {
+            let (mut interpreter, class) = load_with(source, lowering);
+            interpreter.set_jit_enabled(false);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let interpreted = send_unary(&mut interpreter, &subject, selector);
+            let (answers, statistics) = send_optimizing(source, lowering, &[selector, selector]);
+            assert_eq!(answers, [interpreted, interpreted], "{selector}");
+            if pins_the_tiers(lowering) {
+                assert!(
+                    statistics.optimized_switches_reified >= 1,
+                    "{selector}: {statistics:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `ending:`, called in `run`'s loop, keeps a fallback block that names
+/// `shared`, writes `shared`, and returns by the `^` of a block its copy
+/// inlines, before anything but the copy's own registers has the last value
+/// written; `run` then runs the kept block on what the return left. `ending:`
+/// is too large to be inlined into `run`'s copy.
+const A_RETURN_FROM_AN_INLINED_BLOCK_PAST_A_KEPT_ONE: &str = indoc! {"
+    class Subject = Object new (
+      | keeping = Keeping new. |
+    ) (
+      class Keeping = Object new (
+        | held ::= nil. |
+      ) (
+        public ifTrue: action = (
+          held:: action.
+        )
+        public value = (
+          ^held value
+        )
+      )
+      apply: action with: value = (
+        ^action value: value
+      )
+      ending: limit = (
+        |
+          shared ::= 0.
+          index ::= 0.
+          padding ::= 0.
+        |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        keeping ifTrue: [
+          shared:: shared + 3.
+          shared
+        ].
+        [true] whileTrue: [
+          index:: index + 1.
+          shared:: shared + index.
+          self apply: [:each | each >= limit ifTrue: [^each]] with: index.
+        ].
+        ^padding
+      )
+      public run = (
+        |
+          sum ::= 0.
+          turn ::= 0.
+        |
+        [turn < 4000] whileTrue: [
+          sum:: sum + (self ending: 10) + keeping value + keeping value.
+          turn:: turn + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The `^` of a block a copy inlined returns from a frame whose
+    /// variables a kept block names with every one of them as the code last
+    /// wrote it, so that the block goes on with those values.
+    // spec: vm.machine.reify-only-in-twin
+    // spec: vm.machine.fallback-closure-as-interpreter
+    fn a_return_from_an_inlined_block_leaves_a_kept_block_its_variable(lowering) {
+        let source = A_RETURN_FROM_AN_INLINED_BLOCK_PAST_A_KEPT_ONE;
+        let (mut interpreter, class) = load_spending_with(source, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        // The kept block answers 55 + 3, then 58 + 3, after `ending:` 10.
+        let expected = 4_000 * (10 + 58 + 61);
+        assert_eq!(send_unary(&mut interpreter, &subject, "run"), expected);
+        let before = interpreter.jit_statistics();
+        assert_eq!(send_unary(&mut interpreter, &subject, "run"), expected);
+        let statistics = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert_eq!(
+                (statistics.compiled_twins, statistics.materialized_blocks),
+                (0, 0),
+                "the copy makes, runs and returns: {statistics:?}"
+            );
+            assert!(statistics.optimized_exits < 100, "{statistics:?}");
+        }
+    }
+}
+
+/// `run` loops with a block that returns from it non-locally, made every turn,
+/// which reifies its frame: `check:ifFound:`, too large to be inlined, stores
+/// the block and runs it at 99,999, whose `^` returns from `run`'s frame in its
+/// copy; `around` is the home of a block `inner`'s loop runs at 99,999, whose
+/// `^` passes `inner`'s frame in the copy.
+const A_NON_LOCAL_RETURN_THROUGH_A_REIFIED_COPY: &str = indoc! {"
+    class Subject = Object new (
+      | kept |
+    ) (
       check: value ifFound: block = (
+        | padding ::= 0. |
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        padding:: padding + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1 + 1 - 1.
+        kept:: block.
         value = 99999 ifTrue: [block value: value].
+        ^padding
       )
       public run = (
         | index ::= 1. |
@@ -2113,10 +3296,7 @@ const A_NON_LOCAL_RETURN_THROUGH_THE_TWIN: &str = indoc! {"
         ^0.
       )
       inner: block = (
-        |
-          index ::= 1.
-          kept
-        |
+        | index ::= 1. |
         [index <= 100000] whileTrue: [
           kept:: [index].
           self check: index ifFound: block.
@@ -2132,17 +3312,193 @@ const A_NON_LOCAL_RETURN_THROUGH_THE_TWIN: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A non-local return whose home is a frame in its copy's optimized
-    /// twin returns from it, divorcing it, and one that passes a frame in
-    /// the twin pops it on the way, as the interpreter's unwinder would.
+    /// A non-local return whose home is a reified frame in its copy
+    /// returns from it, divorcing it, and one that passes such a frame
+    /// pops it on the way, as the interpreter's unwinder would.
     // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.cut-pops-as-returns-pop
-    fn a_non_local_return_goes_through_the_twin(lowering) {
+    fn a_non_local_return_goes_through_a_reified_copy(lowering) {
         let (answers, statistics) =
-            send_optimizing(A_NON_LOCAL_RETURN_THROUGH_THE_TWIN, lowering, &["run", "around"]);
+            send_optimizing(A_NON_LOCAL_RETURN_THROUGH_A_REIFIED_COPY, lowering, &["run", "around"]);
         assert_eq!(answers, vec![99_999 * 2, 99_999 * 3]);
         if pins_the_tiers(lowering) {
-            assert!(statistics.optimized_switches_into_twins >= 2, "{statistics:?}");
+            assert!(statistics.optimized_switches_reified >= 2, "{statistics:?}");
+        }
+    }
+}
+
+/// Conditionals on a receiver that is no Boolean, `Keeping`, which keeps
+/// the fallback closure: one that reads and writes its frame by reference,
+/// so that the frame retains its registers, and that runs again once the
+/// frame is gone, on what its divorce copied. `short:then:`'s frame moves
+/// into its body's baseline twin at the closure, `long:then:`'s from its
+/// loop on into its copy; each then returns, or is passed
+/// by the `^` of the block it is handed. `longHome:`'s is itself the home
+/// of such a `^`.
+const A_FRAME_THAT_RETAINS_ITS_REGISTERS: &str = indoc! {"
+    class Subject = Object new (
+      |
+        keeping = Keeping new.
+      |
+    ) (
+      class Keeping = Object new (
+        | held ::= nil. |
+      ) (
+        public ifTrue: action = (
+          held:: action.
+        )
+        public value = (
+          ^held value
+        )
+      )
+      short: start then: block = (
+        | count ::= start. |
+        keeping ifTrue: [
+          count:: count + 1.
+          count
+        ].
+        block value.
+        ^count
+      )
+      shortPassed: start = (
+        self short: start then: [
+          ^start + 1000
+        ].
+        ^0
+      )
+      long: limit then: block = (
+        |
+          count ::= 0.
+          index ::= 0.
+        |
+        [index < limit] whileTrue: [
+          count:: count + index.
+          keeping ifTrue: [
+            count:: count + 1.
+            count
+          ].
+          index:: index + 1.
+        ].
+        block value.
+        ^count
+      )
+      run: block = (
+        ^block value
+      )
+      longHome: limit = (
+        |
+          count ::= 0.
+          index ::= 0.
+        |
+        [index < limit] whileTrue: [
+          count:: count + index.
+          keeping ifTrue: [
+            count:: count + 1.
+            count
+          ].
+          index:: index + 1.
+        ].
+        self run: [
+          ^count + 1000
+        ].
+        ^0
+      )
+      longPassed: limit = (
+        self long: limit then: [
+          ^limit + 1000
+        ].
+        ^0
+      )
+      public shortReturns = (
+        | sum ::= 0. |
+        1 to: 50 do: [:start |
+          sum:: sum + (self short: start then: [0]).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+      public shortCuts = (
+        | sum ::= 0. |
+        1 to: 50 do: [:start |
+          sum:: sum + (self shortPassed: start).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+      public longReturns = (
+        | sum ::= 0. |
+        1 to: 12 do: [:round |
+          sum:: sum + (self long: round * round * 100 then: [0]).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+      public longHomeOfACut = (
+        | sum ::= 0. |
+        1 to: 12 do: [:round |
+          sum:: sum + (self longHome: round * round * 100).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+      public longPassed = (
+        | sum ::= 0. |
+        1 to: 12 do: [:round |
+          sum:: sum + (self longPassed: round * round * 100).
+          sum:: sum + (keeping value * 2) + keeping value
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame that retains its registers is divorced with them copied out
+    /// wherever machine code pops it -- at its return from its body's baseline
+    /// twin and from its copy, where a cut passes it and where a cut ends at it
+    /// -- so that the closure that kept it goes on with the variables as the
+    /// interpreter's does. The optimized lowering's half is the one that finds
+    /// a missing divorce: the reference lowering's holds the answers alone, and
+    /// stayed green with each of the divorces left out.
+    // spec: vm.machine.cut-pops-as-returns-pop
+    // spec: vm.machine.fallback-closure-as-interpreter
+    // spec: vm.machine.reify-only-in-twin
+    fn a_frame_that_retains_its_registers_leaves_them_to_its_closure(lowering) {
+        for (selector, in_the_copy, cut) in [
+            ("shortReturns", false, false),
+            ("shortCuts", false, true),
+            ("longReturns", true, false),
+            ("longHomeOfACut", true, true),
+            ("longPassed", true, true),
+        ] {
+            let source = A_FRAME_THAT_RETAINS_ITS_REGISTERS;
+            let (mut interpreter, class) = load_with(source, lowering);
+            interpreter.set_jit_enabled(false);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            let interpreted = send_unary(&mut interpreter, &subject, selector);
+            let (answers, statistics) = if in_the_copy {
+                send_optimizing(source, lowering, &[selector])
+            } else {
+                let (mut interpreter, class) = load_with(source, lowering);
+                let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+                let warmed = send_unary(&mut interpreter, &subject, selector);
+                let before = interpreter.jit_statistics();
+                let answer = send_unary(&mut interpreter, &subject, selector);
+                assert_eq!(warmed, interpreted, "{selector}");
+                (vec![answer], since(interpreter.jit_statistics(), before))
+            };
+            assert_eq!(answers, [interpreted], "{selector}");
+            if pins_the_tiers(lowering) {
+                let reified = statistics.optimized_switches_reified;
+                assert_eq!(reified > 0, in_the_copy, "{selector}: {statistics:?}");
+                assert_eq!(statistics.cuts > 0, cut, "{selector}: {statistics:?}");
+                if !in_the_copy {
+                    assert_eq!(
+                        statistics.exits, statistics.safepoint_exits,
+                        "{selector}: {statistics:?}"
+                    );
+                }
+            }
         }
     }
 }
@@ -2153,7 +3509,7 @@ ns_runtime::for_each_lowering! {
 /// leaves to the interpreter, the exit materializing the inlined scope's
 /// frame above `run`'s, which goes on in its body's baseline twin until
 /// it switches again.
-const AN_EXIT_FROM_THE_TWIN: &str = indoc! {"
+const AN_EXIT_FROM_A_REIFIED_COPY: &str = indoc! {"
     class Subject = Object new (
       |
         kept
@@ -2180,226 +3536,25 @@ const AN_EXIT_FROM_THE_TWIN: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// An exit from an inlined scope of the optimized twin materializes
-    /// the scope's frame above the twin's reified one, which keeps the
+    /// An exit from an inlined scope of a copy whose frame is reified
+    /// materializes the scope's frame above that, which keeps the
     /// program counter its inlined send stored, and the run goes on to the
     /// interpreter's answer.
     // spec: vm.machine.switch-into-optimized-code
     // spec: vm.machine.exit-writes-every-scope
-    fn an_exit_from_the_twin_materializes(lowering) {
-        let (answers, statistics) = send_optimizing(AN_EXIT_FROM_THE_TWIN, lowering, &["run"]);
+    fn an_exit_from_a_reified_copy_materializes(lowering) {
+        let (answers, statistics) = send_optimizing(AN_EXIT_FROM_A_REIFIED_COPY, lowering, &["run"]);
         assert_eq!(answers, vec![100_000 * 100_001 / 2 + 50_000]);
         if pins_the_tiers(lowering) {
-            // The frame switches into the twin again after the exit.
-            assert!(statistics.optimized_switches_into_twins >= 1, "{statistics:?}");
+            // The frame switches into the copy again after the exit.
+            assert!(statistics.optimized_switches_reified >= 1, "{statistics:?}");
             assert!(statistics.inlined_frames_materialized >= 1, "{statistics:?}");
         }
     }
 }
 
-/// `twice:`'s `+` sees a `Float` at every turn of `accumulate:reifying:`'s
-/// loop but the last, which hands it the `Vec` in `vec`. `runUnreified`
-/// makes no block, so that its frame runs in the copy, which is compiled
-/// mid-loop, before the `+` saw a `Vec`, and no optimized twin is
-/// compiled; `run` makes a block before the loop, which reifies its
-/// frame, so that once the copy is installed the frame switches into the
-/// copy's optimized twin, compiled then from a tree of its own, whose
-/// `+` saw the `Vec` and which inlines `Vec>>+` in a type-case arm its
-/// copy does not have. Each answers 41, and 42 once `edit` gives
-/// `Vec>>+` another body.
-const AN_ARM_ONLY_THE_TWIN_INLINES: &str = indoc! {"
-    class Subject usingPlatform: platform = Object new (
-      |
-        ClassMirror = platform mirrors ClassMirror.
-        vec
-        kept
-      |
-    ) (
-      class Vec = Object new () (
-        public + other = (
-          | result ::= 40. |
-          ^result + 1.
-        )
-      )
-
-      twice: value = (
-        ^value + value.
-      )
-
-      accumulate: start reifying: reifying = (
-        |
-          sum ::= 0.0.
-          index ::= 1.
-          total ::= 0.0.
-        |
-        reifying ifTrue: [kept:: [index]].
-        [index <= 100000] whileTrue: [
-          sum:: start * 1.0.
-          total:: self twice: (index = 100000 ifTrue: [vec] ifFalse: [sum]).
-          index:: index + 1.
-        ].
-        ^total.
-      )
-
-      public run = (
-        vec:: Vec new.
-        ^self accumulate: 0.5 reifying: true.
-      )
-
-      public runUnreified = (
-        vec:: Vec new.
-        ^self accumulate: 0.5 reifying: false.
-      )
-
-      public edit = (
-        | builder |
-        builder:: (ClassMirror reflecting: Vec) mixin declaration asBuilder.
-        builder instanceSide methods
-          addFromSource: 'public + other = ( | result ::= 40. | ^result + 2 )'.
-        builder install.
-        ^0.
-      )
-    ) : ()
-"};
-
-/// A step `twin_steps` takes: a unary send to the subject, or a full
-/// collection between runs.
-enum TwinStep {
-    Send(&'static str),
-    // Only a debug build collects between runs (`collect_now`).
-    #[cfg(debug_assertions)]
-    Collect,
-}
-
-/// `AN_ARM_ONLY_THE_TWIN_INLINES` under `lowering`, as `send_optimizing`
-/// runs its programs, its subject made with the platform, taking `steps`
-/// in order: answers each send's answer, and what the JIT did in each
-/// step. Also whether the copies are pinned and `accumulate:reifying:`
-/// has its one copy after the last step.
-fn twin_steps(lowering: Lowering, steps: &[TwinStep]) -> (Vec<i64>, Vec<JitStatistics>, bool) {
-    let (mut interpreter, class) = load_spending_with(AN_ARM_ONLY_THE_TWIN_INLINES, lowering);
-    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
-    interpreter.set_jit_stress(true);
-    interpreter.set_jit_counting(true);
-    let subject = subject_using_platform(&mut interpreter, &class);
-    let mut answers = Vec::new();
-    let mut statistics = Vec::new();
-    for step in steps {
-        let before = interpreter.jit_statistics();
-        match step {
-            TwinStep::Send(selector) => {
-                answers.push(send_unary(&mut interpreter, &subject, selector));
-            }
-            #[cfg(debug_assertions)]
-            TwinStep::Collect => interpreter.collect_now(),
-        }
-        statistics.push(since(interpreter.jit_statistics(), before));
-    }
-    let copy_stays = interpreter.jit_customized_copies(
-        &class,
-        MethodSide::Instance,
-        Symbol::intern("accumulate:reifying:"),
-    ) == 1;
-    (answers, statistics, copy_stays)
-}
-
-ns_runtime::for_each_lowering! {
-    /// An edit of a method only the optimized twin inlined frees the twin
-    /// alone, its copy staying, and the next switch of a reified frame
-    /// compiles a fresh twin from a tree of its own, which runs the edited
-    /// method: `run` answers 42 after the edit.
-    // spec: vm.machine.stale-copies-freed
-    // spec: vm.machine.reify-only-in-twin
-    fn an_edit_of_what_only_the_twin_inlined_frees_the_twin_alone(lowering) {
-        let (answers, statistics, copy_stays) = twin_steps(
-            lowering,
-            &[
-                TwinStep::Send("runUnreified"),
-                TwinStep::Send("run"),
-                TwinStep::Send("edit"),
-                TwinStep::Send("run"),
-            ],
-        );
-        assert_eq!(answers, vec![41, 41, 0, 42]);
-        if pins_the_tiers(lowering) {
-            let (first, edited, second) = (&statistics[1], &statistics[2], &statistics[3]);
-            assert_eq!(first.optimized_twins, 1, "{first:?}");
-            assert!(first.optimized_switches_into_twins >= 1, "{first:?}");
-            assert_eq!(edited.invalidated_twins, 1, "{edited:?}");
-            assert_eq!(edited.invalidated_copies, 0, "{edited:?}");
-            assert!(copy_stays, "the copy stays");
-            assert_eq!(second.optimized_twins, 1, "{second:?}");
-            assert!(second.optimized_switches_into_twins >= 1, "{second:?}");
-        }
-    }
-}
-
-ns_runtime::for_each_lowering! {
-    /// An edit before the optimized twin's first compile: the twin
-    /// compiled at the first switch after it, the copy kept, the program
-    /// runs the edited method under either lowering, and `run` answers 42.
-    /// The answer alone cannot tell a stale twin from a fresh one -- a
-    /// stale arm's guard names the application the edit rebuilt and
-    /// misses -- so that the twin inlines the edited body, never the
-    /// replaced one, is held by `jit::inlining_tests`'
-    /// `a_twin_first_compiled_after_an_edit_inlines_the_edited_method`.
-    // spec: vm.machine.stale-copies-freed
-    // spec: vm.machine.reify-only-in-twin
-    fn a_twin_compiled_after_an_edit_runs_the_edited_method(lowering) {
-        let (answers, statistics, copy_stays) = twin_steps(
-            lowering,
-            &[
-                TwinStep::Send("runUnreified"),
-                TwinStep::Send("edit"),
-                TwinStep::Send("run"),
-            ],
-        );
-        assert_eq!(answers, vec![41, 0, 42]);
-        if pins_the_tiers(lowering) {
-            let (unreified, edited, reified) = (&statistics[0], &statistics[1], &statistics[2]);
-            assert_eq!(unreified.optimized_twins, 0, "{unreified:?}");
-            assert_eq!(edited.invalidated_copies, 0, "{edited:?}");
-            assert!(copy_stays, "the copy stays");
-            assert_eq!(reified.optimized_twins, 1, "{reified:?}");
-            assert!(reified.optimized_switches_into_twins >= 1, "{reified:?}");
-        }
-    }
-}
-
-ns_runtime::for_each_lowering! {
-    /// A full collection keeps named the code ids the optimized twin
-    /// inlined and its copy did not, `Vec>>+`'s among them, which no
-    /// activation runs -- a debug build's collection checks that every
-    /// live copy's and twin's inlined ids still name their bodies
-    /// (`verify_inlined_code_ids`) -- frees neither, and `run` answers 41
-    /// again after it.
-    #[cfg(debug_assertions)]
-    // spec: vm.machine.code-ids-kept-with-code
-    // spec: vm.heap.id-reclaimed-only-when-unnamed
-    fn a_full_collection_keeps_what_only_the_twin_inlined(lowering) {
-        let (answers, statistics, copy_stays) = twin_steps(
-            lowering,
-            &[
-                TwinStep::Send("runUnreified"),
-                TwinStep::Send("run"),
-                TwinStep::Collect,
-                TwinStep::Send("run"),
-            ],
-        );
-        assert_eq!(answers, vec![41, 41, 41]);
-        if pins_the_tiers(lowering) {
-            let (first, collected) = (&statistics[1], &statistics[2]);
-            assert_eq!(first.optimized_twins, 1, "{first:?}");
-            assert_eq!(collected.invalidated_twins, 0, "{collected:?}");
-            assert_eq!(collected.invalidated_copies, 0, "{collected:?}");
-            assert_eq!(collected.freed_bodies, 0, "{collected:?}");
-            assert!(copy_stays, "the copy stays");
-        }
-    }
-}
-
-/// `run` calling `three` twice: under the optimize stress mode `three` is
-/// compiled at its first entry, a push, which spends nothing, and its
+/// `run` calling `three` twice: under the stress mode `OPTIMIZE_EARLY` `three`
+/// is compiled at its first entry, a push, which spends nothing, and its
 /// second, a call through its prologue, spends its budget, armed at 0.
 const RETURN_THREE_TWICE: &str = indoc! {"
     class Subject = Object new () (
@@ -2413,22 +3568,22 @@ const RETURN_THREE_TWICE: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// The optimize stress mode arms every budget at 0 whatever the test
-    /// parked it at, so that a body run twice is optimized: at the
+    /// The stress mode `OPTIMIZE_EARLY` arms every budget at 0 whatever the
+    /// test parked it at, so that a body run twice is optimized: at the
     /// safepoint its request asks for, which the reference lowering's
     /// `run`, interpreted and with no loop, first reaches in its second
     /// run, at its push.
-    fn under_the_optimize_stress_a_body_run_twice_is_optimized(lowering) {
+    fn under_optimize_early_a_body_run_twice_is_optimized(lowering) {
         let (mut interpreter, class) = load_with(RETURN_THREE_TWICE, lowering);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         assert_eq!(run(&mut interpreter, &class), 6);
         assert_eq!(run(&mut interpreter, &class), 6);
         let statistics = interpreter.jit_statistics();
-        // Under the zone stress mode the safepoint between the reference
-        // lowering's sends frees `three`, which no activation runs, so
-        // that each send compiles it afresh and enters it at a push,
+        // Under the stress mode `COMPACT_CODE` the safepoint between the
+        // reference lowering's sends frees `three`, which no activation runs,
+        // so that each send compiles it afresh and enters it at a push,
         // which spends nothing.
-        if lowering == Lowering::Reference && the_zone_stress_mode_is_on() {
+        if lowering == Lowering::Reference && the_stress_mode_compact_code_is_on() {
             return;
         }
         assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
@@ -2438,7 +3593,7 @@ ns_runtime::for_each_lowering! {
 /// A loop whose body is split at a conditional's fallback path: its
 /// inlined blocks' temporaries -- `held`, `receiver` and their vector --
 /// live only within their stretches, so at the loop's head, past the
-/// turn's last read of them, the collector's pre-pass nils their frame
+/// turn's last read of them, the collector's pre-pass drops their frame
 /// words.
 #[cfg(debug_assertions)]
 const A_SPLIT_LOOP_BODY: &str = indoc! {"
@@ -2472,31 +3627,86 @@ const A_SPLIT_LOOP_BODY: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// A frame interpreted at the loop's backward jump switches into the
-    /// optimized copy at the poll of its head after a collection there,
-    /// which nilled the words of the inlined blocks' temporaries: the
-    /// poll's entry reads none of them back, and the sum is the
+    /// optimized copy at its head after a collection there, which dropped
+    /// the words of the inlined blocks' temporaries: the head's entry reads
+    /// none of them back, and the sum is the
     /// interpreter's.
     #[cfg(debug_assertions)]
     // spec: vm.compiler.inlined-temporaries-fresh
     // spec: vm.machine.switch-into-optimized-code
-    fn a_poll_entry_reads_no_word_of_an_ended_inlined_temporary(lowering) {
+    fn a_loop_head_s_entry_reads_no_word_of_an_ended_inlined_temporary(lowering) {
         let (mut interpreter, class) = load_with(A_SPLIT_LOOP_BODY, lowering);
-        interpreter.set_optimize_stress(true);
-        interpreter.set_stress_collect(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        interpreter.set_stress(StressMode::CollectHeap, true);
         assert_eq!(run(&mut interpreter, &class), 820);
+    }
+}
+
+/// `first` and `second` are one value, and past the conditional nothing reads
+/// either but the block in it, which the copy eliminates and its frame is
+/// marked for: at the loop's head the value lies in both words where the
+/// frame was marked, and in neither for certain.
+const TWO_NAMES_ONLY_A_BLOCK_READS: &str = indoc! {"
+    class Subject = Object new () (
+      class Runner = () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+      run: count from: start = (
+        |
+          runner = Runner new.
+          first
+          second
+          sum ::= 0.
+          index ::= 0.
+        |
+        first:: start + 1.
+        second:: first.
+        runner ifTrue: [sum:: first + second].
+        [index < count] whileTrue: [index:: index + 1].
+        ^sum + index
+      )
+      public run = (
+        |
+          sum ::= 0.
+        |
+        1 to: 40 do: [:start | sum:: sum + (self run: 20 from: start)].
+        ^sum + (self run: 2000 from: 0)
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A loop's head brings a value two registers hold for a block alone from
+    /// whichever of them the frame still keeps it in, and the copy is not
+    /// refused for it.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_loop_head_s_entry_brings_a_value_two_registers_keep_for_a_block(lowering) {
+        let (mut interpreter, class) = load_with(TWO_NAMES_ONLY_A_BLOCK_READS, lowering);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
+        // Twice the sum of 2 to 41 and twenty turns each, then two and 2,000.
+        assert_eq!(run(&mut interpreter, &class), 1720 + 800 + 2002);
+        assert_eq!(interpreter.jit_statistics().internal_refusals, 0);
     }
 }
 
 /// Whether the copies a test counts are pinned here: under no stress mode
 /// that frees or compiles again the code a run made -- by its
 /// compactions, collections, suspensions and moves, or by leaving machine
-/// code at every poll -- beside the optimize, JIT and deopt stress modes,
-/// which these tests set or which change no copy's key.
+/// code at every poll -- beside the stress modes `OPTIMIZE_EARLY`,
+/// `COMPILE_EARLY` and `FORCE_DEOPTS`, which these tests set or which change no
+/// copy's key.
 fn counts_the_copies() -> bool {
     !MODES_THAT_CHANGE_THE_COPY
-        .iter()
-        .filter(|mode| !matches!(**mode, "OPTIMIZE" | "JIT" | "DEOPT"))
-        .any(|mode| the_stress_mode_is_on(mode))
+        .into_iter()
+        .filter(|mode| {
+            !matches!(
+                mode,
+                StressMode::OptimizeEarly | StressMode::CompileEarly | StressMode::ForceDeopts
+            )
+        })
+        .any(StressMode::is_on_in_environment)
 }
 
 /// `source` loaded under `lowering` with every body compiled at its first
@@ -2505,8 +3715,8 @@ fn counts_the_copies() -> bool {
 /// has run.
 fn load_customizing(source: &str, lowering: Lowering) -> (Interpreter, Root) {
     let (mut interpreter, class) = load_with(source, lowering);
-    interpreter.set_jit_stress(true);
-    interpreter.set_optimize_stress(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
     (interpreter, class)
 }
 
@@ -3011,6 +4221,363 @@ fn run_until_inlining(
     true
 }
 
+/// Questions about when a variable lets its object go, each answering in
+/// how many of `count` rounds the object was gone after a collection that
+/// followed the variable's last read in the method. A block that names a
+/// variable by reference keeps it for as long as the block is reachable: every
+/// block under the reference lowering, and under the optimized one the block of
+/// a conditional that assigns the variable, made only where the receiver is no
+/// Boolean. Of these methods, only `heldByABlockOverTurns`' holds its block
+/// past the collection.
+const LIFETIMES: &str = indoc! {"
+    class Lifetimes usingPlatform: platform = Object new (
+      |
+        kernel = platform kernel.
+        weak = kernel WeakArray new: 1.
+      |
+    ) (
+      class NoBoolean = Object new () (
+        public ifTrue: block = (
+          ^nil.
+        )
+      )
+
+      private gone = (
+        ^(weak at: 1) isNil ifTrue: [1] ifFalse: [0].
+      )
+
+      private namedByABlock = (
+        |
+          object = Object new.
+          block = [:other | object == other].
+        |
+        weak at: 1 put: object.
+        block value: nil.
+        kernel garbageCollect.
+        ^gone.
+      )
+
+      private assignedUnless: receiver = (
+        |
+          object ::= Object new.
+          turns ::= 0.
+        |
+        weak at: 1 put: object.
+        receiver ifTrue: [object:: object].
+        [turns < 100] whileTrue: [
+          turns:: turns + 1.
+          turns \\\\ 90 = 1 ifTrue: [kernel garbageCollect].
+        ].
+        ^gone.
+      )
+
+      public assignedBrieflyUnless: receiver = (
+        |
+          object ::= {nil}.
+        |
+        weak at: 1 put: object.
+        receiver ifTrue: [object:: object].
+        kernel garbageCollect.
+        ^weak at: 1.
+      )
+
+      private assignedByABlock = (
+        |
+          object ::= nil.
+          assign = [:other | object:: other].
+        |
+        assign value: Object new.
+        weak at: 1 put: object.
+        kernel garbageCollect.
+        ^gone.
+      )
+
+      private heldByABlockOverTurns = (
+        |
+          object = Object new.
+          block = [:other | object == other].
+          turns ::= 0.
+        |
+        weak at: 1 put: object.
+        [turns < 3] whileTrue: [
+          turns:: turns + 1.
+          kernel garbageCollect.
+        ].
+        ^(block value: (weak at: 1)) ifTrue: [0] ifFalse: [1].
+      )
+
+      public named: count = (
+        |
+          sum ::= 0.
+        |
+        1 to: count do: [:round | sum:: sum + namedByABlock].
+        ^sum.
+      )
+
+      public assignedUnderTrue: count = (
+        |
+          sum ::= 0.
+        |
+        1 to: count do: [:round | sum:: sum + (assignedUnless: true)].
+        ^sum.
+      )
+
+      public assignedUnderNoBoolean: count = (
+        |
+          sum ::= 0.
+          receiver = NoBoolean new.
+        |
+        1 to: count do: [:round | sum:: sum + (assignedUnless: receiver)].
+        ^sum.
+      )
+
+      public assignedBriefly: count = (
+        |
+          sum ::= 0.
+          round ::= 0.
+          receiver = NoBoolean new.
+        |
+        [round < count] whileTrue: [
+          round:: round + 1.
+          (self assignedBrieflyUnless: receiver) isNil ifTrue: [sum:: sum + 1].
+        ].
+        ^sum.
+      )
+
+      public assignedByABlock: count = (
+        |
+          sum ::= 0.
+        |
+        1 to: count do: [:round | sum:: sum + assignedByABlock].
+        ^sum.
+      )
+
+      public held: count = (
+        |
+          sum ::= 0.
+        |
+        1 to: count do: [:round | sum:: sum + heldByABlockOverTurns].
+        ^sum.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// When a variable lets its object go is decided by the bytecode and by
+    /// the blocks that are reachable, never by the tier.
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.activation.dead-registers-nilled
+    fn a_variable_lives_as_long_in_optimized_code_as_interpreted(lowering) {
+        for (selector, kept) in [
+            ("named:", false),
+            ("assignedUnderTrue:", false),
+            // The first exits as a frame called from machine code, the
+            // second as a scope its caller's copy inlined.
+            ("assignedUnderNoBoolean:", false),
+            ("assignedBriefly:", false),
+            ("assignedByABlock:", false),
+            ("held:", true),
+        ] {
+            for tier in [
+                "interpreted",
+                "baseline",
+                "optimized",
+                "optimized, then baseline",
+            ] {
+                let (mut interpreter, class) = load_with(LIFETIMES, lowering);
+                match tier {
+                    "interpreted" => interpreter.set_jit_enabled(false),
+                    "optimized" => interpreter.set_optimization_budget(2_000),
+                    // A frame that left the copy never goes back into it.
+                    "optimized, then baseline" => {
+                        interpreter.set_optimization_budget(2_000);
+                        interpreter.set_optimized_switch(false);
+                        interpreter.set_stress(StressMode::CompileEarly, true);
+                    }
+                    _ => {}
+                }
+                let subject = subject_using_platform(&mut interpreter, &class);
+                assert_eq!(
+                    send_integer(&mut interpreter, &subject, selector, 200),
+                    if kept { 0 } else { 200 },
+                    "{selector} {tier}"
+                );
+            }
+        }
+    }
+}
+
+/// `x` and `y` are read by nothing but the block `keeper`, no Boolean,
+/// keeps, and hold one value on every pass while `flag` is `true` and two
+/// values while it is not. `floats` is the same over `Float`s.
+const TWO_VARIABLES_OF_ONE_VALUE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        keeper = Keeper new.
+      |
+    ) (
+      class Keeper = Object new (
+        |
+          kept ::= nil.
+        |
+      ) (
+        public ifTrue: block = (
+          kept:: block.
+          ^nil.
+        )
+        public run = (
+          ^kept value.
+        )
+      )
+
+      private other: value = (
+        ^value + 2.
+      )
+
+      private integers: flag times: times = (
+        |
+          x ::= 1.
+          y ::= 2.
+          index ::= 0.
+        |
+        keeper ifTrue: [
+          x:: x + 0.
+          y:: y + 0.
+          x * 10 + y
+        ].
+        [index < times] whileTrue: [
+          index:: index + 1.
+          x:: index \\\\ 7.
+          y:: flag ifTrue: [x] ifFalse: [other: x].
+        ].
+        ^keeper run.
+      )
+
+      private floats: flag times: times = (
+        |
+          x ::= 1.5.
+          y ::= 2.5.
+          index ::= 0.
+        |
+        keeper ifTrue: [
+          x:: x + 0.0.
+          y:: y + 0.0.
+          (x * 10.0 + y) asInteger
+        ].
+        [index < times] whileTrue: [
+          index:: index + 1.
+          x:: index * 1.0.
+          y:: flag ifTrue: [x] ifFalse: [other: x].
+        ].
+        ^keeper run.
+      )
+
+      public integersOfOne: times = (
+        ^integers: true times: times.
+      )
+
+      public integersOfTwo: times = (
+        ^integers: false times: times.
+      )
+
+      public floatsOfOne: times = (
+        ^floats: true times: times.
+      )
+
+      public floatsOfTwo: times = (
+        ^floats: false times: times.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Code compiled where two variables held one value takes no frame in
+    /// which they hold two, though nothing but a block that reads them by
+    /// reference reads either: the frame made that block, and would answer
+    /// it one variable's value for the other's.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_enters_no_copy_that_took_two_of_its_variables_for_one(lowering) {
+        for (one, two, answer) in [
+            ("integersOfOne:", "integersOfTwo:", 24),
+            ("floatsOfOne:", "floatsOfTwo:", 24),
+        ] {
+            let (mut interpreter, class) = load_with(TWO_VARIABLES_OF_ONE_VALUE, lowering);
+            interpreter.set_optimization_budget(5_000);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::ReenterLoops, true);
+            let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+            for _ in 0..5 {
+                send_integer(&mut interpreter, &subject, one, 100_000);
+            }
+            for round in 0..2 {
+                assert_eq!(
+                    send_integer(&mut interpreter, &subject, two, 2),
+                    answer,
+                    "{two} round {round}"
+                );
+            }
+        }
+    }
+}
+
+/// `run: count` adds, `count` times in each of two rounds, an element of an
+/// array only the block of `to:do:` holds, the round, to a sum, which is
+/// `count`: once `run:`'s copy inlines `to:do:` and the block, the block is
+/// made nowhere, the method's own register was read for the last time as
+/// the block was made, and the scavenges the arrays ask for stop the loop
+/// at its poll.
+#[cfg(debug_assertions)]
+const AN_ELIMINATED_BLOCK_S_VALUE: &str = indoc! {"
+    class Subject = Object new () (
+      public run: count = (
+        |
+          sum ::= 0.
+          round ::= 0.
+          last
+        |
+        [round < 2] whileTrue: [
+          | held = {round}. |
+          1 to: count do: [:step |
+            last:: {step. step. step. step. step. step. step. step}.
+            sum:: sum + (held at: 1).
+          ].
+          round:: round + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A value a block captured is kept while the block lives, though
+    /// optimized code made no closure that would hold it: a scavenge at a
+    /// poll the frame stands at, the block still unmade, finds it in its home's
+    /// register. Pinned only under no stress mode. Debug builds only, where a
+    /// test sets the scavenge threshold.
+    #[cfg(debug_assertions)]
+    // spec: runtime.memory.variable-lifetime
+    // spec: vm.machine.standing-frames
+    fn a_scavenge_at_a_poll_keeps_what_an_eliminated_block_captured(lowering) {
+        let (mut interpreter, class) = load_customizing(AN_ELIMINATED_BLOCK_S_VALUE, lowering);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let pinned =
+            run_until_inlining(&mut interpreter, &class, &subject, lowering, ("run:", 100), 2);
+        interpreter.set_scavenge_threshold(64 * 1024);
+        let scavenges = interpreter.collector_statistics().scavenges;
+        let before = interpreter.jit_statistics();
+        assert_eq!(send_integer(&mut interpreter, &subject, "run:", 20_000), 20_000);
+        let done = since(interpreter.jit_statistics(), before);
+        let scavenges = interpreter.collector_statistics().scavenges - scavenges;
+        if !pinned || a_stress_mode_is_on() {
+            return;
+        }
+        assert!(scavenges >= 2, "{scavenges} scavenges");
+        assert!(done.stands >= 2, "{done:?}");
+        assert_eq!(done.exits, 0, "{done:?}");
+        assert_eq!(done.materialized_blocks, 0, "{done:?}");
+    }
+}
+
 /// `run:` and `runLexical:`, summing `helper:` and `lexical:` of an `A`
 /// over `0` to `count - 1`, whose copies inline more than one scope deep:
 /// `A>>helper:` sends `super helper:`, taken without a test, and
@@ -3436,16 +5003,13 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// A slide that moves the feedback base of a body a copy inlined frees
+    /// A slide that moves the feedback base of a body a copy inlined keeps
     /// the copy, whose inlined scope's sends address their cells from the
-    /// old base: `run:`'s range is minted before `Victim`'s thousand sites,
-    /// `helper:`'s after them, so the collection after `editVictim` slides
-    /// `helper:`'s down and leaves `run:`'s. The copy keeps `helper:`'s
-    /// code id named across the collection (`jit::inlined_code_ids`), so
-    /// that only the slide can free it.
-    // spec: vm.machine.stale-copies-freed
-    // spec: vm.machine.moved-base-frees-code
-    fn a_slide_of_an_inlined_callee_s_feedback_base_frees_the_copy(lowering) {
+    /// new base from then on: `run:`'s range is minted before `Victim`'s
+    /// thousand sites, `helper:`'s after them, so the collection after
+    /// `editVictim` slides `helper:`'s down and leaves `run:`'s.
+    // spec: vm.machine.moved-base-rewrites-code
+    fn a_slide_of_an_inlined_callee_s_feedback_base_keeps_the_copy(lowering) {
         let (mut interpreter, class) = load_customizing(&an_inlined_callee_and_a_victim(), lowering);
         let subject = subject_using_platform(&mut interpreter, &class);
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 0), 0);
@@ -3453,9 +5017,8 @@ ns_runtime::for_each_lowering! {
         let pinned = run_until_inlined(&mut interpreter, &class, &subject, lowering, 5050);
         assert_eq!(send_unary(&mut interpreter, &subject, "editVictim"), 0);
         let slides = interpreter.cache_statistics().site_slides;
-        let before = interpreter.jit_statistics();
         assert_eq!(send_unary(&mut interpreter, &subject, "collect"), 0);
-        let collected = since(interpreter.jit_statistics(), before);
+        let before = interpreter.jit_statistics();
         if pinned {
             assert!(
                 interpreter.cache_statistics().site_slides > slides,
@@ -3463,12 +5026,16 @@ ns_runtime::for_each_lowering! {
             );
             assert_eq!(
                 interpreter.jit_customized_copies(&class, MethodSide::Instance, Symbol::intern("run:")),
-                0,
-                "`run:`'s copy is freed"
+                1,
+                "`run:`'s copy stays"
             );
-            assert!(collected.invalidated_copies >= 1, "{collected:?}");
         }
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 5050);
+        if pinned {
+            let ran = since(interpreter.jit_statistics(), before);
+            assert_eq!(ran.miss_leaf_calls, 0, "every send finds its own cell: {ran:?}");
+            assert_eq!(ran.exits, 0, "and its guard there: {ran:?}");
+        }
         if let Err(message) = interpreter.verify_cells() {
             panic!("after the slide: {message}");
         }
@@ -3476,16 +5043,16 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// Under the invalidate stress mode optimized code leaves for a
+    /// Under the stress mode `DISCARD_OPTIMIZED` optimized code leaves for a
     /// safepoint at every tenth interrupt point it passes, which frees
     /// the copies before it installs what was requested since, and the
     /// bodies are optimized afresh at their next run-out: copies are
     /// installed and freed run after run, and the answers hold.
     // spec: vm.machine.stale-copies-freed
-    fn under_the_invalidate_stress_copies_are_freed_and_the_answer_holds(lowering) {
+    fn under_discard_optimized_copies_are_freed_and_the_answer_holds(lowering) {
         let (mut interpreter, class) = load_with(ONE_METHOD_ON_TWO_APPLICATIONS, lowering);
-        interpreter.set_jit_stress(true);
-        interpreter.set_invalidate_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::DiscardOptimized, true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..5 {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 500);
@@ -4064,15 +5631,15 @@ const PICK_ON_NINE_APPLICATIONS: &str = indoc! {"
 /// mode changes the copy, and none forces the exits that would leave it
 /// before its trap.
 fn a_copy_runs_to_its_trap() -> bool {
-    counts_the_copies() && !the_stress_mode_is_on("DEOPT")
+    counts_the_copies() && !StressMode::ForceDeopts.is_on_in_environment()
 }
 
 /// Ends `load_customizing`'s stress once its copies are made: no key is
 /// optimized from here on, and a body is compiled at its second entry
 /// again, so that a method entered once runs interpreted.
 fn stop_customizing(interpreter: &mut Interpreter) {
-    interpreter.set_optimize_stress(false);
-    interpreter.set_jit_stress(false);
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
+    interpreter.set_stress(StressMode::CompileEarly, false);
 }
 
 /// An interpreted send into a body with a copy for its receiver enters
@@ -4192,30 +5759,30 @@ fn an_interpreted_send_reaches_a_copy_past_the_dispatching_rows() {
 
 ns_runtime::for_each_lowering! {
     /// A compaction of the code zone moves the copies a body's
-    /// dispatching rows name, and the rows move with them: under the zone
-    /// stress mode, which compacts at its safepoints, the program's answer
-    /// holds at every run, and after a compaction between runs that frees
-    /// the lean bodies and slides the optimized code down into their room
-    /// the rows name the same copies at their new addresses. The second
-    /// half runs in an interpreter of its own, without the mode: which
-    /// bodies the first half's compactions left optimized, and which of
-    /// them inlined `sum`, depends on where the mode's schedule fell, and
-    /// the body must have copies before the compaction for the check to
-    /// say anything. Debug builds only, where the zone stress mode exists.
+    /// dispatching rows name, and the rows move with them: under the stress
+    /// mode `COMPACT_CODE`, which compacts at its safepoints, the program's
+    /// answer holds at every run, and after a compaction between runs that
+    /// frees the lean bodies and slides the optimized code down into their room
+    /// the rows name the same copies at their new addresses. The second half
+    /// runs in an interpreter of its own, without the mode: which bodies the
+    /// first half's compactions left optimized, and which of them inlined
+    /// `sum`, depends on where the mode's schedule fell, and the body must have
+    /// copies before the compaction for the check to say anything. Debug builds
+    /// only, where the stress mode `COMPACT_CODE` exists.
     #[cfg(debug_assertions)]
     // spec: vm.machine.dispatching-rows
     // spec: vm.machine.compaction-remaps-every-holder
     fn a_compaction_remaps_the_dispatching_rows(lowering) {
         let (mut interpreter, class) =
             load_customizing(A_PRIVATE_METHOD_ON_TWO_APPLICATIONS, lowering);
-        interpreter.set_stress_zone(true);
+        interpreter.set_stress(StressMode::CompactCode, true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..4 {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         }
         let (mut interpreter, class) =
             load_customizing(A_PRIVATE_METHOD_ON_TWO_APPLICATIONS, lowering);
-        interpreter.set_stress_zone(false);
+        interpreter.set_stress(StressMode::CompactCode, false);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         let base_class = class_answered(&mut interpreter, &subject, "aClass");
@@ -4245,8 +5812,8 @@ ns_runtime::for_each_lowering! {
 
 /// The squares of 1 to 100,000 summed by a loop that sends `square:` for
 /// each, whose send is an interrupt point of its optimized code: every
-/// call pushes `square:` into its optimized code afresh, so that the
-/// deopt stress mode's countdown meets its point at every turn.
+/// call pushes `square:` into its optimized code afresh, so that
+/// `FORCE_DEOPTS`'s countdown meets its point at every turn.
 const SUM_OF_SQUARES_BY_SENDS: &str = indoc! {"
     class Subject = Object new () (
       square: value = (
@@ -4270,23 +5837,23 @@ const SUM_OF_SQUARES_BY_SENDS: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// Under the deopt stress mode optimized code leaves at every n-th
+    /// Under the stress mode `FORCE_DEOPTS` optimized code leaves at every n-th
     /// interrupt point it passes, writing its frame back and handing the
-    /// instruction to the interpreter, and the answer is the
-    /// interpreter's. With the JIT stress mode, as `run_optimizing`, so
+    /// instruction to the interpreter, and the answer is the interpreter's.
+    /// With the stress mode `COMPILE_EARLY`, as `run_optimizing`, so
     /// that the reference lowering's bodies, which exit at once at their
     /// uncached sends, are compiled and optimized too.
-    fn under_the_deopt_stress_every_point_leaves_and_the_answer_holds(lowering) {
+    fn under_force_deopts_every_point_leaves_and_the_answer_holds(lowering) {
         let (mut interpreter, class) = load_with(SUM_OF_SQUARES_BY_SENDS, lowering);
-        interpreter.set_jit_stress(true);
-        interpreter.set_deopt_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::ForceDeopts, true);
         assert_eq!(run(&mut interpreter, &class), expected_sum_of_squares());
         let statistics = interpreter.jit_statistics();
-        // Under the zone stress mode the reference lowering's bodies spend
-        // no budget: each is compiled afresh at its push, which spends
+        // Under the stress mode `COMPACT_CODE` the reference lowering's bodies
+        // spend no budget: each is compiled afresh at its push, which spends
         // nothing, and exits at its first send, uncached, before it
         // spends at a back jump (`spends_no_budget_in_a_loop`).
-        if lowering == Lowering::Reference && the_zone_stress_mode_is_on() {
+        if lowering == Lowering::Reference && the_stress_mode_compact_code_is_on() {
             return;
         }
         assert!(
@@ -4297,16 +5864,16 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// The deopt stress mode's forced exits never count against the optimized
-/// code's `EXIT_BUDGET`, as the exit stress mode's forced poll exits never
-/// do: outside the JIT stress mode, which abandons nothing, `square:`'s
-/// optimized code leaves thousands of times and stays installed. The
-/// optimized lowering's: the reference lowering's uncached sends exit at
-/// once, so that no body of it is compiled outside the JIT stress mode.
+/// `FORCE_DEOPTS`'s forced exits never count against the optimized code's
+/// `EXIT_BUDGET`, as `EXIT_LOOPS`'s forced poll exits never do: outside the
+/// stress mode `COMPILE_EARLY`, which abandons nothing, `square:`'s optimized
+/// code leaves thousands of times and stays installed. The optimized
+/// lowering's: the reference lowering's uncached sends exit at once, so that no
+/// body of it is compiled outside the stress mode `COMPILE_EARLY`.
 #[test]
-fn the_deopt_stress_s_forced_exits_abandon_nothing() {
+fn the_forced_exits_of_force_deopts_abandon_nothing() {
     let (mut interpreter, class) = load_with(SUM_OF_SQUARES_BY_SENDS, Lowering::Optimized);
-    interpreter.set_deopt_stress(true);
+    interpreter.set_stress(StressMode::ForceDeopts, true);
     assert_eq!(run(&mut interpreter, &class), expected_sum_of_squares());
     let statistics = interpreter.jit_statistics();
     assert!(
@@ -4316,6 +5883,59 @@ fn the_deopt_stress_s_forced_exits_abandon_nothing() {
     );
     if !a_stress_mode_is_on() {
         assert_eq!(statistics.abandoned_optimized_bodies, 0, "{statistics:?}");
+    }
+}
+
+/// `block` copies two values and keeps a temporary of its own that it reads
+/// before it assigns it: `run` calls it over and over, so that its optimized
+/// code is entered at its first instruction each time.
+const BLOCK_OVER_COPIED_VALUES: &str = indoc! {"
+    class Subject = Object new () (
+      blockOver: first with: second = (
+        ^[:value |
+          | seen |
+          (seen isNil) ifTrue: [seen:: first].
+          seen:: seen + (self scaled: value).
+          seen - second
+        ]
+      )
+      scaled: value = (
+        ^value * 3
+      )
+      public run = (
+        |
+          block = blockOver: 1000 with: 7.
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (block value: index).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Optimized code of a block holds none of the registers a push fills --
+    /// the values its closure copied and its temporaries' `nil` --, so that an
+    /// exit at its entry, which `FORCE_DEOPTS` forces, fills them.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    fn an_exit_at_the_entry_of_a_block_fills_its_registers_as_a_push(lowering) {
+        let (mut interpreter, class) = load_spending_with(BLOCK_OVER_COPIED_VALUES, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        interpreter.set_stress(StressMode::ForceDeopts, true);
+        let sum = (0..3000_i64).map(|index| 1000 + 3 * index - 7).sum::<i64>();
+        assert_eq!(run(&mut interpreter, &class), sum);
+        let statistics = interpreter.jit_statistics();
+        // `COMPACT_CODE` compiles the reference lowering's bodies afresh at
+        // every push (`under_force_deopts_every_point_leaves_and_the_answer_holds`).
+        if lowering == Lowering::Reference && the_stress_mode_compact_code_is_on() {
+            return;
+        }
+        assert!(statistics.forced_exits > 10, "{} forced exits", statistics.forced_exits);
     }
 }
 
@@ -4355,7 +5975,7 @@ const LONG_OPTIMIZED_LOOP: &str = indoc! {"
     ) : ()
 "};
 
-/// The deopt stress mode forces exits deep in one long activation of
+/// The stress mode `FORCE_DEOPTS` forces exits deep in one long activation of
 /// optimized code, not only within its first few points: a forced exit
 /// leaves the activation's optimized code for good, so that its n-th
 /// point is forced only by a countdown of n, and the draw reaches
@@ -4367,14 +5987,14 @@ const LONG_OPTIMIZED_LOOP: &str = indoc! {"
 /// its sends ran, it would trap at the first, and each activation would
 /// leave it at its first turn.
 #[test]
-fn the_deopt_stress_forces_exits_deep_in_a_long_optimized_activation() {
+fn force_deopts_forces_exits_deep_in_a_long_optimized_activation() {
     let (mut interpreter, class) = load_with(LONG_OPTIMIZED_LOOP, Lowering::Optimized);
     // Whatever stress mode the environment sets, the first run optimizes
     // nothing.
-    interpreter.set_optimize_stress(false);
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
     let turn = (0..300).sum::<i64>() + 3 * 300;
     assert_eq!(run(&mut interpreter, &class), 100 * turn);
-    interpreter.set_deopt_stress(true);
+    interpreter.set_stress(StressMode::ForceDeopts, true);
     assert_eq!(run(&mut interpreter, &class), 100 * turn);
     let statistics = interpreter.jit_statistics();
     assert!(statistics.forced_exits > 0, "no forced exit");
@@ -4382,7 +6002,7 @@ fn the_deopt_stress_forces_exits_deep_in_a_long_optimized_activation() {
     // activation of `sweep:` leaves its optimized code for good at its
     // first back edge, and the safepoint there sets the next countdown,
     // so that no point past the first few is ever reached.
-    if a_stress_mode_beside_deopt_polls_out() {
+    if a_stress_mode_beside_force_deopts_polls_out() {
         return;
     }
     assert!(
@@ -4532,12 +6152,11 @@ fn a_caller_of_callees_never_compiled() -> String {
     "}
 }
 
-/// A call the miss leaf refuses because its callee has no machine code
-/// yet -- never compiled, or freed by a compaction and counting its
-/// entries again -- is not counted against the caller, whose code it
-/// says nothing of: a caller of more such callees than its exit budget
-/// is not abandoned. Under the zone stress mode, whose compactions free
-/// every callee between two of its caller's calls, every call of a loop
+/// A callee that has no machine code yet -- never compiled, or freed by a
+/// compaction and counting its entries again -- runs above its caller, which
+/// leaves nothing: a caller of more such callees than its exit budget is
+/// not abandoned. Under the stress mode `COMPACT_CODE`, whose compactions
+/// free every callee between two of its caller's calls, every call of a loop
 /// was refused this way, and the loop's body abandoned.
 #[test]
 fn a_caller_of_callees_never_compiled_is_not_abandoned() {
@@ -4547,28 +6166,25 @@ fn a_caller_of_callees_never_compiled_is_not_abandoned() {
     let expected: i64 = (0..CALLEES).map(|index| 1 + index).sum();
     assert_eq!(send_unary(&mut interpreter, &subject, "run"), expected);
     let statistics = interpreter.jit_statistics();
-    // The zone stress mode alone frees every callee between two calls,
-    // the very case the rule is for.
-    if !a_stress_mode_is_on() || only_the_zone_stress_mode_is_on() {
+    // The stress mode `COMPACT_CODE` alone frees every callee between two
+    // calls, the very case the rule is for.
+    if !a_stress_mode_is_on() || only_the_stress_mode_compact_code_is_on() {
         assert_eq!(statistics.abandoned_bodies, 0, "{statistics:?}");
     }
     if a_stress_mode_is_on() {
         return;
     }
-    assert!(statistics.pushes_refused >= 64, "{statistics:?}");
+    assert!(statistics.interpreted_calls >= 64, "{statistics:?}");
+    assert_eq!(statistics.pushes_refused, 0, "{statistics:?}");
 }
 
-/// Whether the zone stress mode is the one stress mode the environment
-/// turns on.
-fn only_the_zone_stress_mode_is_on() -> bool {
-    the_zone_stress_mode_is_on()
-        && std::env::vars_os().all(|(name, value)| {
-            let name = name.to_string_lossy();
-            !name.starts_with("NS_NEXT_STRESS_")
-                || name == "NS_NEXT_STRESS_ZONE"
-                || value.is_empty()
-                || value == "0"
-        })
+/// Whether the stress mode `COMPACT_CODE` is the one stress mode the
+/// environment turns on.
+fn only_the_stress_mode_compact_code_is_on() -> bool {
+    the_stress_mode_compact_code_is_on()
+        && StressMode::ALL
+            .into_iter()
+            .all(|mode| mode == StressMode::CompactCode || !mode.is_on_in_environment())
 }
 
 /// `sweep:`, compiled by its first two calls, whose loops turn no turn,
@@ -4624,16 +6240,16 @@ fn zone_bytes_compiled_by(source: &str, selector: &str) -> usize {
     interpreter.table_sizes().zone_used_bytes - stubs
 }
 
-/// A call refused for a callee whose compile the exhausted zone holds is
-/// counted against its caller: the zone retries the compile only after a
-/// growing number of held ones, so that a hot caller would exit at every
-/// call, and its abandonment stops that, and gives the zone room back.
+/// A callee whose compile the exhausted zone holds, to be tried again only
+/// after a growing number of held ones, runs above its caller, which stays in
+/// its code however often it calls it: what the zone does spends nothing of
+/// the caller's budget.
 /// The zone holds its stubs, `large:` and half of `sweep:`: `large:`
 /// fits the zone emptied -- a body larger than that is refused for good,
 /// and its calls refused by the refusing stub -- but not beside
 /// `sweep:`, which the compaction keeps while it runs.
 #[test]
-fn a_caller_of_a_callee_the_exhausted_zone_holds_is_abandoned() {
+fn a_caller_of_a_callee_the_exhausted_zone_holds_is_not_abandoned() {
     let source = a_caller_of_a_callee_the_zone_cannot_hold();
     let expected: i64 = (0..TURNS_PAST_THE_BUDGET)
         .map(|value| (0..200).map(|index| value + index).sum::<i64>())
@@ -4655,7 +6271,10 @@ fn a_caller_of_a_callee_the_exhausted_zone_holds_is_abandoned() {
         return;
     }
     let statistics = interpreter.jit_statistics();
-    assert!(statistics.abandoned_bodies >= 1, "{statistics:?}");
+    assert_eq!(statistics.abandoned_bodies, 0, "{statistics:?}");
+    assert_eq!(statistics.exits, 0, "{statistics:?}");
+    let calls = TURNS_PAST_THE_BUDGET.unsigned_abs();
+    assert_eq!(statistics.interpreted_calls, calls, "{statistics:?}");
     assert_eq!(statistics.refused_bodies, refused_before, "{statistics:?}");
 }
 
@@ -4709,17 +6328,32 @@ ns_runtime::for_each_lowering! {
     fn a_frame_returned_to_resumes_in_baseline_code(lowering) {
         let (answers, statistics, last) = run_optimizing(SIGNAL_IN_A_HOT_LOOP, lowering, 2);
         assert_eq!(answers, vec![10_000; 2]);
-        assert_some_optimized(&statistics, lowering);
+        // The stress mode `COMPACT_CODE` compacts several times a turn here, by
+        // a schedule the frames' size sets, and each compaction clears the
+        // budgets of the bodies it frees: whether one ever runs out is an
+        // accident of the two rhythms
+        // (`docs/issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md`).
+        if !the_stress_mode_compact_code_is_on() {
+            assert_some_optimized(&statistics, lowering);
+        }
         if pins_the_tiers(lowering) {
             assert!(
                 last.optimized_frames_materialized >= 10_000,
                 "{} frames of optimized code materialized",
                 last.optimized_frames_materialized
             );
+            // One a turn: the `on:do:` frame, which the search for the handler
+            // gave an object and which so leaves its code at its return. Those
+            // of `warn` and `guarded` are returned into as they stand.
             assert!(
-                last.optimized_bodies_resumed >= 10_000,
+                last.optimized_bodies_resumed >= 9_990,
                 "{} frames of optimized bodies resumed in baseline code",
                 last.optimized_bodies_resumed
+            );
+            assert!(
+                last.returns_into_standing >= 19_990,
+                "{} returns into frames that stand",
+                last.returns_into_standing
             );
         }
     }
@@ -4760,22 +6394,17 @@ ns_runtime::for_each_lowering! {
     /// `add:to:`'s optimized code makes its block, which `evaluate:or:`
     /// keeps and so lets escape -- its send ran before the copy was
     /// compiled, with `nil`, the block a branch made only past index
-    /// 9000 -- as its lean baseline
-    /// code does, by transferring its frame into the body's twin, which
-    /// makes the closure: its first transfer finds no twin and calls the
-    /// twin leaf, which compiles the baseline body's twin -- once, the
-    /// second run's transfers finding it -- and the answer is the
-    /// interpreter's.
+    /// 9000 -- and the answer is the interpreter's. Only a frame that left
+    /// the copy, which had never seen the branch taken, goes on in the
+    /// body's twin, compiled once.
     // spec: vm.machine.reify-only-in-twin
-    fn a_closure_made_in_optimized_code_transfers_into_the_twin(lowering) {
+    fn a_closure_first_made_past_the_copy_s_compile_answers_as_the_interpreter(lowering) {
         let (answers, statistics, last) = run_optimizing(CLOSURE_IN_A_HOT_LOOP, lowering, 2);
         assert_eq!(answers, vec![50_005_000; 2]);
         assert_some_optimized(&statistics, lowering);
-        assert!(statistics.compiled_twins >= 1);
         if pins_the_tiers(lowering) {
-            assert_eq!(statistics.optimized_twin_requests, 1);
-            assert_eq!(last.optimized_twin_requests, 0);
-            assert_eq!(last.compiled_twins, 0, "the twin is compiled once");
+            assert_eq!(statistics.compiled_twins, 1, "{statistics:?}");
+            assert_eq!(last.compiled_twins, 0, "{last:?}");
         }
     }
 }
@@ -4783,8 +6412,8 @@ ns_runtime::for_each_lowering! {
 /// A loop calling `step:at:` 3,100 times, whose budget runs out after a
 /// few hundred calls, so that the loop's calls enter its optimized code;
 /// from the 3,001st call on `step:at:` sends `probe:`, a site that ran on
-/// `self` alone, to a `Stranger`, which answers it in its own
-/// `doesNotUnderstand:`, whose handler machine code leaves to the
+/// `self` alone, to a `Stranger`, where the setter of its slot
+/// `doesNotUnderstand` answers it, which machine code leaves to the
 /// interpreter: an exit of the optimized code at every call. The site
 /// ran, so its send is no trap: a send never executed is one, which
 /// counts against no budget. `self`'s `probe:` weighs more than the
@@ -4794,13 +6423,12 @@ const EXITING_HOT_LOOP: &str = indoc! {"
     class Subject = Object new (
       | stranger = Stranger new. |
     ) (
-      class Stranger = () (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      )
+      class Stranger = (
+        | public doesNotUnderstand ::= nil. |
+      ) ()
       step: target at: value = (
-        ^target probe: value
+        target probe: value.
+        ^1
       )
       public probe: value = (
         ^value + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0
@@ -4820,8 +6448,8 @@ const EXITING_HOT_LOOP: &str = indoc! {"
 "};
 
 /// `source`'s `run` with the JIT on and every body's budget
-/// `OPTIMIZING_BUDGET`, outside the JIT stress mode, which never abandons
-/// a body; and what the JIT did meanwhile.
+/// `OPTIMIZING_BUDGET`, outside the stress mode `COMPILE_EARLY`, which never
+/// abandons a body; and what the JIT did meanwhile.
 fn run_abandoning(source: &str, lowering: Lowering) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
     // `run`'s frame never switches into its copy, which would inline
@@ -4846,7 +6474,7 @@ ns_runtime::for_each_lowering! {
     /// and exit, so that its bodies are never compiled.
     fn an_optimized_body_that_keeps_exiting_is_abandoned_and_baseline_stays(lowering) {
         let (answer, statistics) = run_abandoning(EXITING_HOT_LOOP, lowering);
-        assert_eq!(answer, 2999 * 3000 / 2 + 100);
+        assert_eq!(answer, 3100);
         if pins_the_tiers(lowering) {
             assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
             assert_eq!(statistics.optimized_exits, 64, "{statistics:?}");
@@ -4855,42 +6483,6 @@ ns_runtime::for_each_lowering! {
             assert_eq!(statistics.traps, 0, "{statistics:?}");
         }
     }
-}
-
-/// Runs `COUNTING_LOOP` twice on a thread of `stack_bytes`, answering the
-/// second run's answer and its entries into machine code.
-fn run_the_loop_on_a_thread_of(stack_bytes: usize) -> (i64, u64) {
-    std::thread::Builder::new()
-        .stack_size(stack_bytes)
-        .spawn(|| {
-            let (mut interpreter, class) = load_with(COUNTING_LOOP, Lowering::Optimized);
-            assert_eq!(run(&mut interpreter, &class), 500_500);
-            let before = interpreter.jit_statistics();
-            let answer = run(&mut interpreter, &class);
-            (
-                answer,
-                since(interpreter.jit_statistics(), before).machine_entries,
-            )
-        })
-        .expect("a thread")
-        .join()
-        .expect("the run finished")
-}
-
-/// A compiled frame's return address lies on the native stack, so an
-/// entry first checks that the thread has the room the depth limit can
-/// take (`jit::NATIVE_STACK_NEED`, about 0.86 MB): a thread of 512 KiB
-/// runs the same program interpreted, with the same answer, where one of
-/// 8 MiB, the size `ns-next` runs programs on, enters machine code.
-// spec: vm.machine.native-stack-room
-#[test]
-fn a_thread_with_too_little_stack_runs_interpreted() {
-    let (answer, entries) = run_the_loop_on_a_thread_of(512 << 10);
-    assert_eq!(answer, 500_500);
-    assert_eq!(entries, 0, "no room for the compiled frames");
-    let (answer, entries) = run_the_loop_on_a_thread_of(8 << 20);
-    assert_eq!(answer, 500_500);
-    assert!(entries > 0, "the loop runs in machine code");
 }
 
 ns_runtime::for_each_lowering! {
@@ -4928,7 +6520,7 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 50_005_000);
@@ -4995,9 +6587,9 @@ ns_runtime::for_each_lowering! {
 /// An interpreted `run:`'s send of `first:with:`, called in machine code
 /// once `first:with:` is compiled, whose own send of `second:with:`
 /// reaches, at the run's last round, the closure `second:with:` makes
-/// there and runs, which machine code does not run: the exit materializes
-/// `second:with:`'s frame and `first:with:`'s above the interpreted
-/// sender, and the unhandled error the closure raises records the stack.
+/// there and runs, which machine code does not run: `second:with:`'s frame and
+/// `first:with:`'s wait above the interpreted sender, and the unhandled error
+/// the closure raises records the stack.
 const CALLED_THEN_CLOSURE: &str = indoc! {"
     class Subject = Object new () (
       class Chain = () (
@@ -5029,9 +6621,18 @@ const CALLED_THEN_CLOSURE: &str = indoc! {"
     ) : ()
 "};
 
+/// What each line of a stack trace names, without where it stands.
+fn methods_of(lines: &[String]) -> Vec<&str> {
+    let named = |line| str::split_once(line, " at ").map_or(line, |(method, _)| method);
+    lines.iter().map(|line| named(line.as_str())).collect()
+}
+
 /// The stack `CALLED_THEN_CLOSURE`'s unhandled error recorded, with the JIT
 /// on or off, and what the JIT did meanwhile.
-fn called_then_closure_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistics) {
+fn called_then_closure_stack(
+    lowering: Lowering,
+    jit: bool,
+) -> (Vec<String>, Vec<String>, JitStatistics) {
     let (mut interpreter, class) = load_with(CALLED_THEN_CLOSURE, lowering);
     interpreter.set_jit_enabled(jit);
     let before = interpreter.jit_statistics();
@@ -5043,23 +6644,24 @@ fn called_then_closure_stack(lowering: Lowering, jit: bool) -> (Vec<String>, Jit
         _ => panic!("run: expected the unhandled error"),
     }
     let done = since(interpreter.jit_statistics(), before);
-    (interpreter.stack_trace(), done)
+    let in_code = interpreter.compiled_frames_of_the_stack_trace();
+    (interpreter.stack_trace(), in_code, done)
 }
 
 ns_runtime::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
-    fn an_exit_in_a_called_body_materializes_it_above_its_interpreted_sender(lowering) {
-        let (compiled, statistics) = called_then_closure_stack(lowering, true);
-        let (interpreted, _) = called_then_closure_stack(lowering, false);
+    // spec: vm.machine.standing-frames
+    fn a_called_body_waits_above_its_interpreted_sender_to_the_end_of_the_run(lowering) {
+        let (compiled, in_code, statistics) = called_then_closure_stack(lowering, true);
+        let (interpreted, ..) = called_then_closure_stack(lowering, false);
         assert_eq!(compiled, interpreted);
-        // The suspension stress mode suspends every activation into its
+        // The stress mode `SUSPEND_FRAMES` suspends every activation into its
         // frame object at a safepoint and resumes only the top one, and
         // the trace (`Interpreter::stack_trace`) names only the
         // activations on the stack: there, with the JIT on as off, it
         // holds only those pushed since the last suspension --
         // `defaultAction`'s alone -- and none of the two frames.
-        if std::env::var_os("NS_NEXT_STRESS_SUSPEND")
-            .is_some_and(|value| !value.is_empty() && value != "0")
+        if StressMode::SuspendFrames.is_on_in_environment()
         {
             return;
         }
@@ -5076,11 +6678,13 @@ ns_runtime::for_each_lowering! {
                 statistics.called_entries > 0,
                 "`run:`'s send called `first:with:`'s machine code"
             );
-            assert!(
-                statistics.materialized_frames >= 2,
-                "`first:with:` and `second:with:` were compiled frames: {}",
-                statistics.materialized_frames
-            );
+            let in_code: Vec<&str> = methods_of(&in_code);
+            for method in ["first:with:", "second:with:"] {
+                assert!(in_code.contains(&method), "it waits in machine code: {in_code:?}");
+            }
+            // The error's end of the run only passes both.
+            assert_eq!(statistics.materialized_frames, 0, "{statistics:?}");
+            assert!(statistics.frames_passed >= 2, "{statistics:?}");
         }
     }
 }
@@ -5089,60 +6693,71 @@ ns_runtime::for_each_lowering! {
 /// set, and neither empty nor `0`), under which machine code leaves for
 /// the interpreter far more often than a program needs it to.
 fn a_stress_mode_is_on() -> bool {
-    std::env::vars_os().any(|(name, value)| {
-        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
-    })
+    StressMode::any_is_on_in_environment()
 }
 
-/// Whether the environment turns the zone stress mode on, which frees and
-/// compiles again every body no activation runs at its safepoints, so that
+/// Whether the environment turns the stress mode `COMPACT_CODE` on, which frees
+/// and compiles again every body no activation runs at its safepoints, so that
 /// a body's entries and calls are not those of its one compile.
-fn the_zone_stress_mode_is_on() -> bool {
-    std::env::var_os("NS_NEXT_STRESS_ZONE").is_some_and(|value| !value.is_empty() && value != "0")
+fn the_stress_mode_compact_code_is_on() -> bool {
+    StressMode::CompactCode.is_on_in_environment()
 }
 
-/// The stress modes beside the deopt stress mode under which every poll
-/// leaves machine code (`a_stress_mode_polls_out`): the exit stress
-/// mode, whose polls exit unconditionally, and every mode that holds the
-/// safepoint request, which a poll takes
-/// (`Interpreter::hold_safepoints_for_stress`), but the breakpoint and the
-/// step stress modes, which `load_spending_with` switches off, so that
-/// they hold nothing here; and the switch stress mode, under which a
-/// body with a copy leaves its baseline code at every backward jump.
-const MODES_THAT_POLL_OUT: [&str; 9] = [
-    "EXIT", "MOVES", "CACHES", "COLLECT", "SCAVENGE", "SUSPEND", "ZONE", "PAUSE", "SWITCH",
+/// The stress modes beside the stress mode `FORCE_DEOPTS` under which every
+/// poll leaves machine code (`a_stress_mode_polls_out`): the stress mode
+/// `EXIT_LOOPS`, whose polls exit unconditionally, and every mode that holds
+/// the safepoint request, which a poll takes
+/// (`Interpreter::hold_safepoints_for_stress`), but the stress modes
+/// `PATCH_STATEMENTS` and `STEP_DEBUGGER`, which `load_spending_with` switches
+/// off, so that they hold nothing here; and the stress mode `REENTER_LOOPS`,
+/// under which a body with a copy leaves its baseline code at every backward
+/// jump.
+const MODES_THAT_POLL_OUT: [StressMode; 10] = [
+    StressMode::ExitLoops,
+    StressMode::MoveObjects,
+    StressMode::ClearCaches,
+    StressMode::CollectHeap,
+    StressMode::CollectNursery,
+    StressMode::SuspendFrames,
+    StressMode::CompactCode,
+    StressMode::PauseDebugger,
+    StressMode::ReenterLoops,
+    StressMode::LeaveCallers,
 ];
 
 /// The stress modes under which every body is compiled at its first
-/// entry: the JIT stress mode, and the optimize stress mode, which the
-/// deopt, invalidate and switch stress modes turn on with them.
-const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [&str; 5] =
-    ["JIT", "OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH"];
+/// entry: the stress mode `COMPILE_EARLY`, and the stress mode
+/// `OPTIMIZE_EARLY`, which the stress modes `FORCE_DEOPTS`,
+/// `DISCARD_OPTIMIZED`, `REENTER_LOOPS`, `LEAVE_CALLERS` and
+/// `INTERPRET_CALLEES` turn on with them.
+const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [StressMode; 7] = [
+    StressMode::CompileEarly,
+    StressMode::OptimizeEarly,
+    StressMode::ForceDeopts,
+    StressMode::DiscardOptimized,
+    StressMode::ReenterLoops,
+    StressMode::LeaveCallers,
+    StressMode::InterpretCallees,
+];
 
-/// Whether the environment turns `mode`'s stress mode on.
-fn the_stress_mode_is_on(mode: &str) -> bool {
-    std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
-        .is_some_and(|value| !value.is_empty() && value != "0")
-}
-
-/// Whether the environment turns on a stress mode, other than the deopt
-/// stress mode a test sets itself, under which every poll leaves machine
+/// Whether the environment turns on a stress mode, other than the stress mode
+/// `FORCE_DEOPTS` a test sets itself, under which every poll leaves machine
 /// code.
-fn a_stress_mode_beside_deopt_polls_out() -> bool {
+fn a_stress_mode_beside_force_deopts_polls_out() -> bool {
     MODES_THAT_POLL_OUT
-        .iter()
-        .any(|mode| the_stress_mode_is_on(mode))
+        .into_iter()
+        .any(StressMode::is_on_in_environment)
 }
 
 /// Whether the environment turns on a stress mode under which every poll
-/// leaves machine code: the exit stress mode, whose polls exit
-/// unconditionally, and every mode that holds the safepoint request,
-/// which a poll takes (`Interpreter::hold_safepoints_for_stress`), and the
-/// deopt stress mode, whose every forced exit holds it until the next
+/// leaves machine code: the stress mode `EXIT_LOOPS`, whose polls exit
+/// unconditionally, and every mode that holds the safepoint request, which a
+/// poll takes (`Interpreter::hold_safepoints_for_stress`), and the stress mode
+/// `FORCE_DEOPTS`, whose every forced exit holds it until the next
 /// safepoint resets the countdown. The JIT's, the optimize and the wide
 /// encoding's stress modes leave the polls alone.
 fn a_stress_mode_polls_out() -> bool {
-    a_stress_mode_beside_deopt_polls_out() || the_stress_mode_is_on("DEOPT")
+    a_stress_mode_beside_force_deopts_polls_out() || StressMode::ForceDeopts.is_on_in_environment()
 }
 
 /// A chain of compiled sends three deep -- `run:`, `first:with:`,
@@ -5192,10 +6807,10 @@ const THREE_DEEP: &str = indoc! {"
 /// The stack `THREE_DEEP`'s unhandled exception ended the run on, with the
 /// JIT on (under its stress setting, so that every body is compiled at its
 /// first entry) or off.
-fn three_deep_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistics) {
+fn three_deep_stack(lowering: Lowering, jit: bool) -> (Vec<String>, Vec<String>, JitStatistics) {
     let (mut interpreter, class) = load_with(THREE_DEEP, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     let before = interpreter.jit_statistics();
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     match interpreter.send(&instance, Symbol::intern("run"), &[]) {
@@ -5205,22 +6820,23 @@ fn three_deep_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistic
         _ => panic!("run: expected the unhandled error"),
     }
     let done = since(interpreter.jit_statistics(), before);
-    (interpreter.stack_trace(), done)
+    let in_code = interpreter.compiled_frames_of_the_stack_trace();
+    (interpreter.stack_trace(), in_code, done)
 }
 
 ns_runtime::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
     // spec: vm.machine.return-address-slot
-    fn an_exit_in_a_callee_materializes_every_frame(lowering) {
-        // The suspension stress mode suspends the frames below a
+    fn the_trace_of_an_unhandled_error_names_every_compiled_frame(lowering) {
+        // The stress mode `SUSPEND_FRAMES` suspends the frames below a
         // safepoint into their frame objects, which the trace
         // (`Interpreter::stack_trace`, the activations on the stack) does
         // not walk, with the JIT off as on.
-        if std::env::var_os("NS_NEXT_STRESS_SUSPEND").is_some_and(|value| !value.is_empty() && value != "0") {
+        if StressMode::SuspendFrames.is_on_in_environment() {
             return;
         }
-        let (compiled, statistics) = three_deep_stack(lowering, true);
-        let (interpreted, _) = three_deep_stack(lowering, false);
+        let (compiled, in_code, statistics) = three_deep_stack(lowering, true);
+        let (interpreted, ..) = three_deep_stack(lowering, false);
         assert_eq!(compiled, interpreted);
         assert!(
             compiled.iter().any(|frame| frame.starts_with("third:with:")),
@@ -5230,33 +6846,37 @@ ns_runtime::for_each_lowering! {
             compiled.iter().any(|frame| frame.starts_with("run:")),
             "the entry's frame: {compiled:?}"
         );
-        if lowering == Lowering::Optimized {
-            assert!(
-                statistics.materialized_frames >= 3,
-                "`first:with:`, `second:with:` and `third:with:` were compiled frames: {}",
-                statistics.materialized_frames
-            );
+        // A stress mode's exits make some of them the interpreter's before.
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            let in_code: Vec<&str> = methods_of(&in_code);
+            for selector in ["third:with:", "second:with:", "first:with:", "run:"] {
+                assert!(in_code.contains(&selector), "{selector} waits in machine code: {in_code:?}");
+            }
+            // The termination is called by machine code too, and makes the frames
+            // whose blocks it runs the interpreter's.
+            assert!(statistics.operations_unwound >= 1, "{statistics:?}");
+            assert!(statistics.frames_peeled >= 1, "{statistics:?}");
         }
     }
 }
 
 ns_runtime::for_each_lowering! {
-    /// `step:`'s send of a message its class answers in its own
-    /// `doesNotUnderstand:`, whose handler machine code leaves to the
-    /// interpreter, leaves machine code inside the callee at every call: the exit materializes
-    /// `loop:`'s frame too, and once `step:` returns, `loop:` is resumed in
-    /// its machine code, so that its loop goes on there rather than in the
+    /// `step:`'s send of a message the setter of its class's slot
+    /// `doesNotUnderstand` answers, which machine code leaves to the
+    /// interpreter, leaves machine code inside the callee at every call:
+    /// `loop:`'s frame stands, and once `step:` returns, `loop:` goes on in
+    /// its machine code, so that its loop runs there rather than in the
     /// interpreter.
     // spec: vm.machine.exited-frame-returns-through-loop
     fn a_returned_to_frame_resumes_in_machine_code(lowering) {
         let source = indoc! {"
             class Subject = Object new () (
-              class Stepper = () (
+              class Stepper = (
+                | public doesNotUnderstand ::= nil. |
+              ) (
                 public step: value = (
-                  ^value printString size + self nothing
-                )
-                public doesNotUnderstand: message = (
-                  ^0
+                  self nothing.
+                  ^value printString size
                 )
                 public loop: stepper = (
                   |
@@ -5279,7 +6899,9 @@ ns_runtime::for_each_lowering! {
             ) : ()
         "};
         let (mut interpreter, class) = load_with(source, lowering);
-        interpreter.set_jit_stress(true);
+        // A copy of `loop:` inlines `step:`.
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let before = interpreter.jit_statistics();
         assert_eq!(run(&mut interpreter, &class), 2890);
@@ -5288,9 +6910,8 @@ ns_runtime::for_each_lowering! {
         // loop on in the interpreter after its first exit.
         if lowering == Lowering::Optimized && !a_stress_mode_polls_out() {
             assert!(
-                done.resumed_entries >= 900,
-                "`loop:` resumed in machine code after each call: {}",
-                done.resumed_entries
+                done.resumed_entries + done.returns_into_standing >= 900,
+                "`loop:` went on in machine code after each call: {done:?}"
             );
             assert!(
                 done.machine_back_edges >= 900,
@@ -5364,19 +6985,20 @@ ns_runtime::for_each_lowering! {
             assert!(done.compiled_bodies >= 2, "`sumWith:count:`, then `add:` by the miss");
             // `Adder`'s accessor answers the class in its stub; `new`, the
             // factory's first send from machine code, has the miss count its
-            // body's first entry and refuse the call, so that `run:` leaves
-            // there; `add:`'s miss compiles it.
+            // body's first entry and refuse the call, so that the
+            // interpreter runs it above `run:`; the misses of
+            // `sumWith:count:` and `add:` compile them.
             assert_eq!(
-                done.miss_leaf_calls, 2,
-                "the two sends that found no machine entry"
+                done.miss_leaf_calls, 3,
+                "the three sends that found no machine entry"
             );
             assert!(done.compiled_calls >= 9_000, "{}", done.compiled_calls);
-            assert_eq!(done.send_exits, 1, "`run:` leaves at the one send it does not make");
+            assert_eq!(done.interpreted_calls, 1, "`new`");
+            assert_eq!(done.exits, 0, "`run:` stands below it");
             assert_eq!(
-                done.machine_entries, 2,
-                "`run:`, compiled at the host's push, is entered there, and `sumWith:count:`, \
-                 compiled at the interpreter's push after `run:` left, is entered there; `add:` \
-                 only through compiled calls"
+                done.machine_entries, 1,
+                "`run:`, compiled at the host's push, is entered there; the others only through \
+                 compiled calls"
             );
         }
         // The factory's second send from machine code: its miss counts the
@@ -5393,8 +7015,8 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// A callee whose send of a message its class answers in its own
-    /// `doesNotUnderstand:`, whose handler machine code leaves to the
+    /// A callee whose send of a message the setter of its class's slot
+    /// `doesNotUnderstand` answers, which machine code leaves to the
     /// interpreter, leaves its machine code on every call: the interpreted loop of the first
     /// run calls it once it is compiled (`jit::called`), the exit
     /// materializes it and the interpreter runs the rest of it. Once it
@@ -5407,7 +7029,9 @@ ns_runtime::for_each_lowering! {
     /// as the one before.
     fn a_body_that_keeps_leaving_is_abandoned(lowering) {
         let source = indoc! {"
-            class Subject = Object new () (
+            class Subject = Object new (
+              | public doesNotUnderstand ::= nil. |
+            ) (
               twice: value = (
                 ^value + value
               )
@@ -5415,10 +7039,7 @@ ns_runtime::for_each_lowering! {
                 |
                   doubled = self twice: value.
                 |
-                ^doubled + self one.
-              )
-              public doesNotUnderstand: message = (
-                ^1
+                ^doubled + ((self one == self) ifTrue: [1] ifFalse: [0]).
               )
               public run = (
                 |
@@ -5647,7 +7268,7 @@ const LEXICAL_DEPTHS: &str = indoc! {"
 fn run_compiled(source: &str, lowering: Lowering, jit: bool) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_with(source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
@@ -5741,7 +7362,7 @@ ns_runtime::for_each_lowering! {
 }
 
 /// Three compiled frames deep, `third:` allocates in a loop: under the
-/// scavenge stress mode its back edge polls a held request, exits, the
+/// stress mode `COLLECT_NURSERY` its back edge polls a held request, exits, the
 /// exit materializes `second:`, `first:` and `third:` above `run:`, and
 /// the scavenge -- its remembered set and cells verified first -- traces
 /// them; each frame goes on, and the sum is the interpreter's.
@@ -5789,17 +7410,19 @@ const COLLECTED_DEEP: &str = indoc! {"
     ) : ()
 "};
 
-/// `COLLECTED_DEEP` under the scavenge stress mode, with the JIT on (its
-/// stress setting) or off: the answer and what the JIT did.
+/// `COLLECTED_DEEP` under the stress mode `COLLECT_NURSERY`, with the JIT on
+/// (its stress setting) or off, and its frames left standing at a scavenge or,
+/// as `exits` says, materialized: the answer and what the JIT did.
 #[cfg(debug_assertions)]
-fn collected_deep(lowering: Lowering, jit: bool) -> (i64, JitStatistics) {
+fn collected_deep(lowering: Lowering, jit: bool, exits: bool) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_with(COLLECTED_DEEP, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
-    interpreter.set_stress_scavenge(true);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
+    interpreter.set_stress(StressMode::CollectNursery, true);
+    interpreter.set_every_safepoint_exits(exits);
     let before = interpreter.jit_statistics();
     let answer = run(&mut interpreter, &class);
-    interpreter.set_stress_scavenge(false);
+    interpreter.set_stress(StressMode::CollectNursery, false);
     (answer, since(interpreter.jit_statistics(), before))
 }
 
@@ -5808,9 +7431,11 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.observers-after-exit
     // spec: vm.machine.class-words-rewritten
     fn a_scavenge_inside_a_three_deep_compiled_stretch_matches_the_interpreter(lowering) {
-        let (compiled, statistics) = collected_deep(lowering, true);
-        let (interpreted, _) = collected_deep(lowering, false);
+        let (compiled, statistics) = collected_deep(lowering, true, true);
+        let (interpreted, _) = collected_deep(lowering, false, false);
+        let (standing, stood) = collected_deep(lowering, true, false);
         assert_eq!(compiled, interpreted);
+        assert_eq!(standing, interpreted);
         if lowering == Lowering::Optimized {
             assert!(statistics.safepoint_exits >= 1, "a back edge took the held request");
             assert!(
@@ -5818,6 +7443,10 @@ ns_runtime::for_each_lowering! {
                 "the stretch was three compiled frames deep: {}",
                 statistics.materialized_frames
             );
+            if !a_stress_mode_is_on() {
+                assert!(stood.stands >= 1, "{stood:?}");
+                assert_eq!(stood.materialized_frames, 0, "{stood:?}");
+            }
         }
     }
 }
@@ -5893,7 +7522,7 @@ fn run_twice_compiled(
 ) -> ([i64; 2], [JitStatistics; 2]) {
     let (mut interpreter, class) = load_with(source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
     let before = interpreter.jit_statistics();
     let first = run(&mut interpreter, &class);
@@ -5969,7 +7598,7 @@ ns_runtime::for_each_lowering! {
     fn the_entry_block_follows_a_resized_global_cache(lowering) {
         let source = polymorphic_source(6);
         let (mut interpreter, class) = load_with(&source, lowering);
-        interpreter.set_jit_stress(true);
+        interpreter.set_stress(StressMode::CompileEarly, true);
         interpreter.set_jit_counting(true);
         let offsets: i64 = [1, 10, 100, 1000, 10_000, 100_000].iter().sum();
         let expected = 6 * 499_500 + 1000 * offsets;
@@ -6117,7 +7746,7 @@ fn run_thrice_configured(
     let (mut interpreter, class) = load_with(source, lowering);
     configure(&mut interpreter);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let mut answers = [0; 3];
@@ -6565,21 +8194,22 @@ fn string_concatenation_with_eden_full_is_the_leaf_s() {
 }
 
 /// `source`'s `run` sent `runs` times to one instance, the JIT on or
-/// off, under the optimize stress mode (`Interpreter::set_optimize_stress`),
-/// which optimizes every body run twice: the answers, what the JIT did
-/// over all the runs, and what it did in the last.
-fn run_optimize_stressed(
+/// off, under the stress mode `OPTIMIZE_EARLY`
+/// (`StressMode::OptimizeEarly`), which optimizes every body run
+/// twice: the answers, what the JIT did over all the runs, and what it did in
+/// the last.
+fn run_optimized_early(
     source: &str,
     lowering: Lowering,
     jit: bool,
     runs: usize,
 ) -> (Vec<i64>, JitStatistics, JitStatistics) {
-    run_optimize_stressed_configured(source, lowering, jit, runs, |_| {})
+    run_optimized_early_configured(source, lowering, jit, runs, |_| {})
 }
 
-/// `run_optimize_stressed`, the interpreter set up by `configure` once
+/// `run_optimized_early`, the interpreter set up by `configure` once
 /// the module is loaded.
-fn run_optimize_stressed_configured(
+fn run_optimized_early_configured(
     source: &str,
     lowering: Lowering,
     jit: bool,
@@ -6589,9 +8219,9 @@ fn run_optimize_stressed_configured(
     let (mut interpreter, class) = load_with(source, lowering);
     configure(&mut interpreter);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
-    interpreter.set_optimize_stress(jit);
+    interpreter.set_stress(StressMode::OptimizeEarly, jit);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
     let mut last = before;
@@ -6640,14 +8270,14 @@ const FLOAT_ORBIT: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// Under the optimize stress mode `run` is optimized, its every float
-    /// operation a node of its copy: past the optimization the loop sends
+    /// Under the stress mode `OPTIMIZE_EARLY` `run` is optimized, its every
+    /// float operation a node of its copy: past the optimization the loop sends
     /// nothing through a cell, calls no leaf and never leaves its machine
     /// code, and the answers are the interpreter's.
     fn an_optimized_float_loop_sends_nothing(lowering) {
         let (compiled, statistics, last) =
-            run_optimize_stressed(FLOAT_ORBIT, lowering, true, 6);
-        let (interpreted, _, _) = run_optimize_stressed(FLOAT_ORBIT, lowering, false, 6);
+            run_optimized_early(FLOAT_ORBIT, lowering, true, 6);
+        let (interpreted, _, _) = run_optimized_early(FLOAT_ORBIT, lowering, false, 6);
         assert_eq!(compiled, interpreted);
         assert!(interpreted[0] != 0, "{interpreted:?}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -6696,9 +8326,9 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.float-rows-as-leaf
     fn a_float_node_s_trap_deoptimizes_exactly(lowering) {
         let (compiled, statistics, _) =
-            run_optimize_stressed(FLOATS_TURNING_INTO_STRINGS, lowering, true, 3);
+            run_optimized_early(FLOATS_TURNING_INTO_STRINGS, lowering, true, 3);
         let (interpreted, _, _) =
-            run_optimize_stressed(FLOATS_TURNING_INTO_STRINGS, lowering, false, 3);
+            run_optimized_early(FLOATS_TURNING_INTO_STRINGS, lowering, false, 3);
         assert_eq!(compiled, interpreted);
         assert!(interpreted[0] > 2000, "{interpreted:?}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -6747,8 +8377,8 @@ ns_runtime::for_each_lowering! {
     fn an_array_new_node_s_trap_deoptimizes_exactly(lowering) {
         for (turned, least) in [(300, 1500 * 10 + 500 * 300), (-1, 1500 * 10 + 500 * 1000)] {
             let source = array_sizes_turning_into(turned);
-            let (compiled, statistics, _) = run_optimize_stressed(&source, lowering, true, 3);
-            let (interpreted, _, _) = run_optimize_stressed(&source, lowering, false, 3);
+            let (compiled, statistics, _) = run_optimized_early(&source, lowering, true, 3);
+            let (interpreted, _, _) = run_optimized_early(&source, lowering, false, 3);
             assert_eq!(compiled, interpreted, "turned into {turned}");
             assert!(interpreted[0] >= least, "turned into {turned}: {interpreted:?}");
             if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -6793,9 +8423,9 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.row-stub-as-leaf
     fn a_site_that_declined_the_inline_allocation_takes_no_trap(lowering) {
         let (compiled, statistics, _) =
-            run_optimize_stressed(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, true, 3);
+            run_optimized_early(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, true, 3);
         let (interpreted, _, _) =
-            run_optimize_stressed(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, false, 3);
+            run_optimized_early(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, false, 3);
         assert_eq!(compiled, interpreted);
         assert_eq!(interpreted[0], 1000 * 300 + 1000 * 10);
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -6809,27 +8439,37 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `source`'s `run` sent six times under the optimize stress mode, with
+/// `source`'s `run` sent six times under the stress mode `OPTIMIZE_EARLY`, with
 /// eden's scavenge threshold a few dozen objects, and again with eden as
 /// it is: asserts that the answers are the interpreter's, and that the
-/// full edens -- one every few dozen allocations of the loop -- left the
-/// copies by an exit that is no trap: they trapped no more often and
-/// retired no copy more than the roomy eden's runs did, which trap only
-/// where a site had never run, and the last run, every site run before
-/// it, exited for eden in the copy again and again without a trap.
-/// Answers the first run's answer.
+/// full edens -- one every few dozen allocations of the loop -- found the
+/// copies' frames standing, which went on in them with no exit, or left
+/// them, where every safepoint takes the exit, by one that is no trap: they
+/// trapped no more often and retired no copy more than the roomy eden's
+/// runs did, which trap only where a site had never run, and the last run,
+/// every site run before it, met full edens in the copy again and again
+/// without a trap. Answers the first run's answer.
 #[cfg(debug_assertions)]
-fn assert_eden_full_exits_trap_nothing(source: &str) -> i64 {
+fn assert_eden_full_traps_nothing(source: &str) -> i64 {
     let small_eden = |interpreter: &mut Interpreter| interpreter.set_scavenge_threshold(4096);
-    let (compiled, statistics, last) =
-        run_optimize_stressed_configured(source, Lowering::Optimized, true, 6, small_eden);
     let (interpreted, _, _) =
-        run_optimize_stressed_configured(source, Lowering::Optimized, false, 6, small_eden);
-    assert_eq!(compiled, interpreted);
-    if !a_stress_mode_is_on() {
-        let (_, roomy, _) = run_optimize_stressed(source, Lowering::Optimized, true, 6);
+        run_optimized_early_configured(source, Lowering::Optimized, false, 6, small_eden);
+    for exits in [false, true] {
+        let configure = |interpreter: &mut Interpreter| {
+            small_eden(interpreter);
+            interpreter.set_every_safepoint_exits(exits);
+        };
+        let (compiled, statistics, last) =
+            run_optimized_early_configured(source, Lowering::Optimized, true, 6, configure);
+        assert_eq!(compiled, interpreted);
+        if a_stress_mode_is_on() {
+            continue;
+        }
+        let (_, roomy, _) = run_optimized_early(source, Lowering::Optimized, true, 6);
         assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
         assert_eq!(roomy.eden_full_exits, 0, "{roomy:?}");
+        // A compile is asked for at a poll, whose frame stands meanwhile.
+        assert!(roomy.stands <= roomy.optimization_requests, "{roomy:?}");
         assert_eq!(
             (statistics.traps, statistics.made_not_entrant),
             (roomy.traps, roomy.made_not_entrant),
@@ -6837,17 +8477,24 @@ fn assert_eden_full_exits_trap_nothing(source: &str) -> i64 {
         );
         assert_eq!(statistics.abandoned_optimized_bodies, 0, "{statistics:?}");
         assert_eq!(last.traps, 0, "{last:?}");
+        let (met, other) = if exits {
+            (last.eden_full_exits, last.stands)
+        } else {
+            (last.stands, last.eden_full_exits)
+        };
         assert!(
-            last.eden_full_exits > 1,
+            met > 1,
             "the copy still allocates and finds eden full: {last:?}"
         );
+        assert_eq!(other, 0, "{last:?}");
     }
     interpreted[0]
 }
 
 /// An optimized `Array new:` whose eden is past its scavenge threshold
-/// leaves its copy by an exit that is no trap: the interpreter runs the
-/// send again, whose leaf allocates and asks for the scavenge, the site's
+/// takes no trap: its frame stands while eden is emptied and allocates
+/// again, or leaves its copy by an exit, the interpreter running the send
+/// again, whose leaf allocates and asks for the scavenge; the site's
 /// trapped bit stays clear and the copy is neither made not entrant nor
 /// abandoned, however often eden fills; and the answers are the
 /// interpreter's. Debug builds only, where a test sets the scavenge
@@ -6856,9 +8503,31 @@ fn assert_eden_full_exits_trap_nothing(source: &str) -> i64 {
 // spec: vm.machine.row-stub-as-leaf
 // spec: vm.machine.allocation-as-interpreter
 #[test]
-fn an_optimized_array_new_with_eden_full_exits_without_a_trap() {
-    let answer = assert_eden_full_exits_trap_nothing(ARRAYS_ALLOCATED);
+fn an_optimized_array_new_with_eden_full_takes_no_trap() {
+    let answer = assert_eden_full_traps_nothing(ARRAYS_ALLOCATED);
     assert_eq!(answer, 1999 * 2000 / 2 + 3 * 2000);
+}
+
+/// `array` is dead at the loop's head and named by the fallback closure of
+/// the conditional, which never runs: at the head's poll only a frame that
+/// made such a block keeps it, so a frame switches back into its copy there
+/// with the word a scavenge dropped, which no code reads, where the
+/// safepoint takes the exit.
+#[cfg(debug_assertions)]
+// spec: vm.machine.switch-into-optimized-code
+// spec: runtime.memory.variable-lifetime
+#[test]
+fn a_frame_goes_back_in_past_a_word_only_a_block_never_made_reads() {
+    let scavenging = |interpreter: &mut Interpreter| {
+        interpreter.set_stress(StressMode::CollectNursery, true);
+        interpreter.set_every_safepoint_exits(true);
+    };
+    let (compiled, statistics, _) =
+        run_optimized_early_configured(ARRAYS_ALLOCATED, Lowering::Optimized, true, 3, scavenging);
+    assert_eq!(compiled, vec![1999 * 2000 / 2 + 3 * 2000; 3]);
+    if !a_stress_mode_is_on() {
+        assert!(statistics.optimized_switches > 0, "{statistics:?}");
+    }
 }
 
 /// An optimized `Float` sum stored into a slot -- the addition answers a
@@ -6872,8 +8541,8 @@ fn an_optimized_array_new_with_eden_full_exits_without_a_trap() {
 // spec: vm.machine.float-rows-as-leaf
 // spec: vm.machine.allocation-as-interpreter
 #[test]
-fn an_optimized_float_box_with_eden_full_exits_without_a_trap() {
-    let answer = assert_eden_full_exits_trap_nothing(FLOAT_BOXES_STORED);
+fn an_optimized_float_box_with_eden_full_takes_no_trap() {
+    let answer = assert_eden_full_traps_nothing(FLOAT_BOXES_STORED);
     assert!(answer > 10_000_000_000, "{answer}");
 }
 
@@ -6909,9 +8578,9 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.raw-area
     fn a_trap_at_a_block_s_end_stores_its_floats_raw(lowering) {
         let (compiled, _, _) =
-            run_optimize_stressed(POWER_THROUGH_A_TRAPPED_ARM, lowering, true, 4);
+            run_optimized_early(POWER_THROUGH_A_TRAPPED_ARM, lowering, true, 4);
         let (interpreted, _, _) =
-            run_optimize_stressed(POWER_THROUGH_A_TRAPPED_ARM, lowering, false, 4);
+            run_optimized_early(POWER_THROUGH_A_TRAPPED_ARM, lowering, false, 4);
         assert_eq!(compiled, interpreted);
         assert_eq!(interpreted, vec![257; 4]);
     }
@@ -7029,15 +8698,15 @@ const MIXED_BOXES: &str = indoc! {"
 "};
 
 /// A `SmallInteger`'s operation whose mixed path boxes a `Float` with
-/// eden past its scavenge threshold leaves its copy by an exit that is no
-/// trap, as a `Float` operation's node does. Debug builds only, where a
+/// eden past its scavenge threshold takes no trap, as a `Float`
+/// operation's node does. Debug builds only, where a
 /// test sets the scavenge threshold.
 #[cfg(debug_assertions)]
 // spec: vm.machine.float-rows-as-leaf
 // spec: vm.machine.allocation-as-interpreter
 #[test]
-fn an_optimized_mixed_box_with_eden_full_exits_without_a_trap() {
-    let answer = assert_eden_full_exits_trap_nothing(MIXED_BOXES);
+fn an_optimized_mixed_box_with_eden_full_takes_no_trap() {
+    let answer = assert_eden_full_traps_nothing(MIXED_BOXES);
     assert!((2_000_000..=2_002_000).contains(&answer), "{answer}");
 }
 
@@ -7071,8 +8740,8 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.row-stub-as-leaf
     fn an_array_new_node_of_its_own_class_goes_to_the_leaf(lowering) {
         let (compiled, statistics, _) =
-            run_optimize_stressed(ARRAY_NEW_OF_ITSELF, lowering, true, 3);
-        let (interpreted, _, _) = run_optimize_stressed(ARRAY_NEW_OF_ITSELF, lowering, false, 3);
+            run_optimized_early(ARRAY_NEW_OF_ITSELF, lowering, true, 3);
+        let (interpreted, _, _) = run_optimized_early(ARRAY_NEW_OF_ITSELF, lowering, false, 3);
         assert_eq!(compiled, interpreted);
         assert!(interpreted[0] > 2000, "{interpreted:?}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
@@ -7292,6 +8961,14 @@ const OUT_OF_RANGE: &str = indoc! {"
         ].
         ^0
       )
+      public storeInArrayAt: index = (
+        store: elements at: index.
+        ^0
+      )
+      public storeInBytesAt: index = (
+        store: bytes at: index.
+        ^0
+      )
       public storePastArray = (
         store: elements at: 11.
       )
@@ -7334,20 +9011,25 @@ fn at_put_out_of_range_fails_as_the_interpreter_does() {
     }
 }
 
-/// The message of the error `selector` raises, sent to a `Subject` of
-/// `OUT_OF_RANGE` once `run` has optimized `store:at:`, whose copy inlines
-/// both receivers' `at:put:` -- with the JIT on or off -- and how many
-/// traps the send took.
-fn inlined_out_of_range_message(selector: &str, jit: bool) -> (String, u64) {
+/// The message of the error `selector` raises, sent `past` to a `Subject` of
+/// `OUT_OF_RANGE` once it has a copy of its own, which inlines `store:at:` and
+/// its receiver's `at:put:` -- with the JIT on or off -- and how many traps the
+/// send took.
+fn inlined_out_of_range_message((selector, past): (&str, i64), jit: bool) -> (String, u64) {
     let (mut interpreter, class) = load_customizing(OUT_OF_RANGE, Lowering::Optimized);
     interpreter.set_jit_enabled(jit);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-    expect_ok(
-        interpreter.send(&instance, Symbol::intern("run"), &[]),
-        "run",
-    );
+    for index in 1..=10 {
+        for _ in 0..10 {
+            assert_eq!(
+                send_integer(&mut interpreter, &instance, selector, index),
+                0
+            );
+        }
+    }
     let before = interpreter.jit_statistics().traps;
-    let message = match interpreter.send(&instance, Symbol::intern(selector), &[]) {
+    let past = interpreter.stash(ns_runtime::Value::small_integer(past));
+    let message = match interpreter.send(&instance, Symbol::intern(selector), &[past]) {
         Err(HostSignal::Error(error)) => error.message,
         Err(HostSignal::Return) => panic!("{selector}: a non-local return escaped"),
         Ok(_) => panic!("{selector}: the store past the end succeeded"),
@@ -7361,13 +9043,13 @@ fn inlined_out_of_range_message(selector: &str, jit: bool) -> (String, u64) {
 /// holds no error text.
 #[test]
 fn an_array_at_put_out_of_bounds_traps_and_raises_the_interpreter_s_error() {
-    for selector in ["storePastArray", "storePastBytes"] {
-        let (compiled, traps) = inlined_out_of_range_message(selector, true);
-        let (interpreted, _) = inlined_out_of_range_message(selector, false);
+    for store in [("storeInArrayAt:", 11), ("storeInBytesAt:", 0)] {
+        let (compiled, traps) = inlined_out_of_range_message(store, true);
+        let (interpreted, _) = inlined_out_of_range_message(store, false);
         assert_eq!(compiled, interpreted);
-        assert!(compiled.contains("out of range"), "{selector}: {compiled}");
+        assert!(compiled.contains("out of range"), "{store:?}: {compiled}");
         if a_copy_runs_to_its_trap() {
-            assert_eq!(traps, 1, "{selector}: the inlined bounds check traps");
+            assert_eq!(traps, 1, "{store:?}: the inlined bounds check traps");
         }
     }
 }
@@ -7489,12 +9171,60 @@ fn every_leaf_row_is_audited() {
 /// added here.
 const AUDITED_LEAF_ROWS: &[(&str, &[&str])] = &[
     (
+        "looks a slot up along the class chain and answers a count, a slot or a Boolean, raises before it reads one or declines, and writes and allocates nothing",
+        &[
+            "valueSlotCount:asking:of:ifFail:",
+            "value:slotAt:asking:of:ifFail:",
+            "valueHashUnfolds:ifFail:",
+        ],
+    ),
+    (
+        "reads the host's clock",
+        &["clockMonotonicNanoseconds:ifFail:"],
+    ),
+    (
+        "sets the flag and the machine word that say a future exists, and never declines",
+        &["futureMade:ifFail:"],
+    ),
+    (
+        "answers an instance recorded, or checks one before it records it in the shipped world's tables, which no machine code reads",
+        &["moduleInstanceNamed:ifFail:", "recordShippedModule:ifFail:"],
+    ),
+    (
+        "declines for a subject of another shape before it allocates, and allocates its answer and at most the one reified mixin there is of a mixin",
+        &[
+            "reflectionMixinOf:ifFail:",
+            "reflectionIsMetaclass:ifFail:",
+            "reflectionEnclosingObjectOf:ifFail:",
+            "reflectionSlotNamesOf:ifFail:",
+            "reflectionSlotOf:named:ifFail:",
+            "reflectionMixinName:ifFail:",
+            "reflectionMixinIsMeta:ifFail:",
+            "reflectionMixinEnclosing:ifFail:",
+            "reflectionMixinInstanceSide:ifFail:",
+            "reflectionMixinClassSide:ifFail:",
+            "reflectionMixinSlots:ifFail:",
+            "reflectionMixinMethods:ifFail:",
+            "reflectionMixinNested:ifFail:",
+            "reflectionMixinAccess:ifFail:",
+            "reflectionMixin:methodSource:ifFail:",
+            "reflectionMixinSource:ifFail:",
+            "reflectionMixinIsShipped:ifFail:",
+            "reflectionObject:identicalTo:ifFail:",
+            "reflectionSymbolText:ifFail:",
+        ],
+    ),
+    (
         "a value's derived equality and hash read the states on a bounded work stack of their own, allocate no object and send nothing, or decline having written nothing",
         &["value:sameAs:ifFail:", "valueHash:ifFail:"],
     ),
     (
         "reads its operand's class word and answers a Boolean, never declining and writing nothing",
         &["objectIsFuture:ifFail:"],
+    ),
+    (
+        "walks a class chain and compares mixins, answers a Boolean or declines, and writes and allocates nothing",
+        &["object:inheritsMixinOf:ifFail:"],
     ),
     (
         "reads or writes only its future's two fields, through the write barrier, allocates nothing and pushes nothing, or declines having written nothing",
@@ -7845,8 +9575,8 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `count` classes whose `step:` sends a message their
-/// `doesNotUnderstand:` answers, whose handler machine code leaves to the
+/// `count` classes whose `step:` sends a message the setter of
+/// their slot `doesNotUnderstand` answers, which machine code leaves to the
 /// interpreter, sent at one site of a loop in turn: with two to four the site
 /// is polymorphic, its callee reached through its block's cells; with five
 /// or more it is megamorphic, reached through the global cache's rows.
@@ -7873,7 +9603,9 @@ fn leaving_through(count: usize) -> String {
             steppers = Array new: {count}.
           |
         {fills}    ) (
-              class Stepper1 = () (
+              class Stepper1 = (
+                | public doesNotUnderstand ::= nil. |
+              ) (
                 twice: value = (
                   ^value + value
                 )
@@ -7881,10 +9613,7 @@ fn leaving_through(count: usize) -> String {
                   |
                     doubled = self twice: value.
                   |
-                  ^doubled + self one.
-                )
-                public doesNotUnderstand: message = (
-                  ^1
+                  ^doubled + ((self one == self) ifTrue: [1] ifFalse: [0]).
                 )
               )
         {classes}      public run = (
@@ -7958,11 +9687,10 @@ ns_runtime::for_each_lowering! {
     /// (`Interpreter::set_jit_futures_exit`), so it exits at once -- is
     /// refused by the miss leaf, which writes the cells the decision went
     /// through afresh, naming the refusing stub: the site's later sends
-    /// exit at once rather than calling the miss leaf again. `run` sends
-    /// it once, before its loop, which only makes `run` worth compiling:
-    /// a call in the loop would leave machine code at every turn, the
-    /// loop's backward jump switching back in (`jit::at_back_edge`), until
-    /// `run` had spent its exit budget and were abandoned.
+    /// have the interpreter run it at once rather than calling the miss leaf
+    /// again. `run` sends it once, before its loop, which only makes `run`
+    /// worth compiling.
+    // spec: vm.machine.interpreted-callee
     fn a_callee_never_compiled_is_refused_without_the_miss_leaf(lowering) {
         let source = indoc! {"
             class Subject = Object new () (
@@ -7993,7 +9721,8 @@ ns_runtime::for_each_lowering! {
         assert_eq!(answer, 4951);
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert!(done.machine_entries >= 1, "`run`, which loops, is entered");
-            assert_eq!(done.send_exits, 1, "the call of `step:` is refused");
+            assert_eq!(done.interpreted_calls, 1, "the call of `step:` is refused");
+            assert_eq!(done.exits, 0, "and leaves `run` standing");
             assert_eq!(done.miss_leaf_calls, 0, "by the refusing stub, not the miss leaf");
         }
     }
@@ -8006,10 +9735,7 @@ ns_runtime::for_each_lowering! {
 /// before `run`'s loop, each run to the next class: with two to four the
 /// site is polymorphic, its callee reached through its block's slots; with
 /// five or more megamorphic, reached through the global cache's rows. The
-/// loop only makes `run` worth compiling: a call in it would leave machine
-/// code at every turn, the loop's backward jump switching back in
-/// (`jit::at_back_edge`), until `run` had spent its exit budget and were
-/// abandoned.
+/// loop only makes `run` worth compiling.
 fn refused_through(count: usize) -> String {
     let fills: String = (1..=count)
         .map(|index| format!("      steppers at: {index} put: Stepper{index} new.\n"))
@@ -8090,9 +9816,10 @@ ns_runtime::for_each_lowering! {
             if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
                 assert!(done.machine_entries >= 1, "{count} classes: `run` is entered");
                 assert_eq!(
-                    done.send_exits, count as u64,
+                    done.interpreted_calls, count as u64,
                     "{count} classes: each run's call is refused"
                 );
+                assert_eq!(done.exits, 0, "{count} classes: `run` stands");
                 assert_eq!(
                     done.miss_leaf_calls, 0,
                     "{count} classes: by the refusing stub, not the miss leaf"
@@ -8682,8 +10409,8 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `POINTS` with a send in `Point`'s initializer of a message `Point`
-/// answers in its own `doesNotUnderstand:`, whose handler machine code
+/// `POINTS` with a send in `Point`'s initializer of a message the
+/// setter of `Point`'s slot `doesNotUnderstand` answers, which machine code
 /// leaves to the interpreter, and, past the hundredth instance, a message
 /// nothing understands: every instantiation leaves machine code inside
 /// the initializers the compiled factory calls, and the last one ends the
@@ -8697,15 +10424,12 @@ const POINTS_LEAVING: &str = indoc! {"
     ) (
       class Point x: ax y: ay = Object new (
         |
-          public x = ax + self zero.
+          public doesNotUnderstand ::= nil.
+          public x = ax + ((self zero == self) ifTrue: [0] ifFalse: [0]).
           public y = ay.
           public checked = ax > 100 ifTrue: [nil frobnicate].
         |
-      ) (
-        public doesNotUnderstand: message = (
-          ^0
-        )
-      )
+      ) ()
       class Point3 x: ax y: ay z: az = Point x: ax y: ay (
         |
           public z = az.
@@ -8732,7 +10456,7 @@ const POINTS_LEAVING: &str = indoc! {"
 fn points_leaving_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStatistics) {
     let (mut interpreter, class) = load_with(POINTS_LEAVING, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let before = interpreter.jit_statistics();
     match interpreter.send(&instance, Symbol::intern("run"), &[]) {
@@ -8747,19 +10471,19 @@ fn points_leaving_stack(lowering: Lowering, jit: bool) -> (Vec<String>, JitStati
 
 ns_runtime::for_each_lowering! {
     /// An exit inside an initializer a compiled factory called, which a
-    /// compiled loop called, materializes the factory's frame and both
-    /// initializers' frames with their kinds, so that the run goes on in
-    /// the interpreter -- and back in machine code, at each frame it
-    /// returns to -- and the stack its unhandled exception ends on reads
-    /// as the interpreter's.
+    /// compiled loop called, materializes that initializer's frame, the
+    /// factory's and the other initializer's standing, so that the run goes on
+    /// in the interpreter and back in machine code at the frame it returns to;
+    /// and the stack its unhandled exception ends on, for which each is
+    /// written with its kind, reads as the interpreter's.
     // spec: vm.machine.frame-records-kind
     fn an_exit_in_a_compiled_initializer_materializes_its_frames(lowering) {
-        // The suspension stress mode suspends the frames below a
+        // The stress mode `SUSPEND_FRAMES` suspends the frames below a
         // safepoint into their frame objects, which the trace
         // (`Interpreter::stack_trace`, the activations on the stack) does
         // not walk, with the JIT off as on: it would not name the
         // initializers' and the factory's frames this pins.
-        if std::env::var_os("NS_NEXT_STRESS_SUSPEND").is_some_and(|value| !value.is_empty() && value != "0") {
+        if StressMode::SuspendFrames.is_on_in_environment() {
             return;
         }
         let (compiled, statistics) = points_leaving_stack(lowering, true);
@@ -8779,14 +10503,14 @@ ns_runtime::for_each_lowering! {
         );
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert!(
-                statistics.materialized_frames >= 3 * 100,
-                "the factory's and both initializers' frames were compiled frames: {}",
-                statistics.materialized_frames
+                statistics.materialized_frames >= 100
+                    && statistics.stretches_held >= 100,
+                "one initializer's frame left its code each time, the frames below it stood: \
+                 {statistics:?}"
             );
             assert!(
-                statistics.resumed_entries >= 100,
-                "the frames returned to went on in machine code: {}",
-                statistics.resumed_entries
+                statistics.returns_into_standing >= 100,
+                "the frames returned to went on in machine code: {statistics:?}"
             );
         }
     }
@@ -8872,7 +10596,7 @@ fn builtins_and_refusals(lowering: Lowering, jit: bool) -> ([i64; 3], JitStatist
     let source = builtins_and_refusals_source();
     let (mut interpreter, class) = load_with(&source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     interpreter.set_jit_counting(jit);
     let platform = interpreter.platform();
     let instance = expect_ok(interpreter.instantiate(&class, &[platform]), "instantiate");
@@ -9368,7 +11092,7 @@ const LOOP_OF_EXEMPT_BLOCKS: &str = indoc! {"
 #[test]
 fn an_exit_inside_an_exempt_closure_call_materializes_it_exempt() {
     let (mut interpreter, class) = load_with(LOOP_OF_EXEMPT_BLOCKS, Lowering::Reference);
-    interpreter.set_jit_stress(true);
+    interpreter.set_stress(StressMode::CompileEarly, true);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let depth = interpreter.enter(|mutator| mutator.heap().counted_depth());
     let before = interpreter.jit_statistics();
@@ -9379,7 +11103,7 @@ fn an_exit_inside_an_exempt_closure_call_materializes_it_exempt() {
         depth,
         "the exempt frames left the count as they found it"
     );
-    if the_zone_stress_mode_is_on() {
+    if the_stress_mode_compact_code_is_on() {
         return;
     }
     assert!(
@@ -9766,7 +11490,11 @@ ns_runtime::for_each_lowering! {
 /// frame out and one two frames out, their creator running -- a method,
 /// and a block a closure stub laid past its send's slots; and a block
 /// `Later` keeps and runs once its creator has returned, its frame
-/// divorced; each reaching a temporary and an argument.
+/// divorced; each reaching a temporary and an argument. `sumShifted:` has
+/// a loop of its own around the `do:` it inlines, so that its running
+/// frame switches into the copy that eliminates the blocks: the stress mode
+/// `COMPACT_CODE` frees every copy no frame runs within a few safepoints,
+/// before another call could enter it.
 const OUTER_LOCALS: &str = indoc! {"
     class Subject = Object new (
       |
@@ -9817,13 +11545,17 @@ const OUTER_LOCALS: &str = indoc! {"
       sumShifted: numbers = (
         |
           total ::= 0.
+          round ::= 0.
         |
-        numbers do: [:each |
-          |
-            local ::= each.
-          |
-          yes ifTrue: [local:: local + each + 1].
-          total:: total + local.
+        [round < 4] whileTrue: [
+          numbers do: [:each |
+            |
+              local ::= each.
+            |
+            yes ifTrue: [local:: local + each + 1].
+            total:: total + local.
+          ].
+          round:: round + 1.
         ].
         ^total.
       )
@@ -9875,6 +11607,26 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// An exit at one point after another of code that eliminated blocks
+/// naming their frame's registers by reference, one of them made inside
+/// another, whose scope then runs a block with no closure yet: the exit
+/// makes the closures, the frames that made such blocks stay on the stack
+/// marked to retain their registers, and the answers are the interpreter's.
+#[cfg(debug_assertions)]
+// spec: vm.machine.optimized-frame-is-interpreters
+// spec: vm.machine.eliminated-block-made-once
+#[test]
+fn an_exit_makes_the_blocks_that_name_their_frame_by_reference() {
+    let exiting =
+        |interpreter: &mut Interpreter| interpreter.set_stress(StressMode::ForceDeopts, true);
+    let (compiled, statistics, _) =
+        run_optimized_early_configured(OUTER_LOCALS, Lowering::Optimized, true, 6, exiting);
+    let (interpreted, _, _) =
+        run_optimized_early_configured(OUTER_LOCALS, Lowering::Optimized, false, 6, |_| ());
+    assert_eq!(compiled, interpreted);
+    assert!(statistics.materialized_blocks > 0, "{statistics:?}");
+}
+
 /// A recursion whose base case returns from an inlined `ifTrue:`: under
 /// the optimized lowering the conditional's fallback makes the arm's
 /// closure, for a receiver that is no Boolean, and every receiver here is
@@ -9910,8 +11662,8 @@ ns_runtime::for_each_lowering! {
         let reifies = interpreter.jit_body_reifies(&class, MethodSide::Instance, selector);
         let twin = interpreter.jit_twin_offset(&class, MethodSide::Instance, selector);
         // The reference lowering inlines no conditional: its `ifTrue:` is a
-        // send of a real closure, which every activation makes. The zone
-        // stress mode may have freed `fib:`'s code by the end of the run.
+        // send of a real closure, which every activation makes. The stress mode
+        // `COMPACT_CODE` may have freed `fib:`'s code by the end of the run.
         if lowering == Lowering::Optimized {
             assert_eq!(twin, None, "no transfer compiled its twin");
             assert_eq!(statistics.compiled_twins, 0);
@@ -9930,7 +11682,7 @@ ns_runtime::for_each_lowering! {
     /// compiled once, at the first transfer, the later runs make no exit
     /// but a safepoint's, and both lowerings answer what the interpreter
     /// does.
-    // spec: vm.machine.no-fallback-closure
+    // spec: vm.machine.fallback-closure-as-interpreter
     fn a_conditional_sent_to_a_non_boolean_runs_in_the_twin(lowering) {
         let run = |jit: bool| {
             let (mut interpreter, class) = load_with(OUTER_LOCALS, lowering);
@@ -10346,23 +12098,24 @@ ns_runtime::for_each_lowering! {
     /// activations into their frame objects and resuming only the top
     /// one: a creator below the running block is suspended, its married
     /// word the negative `SmallInteger` of its side-table row, and its
-    /// registers lie in its frame object, where the outer-local templates
-    /// read and write them as the interpreter's `frame_local` does --
-    /// never on the activation stack the word does not name.
+    /// registers lie in the `Array` that row names, where the outer-local
+    /// templates' leaf reads and writes them as the interpreter's
+    /// `frame_local` does -- never on the activation stack, which the word
+    /// does not name.
     // spec: vm.machine.outer-local-at-its-frame
     fn outer_locals_reach_a_suspended_creator(lowering) {
         let run = |jit: bool| {
             let (mut interpreter, class) = load_with(OUTER_LOCALS, lowering);
             interpreter.set_jit_enabled(jit);
-            interpreter.set_stress_suspend(true);
+            interpreter.set_stress(StressMode::SuspendFrames, true);
             let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-            let suspensions = interpreter.stress_suspensions();
+            let suspensions = interpreter.stress_count(StressMode::SuspendFrames);
             let mut answer = 0;
             for _ in 0..3 {
                 answer = send_unary(&mut interpreter, &subject, "run");
             }
             assert!(
-                interpreter.stress_suspensions() > suspensions,
+                interpreter.stress_count(StressMode::SuspendFrames) > suspensions,
                 "the run's activations were suspended"
             );
             answer
@@ -10458,14 +12211,17 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `a` exits at its send of a message nothing understands, after a loop
+/// `a` exits at its send of a message the setter of the slot
+/// `doesNotUnderstand` answers, after a loop
 /// that has its body compiled under either lowering; `b` runs to its
 /// return; `callB` sends `b`, and `callBOnce` sends it from a body run
 /// only once, and so interpreted; `apply:` sends `value:` to a block
 /// `makeBlock` makes; `makeAndRun` makes a block in its own machine code
 /// and sends it.
 const MOVING: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | public doesNotUnderstand ::= nil. |
+    ) (
       public a = (
         |
           index ::= 0.
@@ -10473,7 +12229,7 @@ const MOVING: &str = indoc! {"
         [index < 3] whileTrue: [
           index:: index + 1.
         ].
-        ^self missing
+        ^((self missing == self) ifTrue: [1] ifFalse: [0])
       )
       public b = (
         |
@@ -10515,9 +12271,6 @@ const MOVING: &str = indoc! {"
           index:: index + 1.
         ].
         ^[:value | value + index] value: 10
-      )
-      public doesNotUnderstand: message = (
-        ^1
       )
     ) : ()
 "};
@@ -10914,20 +12667,20 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The zone stress mode compacts at the safepoints its schedule picks,
-    /// freeing every body no activation runs, and the program still
+    /// The stress mode `COMPACT_CODE` compacts at the safepoints its schedule
+    /// picks, freeing every body no activation runs, and the program still
     /// answers what it answers without it: the mode the goldens run under
-    /// (`NS_NEXT_STRESS_ZONE`) does what it says.
+    /// (`NS_NEXT_STRESS_COMPACT_CODE`) does what it says.
     #[cfg(debug_assertions)]
     // spec: vm.machine.frame-names-body-by-code
-    fn the_zone_stress_mode_frees_and_moves_bodies(lowering) {
+    fn the_stress_mode_compact_code_frees_and_moves_bodies(lowering) {
         let source = hot_in_turn(20);
         let (mut interpreter, class) = load_with(&source, lowering);
-        interpreter.set_stress_zone(true);
+        interpreter.set_stress(StressMode::CompactCode, true);
         let (answer, done) = run_measured(&mut interpreter, &class);
         let expected: i64 = (1..=20).map(|index: i64| 100 * index).sum();
         assert_eq!(answer, expected, "the interpreter's");
-        assert!(interpreter.stress_zone_compactions() > 0, "the mode compacted");
+        assert!(interpreter.stress_count(StressMode::CompactCode) > 0, "the mode compacted");
         assert!(done.zone_compactions > 0);
         if lowering == Lowering::Optimized {
             assert!(done.freed_bodies > 0, "the hot methods are freed once cold");
@@ -10944,7 +12697,7 @@ ns_runtime::for_each_lowering! {
         // that the first send leaves `spin` uncompiled and its second
         // entry compiles it right after `a`.
         let (mut interpreter, class) = load_with(MOVING, lowering);
-        interpreter.set_stress_zone(true);
+        interpreter.set_stress(StressMode::CompactCode, true);
         interpreter.set_jit_compile_at_back_jump(u32::MAX);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let before = interpreter.jit_statistics();
@@ -11032,14 +12785,14 @@ fn send_number(interpreter: &mut Interpreter, subject: &Root, selector: &str, nu
 }
 
 ns_runtime::for_each_lowering! {
-    /// Thousands of edits of one hot method in a zone of 64 KiB: each
+    /// Thousands of edits of one hot method in a zone of 80 KiB: each
     /// edit's body dies with its version and is freed -- at a full
     /// collection, or by the compaction a full zone asks for -- so that
     /// every new version is compiled and runs in machine code, and the
     /// zone's bodies and returns stay within what the zone holds, not
     /// what the edits made.
     fn thousands_of_edits_keep_compiling_in_a_small_zone(lowering) {
-        let zone_bytes = 65_536;
+        let zone_bytes = 81_920;
         let (mut interpreter, subject, edited) = edited_answer(lowering);
         interpreter.set_jit_zone_bytes(zone_bytes);
         let edits = 3_000;
@@ -11070,8 +12823,8 @@ ns_runtime::for_each_lowering! {
                 );
             }
         }
-        // No body takes fewer than 64 bytes, so the zone holds at most a
-        // thousand of them, whatever the number of edits.
+        // No body takes fewer than 64 bytes, so the zone holds at most
+        // 1,280 of them, whatever the number of edits.
         let bound = zone_bytes / 64;
         assert!(most_bodies <= bound, "{most_bodies} bodies at most");
         assert!(most_returns <= bound, "{most_returns} returns at most");
@@ -11106,10 +12859,10 @@ ns_runtime::for_each_lowering! {
         let done = since(interpreter.jit_statistics(), before);
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 4);
         // The reference lowering's body exits at once and is never
-        // installed. The zone stress mode compacts, and may have freed the
-        // body before the edit and compiled it no more.
+        // installed. The stress mode `COMPACT_CODE` compacts, and may have
+        // freed the body before the edit and compiled it no more.
         if lowering == Lowering::Optimized {
-            if !the_zone_stress_mode_is_on() {
+            if !the_stress_mode_compact_code_is_on() {
                 assert!(compiled, "`answer` was compiled");
                 assert_eq!(done.zone_compactions, 0, "without a compaction");
             }
@@ -11121,9 +12874,9 @@ ns_runtime::for_each_lowering! {
 }
 
 /// `count` methods `leave0`, `leave1`, ..., each looping and then sending
-/// a message the class's `doesNotUnderstand:` answers, which machine code
-/// leaves to the interpreter, and for each a `drive` sending it 70 times,
-/// past the exit budget; and `hot`, which loops and leaves nowhere.
+/// a message the setter of the class's slot `doesNotUnderstand` answers, which
+/// machine code leaves to the interpreter, and for each a `drive` sending it 70
+/// times, past the exit budget; and `hot`, which loops and leaves nowhere.
 fn leaving_bodies(count: usize) -> String {
     let methods: String = (0..count)
         .map(|index| {
@@ -11135,7 +12888,7 @@ fn leaving_bodies(count: usize) -> String {
                     [index < 2] whileTrue: [
                       index:: index + 1.
                     ].
-                    ^self missing{index} + index
+                    ^((self missing{index} == self) ifTrue: [1] ifFalse: [0]) + index
                   )
                   drive{index} = (
                     |
@@ -11155,7 +12908,9 @@ fn leaving_bodies(count: usize) -> String {
         .map(|index| format!("    total:: total + self drive{index}.\n"))
         .collect();
     formatdoc! {"
-        class Subject = Object new () (
+        class Subject = Object new (
+          | public doesNotUnderstand ::= nil. |
+        ) (
         {methods}  public run = (
             |
               total ::= 0.
@@ -11172,9 +12927,6 @@ fn leaving_bodies(count: usize) -> String {
               index:: index + 1.
             ].
             ^sum
-          )
-          public doesNotUnderstand: message = (
-            ^1
           )
         ) : ()
     "}
@@ -11323,13 +13075,15 @@ ns_runtime::for_each_lowering! {
 }
 
 /// `leave:`, which loops and then, when its argument is 0, sends a message
-/// the class's `doesNotUnderstand:` answers, which machine code leaves to
-/// the interpreter; `callLeave:`, which sends it ten times from a loop;
-/// and `drive:`, which sends it a thousand times, its argument 0 -- an
-/// exit -- only at the turn `drive:`'s argument names.
+/// the setter of the class's slot `doesNotUnderstand` answers, which
+/// machine code leaves to the interpreter; `callLeave:`, which sends it ten
+/// times from a loop; and `drive:`, which sends it a thousand times, its
+/// argument 0 -- an exit -- only at the turn `drive:`'s argument names.
 #[cfg(debug_assertions)]
 const DECAYING: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | public doesNotUnderstand ::= nil. |
+    ) (
       public leave: flag = (
         |
           index ::= 0.
@@ -11337,7 +13091,7 @@ const DECAYING: &str = indoc! {"
         [index < 2] whileTrue: [
           index:: index + 1.
         ].
-        flag = 0 ifTrue: [^self missing + index].
+        flag = 0 ifTrue: [^((self missing == self) ifTrue: [1] ifFalse: [0]) + index].
         ^index
       )
       public callLeave: flag = (
@@ -11361,9 +13115,6 @@ const DECAYING: &str = indoc! {"
           index:: index + 1.
         ].
         ^sum
-      )
-      public doesNotUnderstand: message = (
-        ^1
       )
     ) : ()
 "};
@@ -11451,15 +13202,11 @@ ns_runtime::for_each_lowering! {
         let second = since(interpreter.jit_statistics(), before);
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert_eq!(decayed.revived_bodies, 1, "`leave:` is revived");
-            // The miss refuses the first call, which counts nothing; the
-            // interpreter's push of `leave:` counts its first entry, and the
-            // loop's next backward jump switches back into `callLeave:`'s
-            // machine code (`jit::at_back_edge`), whose next call through
-            // the miss stub compiles `leave:` and calls it.
-            assert!(
-                first.back_edge_switches >= 1,
-                "the rest of the run went back into machine code: {first:?}"
-            );
+            // The miss counts `leave:`'s first entry and refuses the first
+            // call, whose push above `callLeave:` counts the second and
+            // compiles it.
+            assert_eq!(first.interpreted_calls, 1, "{first:?}");
+            assert_eq!(first.exits, 0, "`callLeave:` stands: {first:?}");
             assert!(
                 first.compiled_calls >= 1,
                 "and called `leave:`'s machine code: {first:?}"
@@ -11483,8 +13230,7 @@ ns_runtime::for_each_lowering! {
     fn a_body_that_always_exits_compiles_at_most_once_per_two_scavenges(lowering) {
         let (mut interpreter, class) = load_with(DECAYING, lowering);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-        // Compiles `leave:` and the `doesNotUnderstand:` handler once, and
-        // abandons `leave:`.
+        // Compiles `leave:` once, and abandons it.
         spend_the_exit_budget(&mut interpreter, &subject);
         let before = interpreter.jit_statistics();
         for _ in 0..20 {
@@ -11543,20 +13289,17 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `hot:`, which loops and then, when its argument is 0, sends
-/// `valueWithArguments:` to a block it holds, with an Array it holds too,
-/// whose mirror send leaves machine code: `valueWithArguments:` exits at
-/// every call until it is abandoned, and from then on its refused call is
-/// an exit of `hot:`'s. The interpreter runs both without allocating, so
-/// `hot: 0` exits and `hot: 1` does not, and neither allocates.
+/// `hot:`, which loops and then, when its argument is 0, sends itself a message
+/// the setter of the class's slot `doesNotUnderstand` answers, which machine
+/// code leaves for the interpreter: an exit that counts, as a call of a builtin
+/// operation's does not. The message
+/// is all `hot: 0` allocates, so that eden holds those of a whole run, and
+/// `hot: 1` neither exits nor allocates.
 /// `run:exitEvery:` sends `hot:` `count` times from a loop, its argument 0
 /// at every `period`th turn.
-const ALLOCATION_FREE: &str = indoc! {"
+const COLLECTION_FREE: &str = indoc! {"
     class Subject = Object new (
-      |
-        refuse = [:candidate | false].
-        once = {0}.
-      |
+      | public doesNotUnderstand ::= nil. |
     ) (
       public hot: value = (
         |
@@ -11566,7 +13309,7 @@ const ALLOCATION_FREE: &str = indoc! {"
           index:: index + 1.
         ].
         ^value = 0
-          ifTrue: [(refuse valueWithArguments: once) ifTrue: [0] ifFalse: [2]]
+          ifTrue: [self missing == self ifTrue: [2] ifFalse: [0]]
           ifFalse: [index]
       )
       public run: count exitEvery: period = (
@@ -11592,7 +13335,7 @@ const ALLOCATION_FREE: &str = indoc! {"
 
 /// Sends `run: count exitEvery: period` to `subject`, answering what the
 /// JIT did meanwhile and whether a scavenge or a full collection ran.
-fn run_allocation_free(
+fn run_collection_free(
     interpreter: &mut Interpreter,
     subject: &Root,
     count: i64,
@@ -11623,49 +13366,38 @@ fn run_allocation_free(
 }
 
 ns_runtime::for_each_lowering! {
-    /// A run that allocates nothing never scavenges, so its exit counts
+    /// A run whose messages fit eden never scavenges, so its exit counts
     /// never decay; a hot body that leaves machine code once in a thousand
     /// calls is abandoned at its sixty-fourth exit all the same, and
     /// revived once it has been entered interpreted often enough, so that
     /// a long run goes on calling its machine code. Its caller, entered
-    /// once and compiled by on-stack replacement, spends its own exit
-    /// budget on the refused calls while the callee is abandoned, and is
-    /// abandoned for the rest of the test: the callee's machine code is
-    /// then called from the interpreter through the call stub, which the
-    /// last run's assertion admits beside a call through the caller's cell
-    /// (`docs/issues/0331-caller-entered-once-and-compiled-by-on-stack.md`).
-    fn a_rare_exit_without_allocation_does_not_end_a_long_run_interpreted(lowering) {
-        let (mut interpreter, class) = load_with(ALLOCATION_FREE, lowering);
+    /// once and compiled by on-stack replacement, stays in its code while the
+    /// interpreter runs the callee above it, and then calls the callee's
+    /// again.
+    fn a_rare_exit_without_a_collection_does_not_end_a_long_run_interpreted(lowering) {
+        let (mut interpreter, class) = load_with(COLLECTION_FREE, lowering);
         interpreter.set_jit_counting(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let measured = lowering == Lowering::Optimized && !a_stress_mode_is_on();
-        // `valueWithArguments:` is compiled too, and leaves at its mirror
-        // send: the
-        // first 64 rare exits are its own, and abandon it, and from then
-        // on its refused call is `hot:`'s exit. `hot:` is abandoned at
-        // about the 128,000th call and revived 4,096 interpreted calls
-        // later; its next abandonment would come 64,000 calls after that.
+        // `hot:` is abandoned at about the 64,000th call and revived 4,096
+        // interpreted calls later; its next abandonment comes 64,000 calls
+        // after that, and its revival 8,192 calls later still.
         let count = if measured { 150_000 } else { 10_000 };
-        let (long_run, collected) = run_allocation_free(&mut interpreter, &subject, count, 1_000);
-        let (last, _) = run_allocation_free(&mut interpreter, &subject, 1_000, 2_000);
+        let (long_run, collected) = run_collection_free(&mut interpreter, &subject, count, 1_000);
+        let (last, _) = run_collection_free(&mut interpreter, &subject, 1_000, 2_000);
         if measured {
-            assert!(!collected, "the run allocates nothing");
+            assert!(!collected, "eden holds the run's messages");
             assert!(
                 long_run.abandoned_bodies >= 2,
-                "`valueWithArguments:` and `hot:` spent their budgets: {long_run:?}"
+                "`hot:` spent its budget twice: {long_run:?}"
             );
             assert!(long_run.revived_bodies >= 1, "`hot:`'s entries revived it");
             assert_eq!(
                 last.exits, 0,
                 "the last thousand calls stay in machine code: {last:?}"
             );
-            // `run:exitEvery:`, compiled at its loop's 40th backward jump,
-            // spends its own budget on `hot:`'s refused calls while `hot:` is
-            // abandoned, and is abandoned in turn: it calls `hot:`'s machine
-            // code through its cell, or from the interpreter through the
-            // call stub.
             assert!(
-                last.compiled_calls + last.called_entries >= 1000,
+                last.compiled_calls >= 1000,
                 "every call of `hot:` enters its machine code: {last:?}"
             );
         }
@@ -11673,38 +13405,39 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// Bodies that exit at every call, in a run that allocates nothing, are
-    /// revived by their entries after a wait that doubles at each
-    /// abandonment up to 65,536 entries, so that each is compiled at a rate
-    /// that falls geometrically and then stays at once per 65,536 entries.
+    /// A body that exits at every call, in a run whose messages fit eden, is
+    /// revived by its entries after a wait that doubles at each abandonment up
+    /// to sixteen times the first, so that it is compiled at a rate that falls
+    /// geometrically and then stays at once per such a wait.
     fn an_always_exiting_body_recompiles_at_a_backed_off_rate(lowering) {
-        let (mut interpreter, class) = load_with(ALLOCATION_FREE, lowering);
+        let (mut interpreter, class) = load_with(COLLECTION_FREE, lowering);
+        // A quarter of the wait a body really begins with, so that the run
+        // reaches the longest before its messages fill eden.
+        const FIRST_WAIT: u32 = 1_024;
+        interpreter.set_jit_revival_entries(FIRST_WAIT);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let measured = lowering == Lowering::Optimized && !a_stress_mode_is_on();
-        let count = if measured { 300_000 } else { 10_000 };
-        let (done, collected) = run_allocation_free(&mut interpreter, &subject, count, 1);
+        let count = if measured { 75_000 } else { 10_000 };
+        let (done, collected) = run_collection_free(&mut interpreter, &subject, count, 1);
         if measured {
-            assert!(!collected, "the run allocates nothing");
-            // The waits are 4,096, 8,192, 16,384, 32,768 and then 65,536
-            // entries each. Two bodies take turns: `valueWithArguments:`,
-            // which leaves at its mirror send, and `hot:`, whose call of
-            // `valueWithArguments:` is
-            // refused while that is abandoned.
+            assert!(!collected, "eden holds the run's messages");
+            // The waits are 1,024, 2,048, 4,096, 8,192 and then 16,384 entries
+            // each.
             let mut most = 0u64;
             let mut waited = 0u64;
-            let mut wait = 4096u64;
+            let mut wait = u64::from(FIRST_WAIT);
             while waited + wait <= count.unsigned_abs() {
                 waited += wait;
                 most += 1;
-                wait = (wait * 2).min(65_536);
+                wait = (wait * 2).min(16 * u64::from(FIRST_WAIT));
             }
             assert!(
-                (3..=2 * most).contains(&done.revived_bodies),
+                (3..=6 * most).contains(&done.revived_bodies),
                 "revived {} times in {count} entries, at most {most} each: {done:?}",
                 done.revived_bodies
             );
             assert!(
-                done.compiled_bodies <= done.revived_bodies + 3,
+                done.compiled_bodies <= done.revived_bodies + 8,
                 "one compile per revival: {} compiles",
                 done.compiled_bodies
             );
@@ -11717,87 +13450,6 @@ ns_runtime::for_each_lowering! {
                 done.abandoned_entries_out_of_line,
                 done.revived_bodies
             );
-        }
-    }
-}
-
-/// `Thing`, whose factory makes its instance and runs its initializer,
-/// whose slot's message its class answers in its own
-/// `doesNotUnderstand:`, which machine code leaves to the interpreter;
-/// `make`, which sends `Thing new`; and `makeAgain:`, which sends it from
-/// a site of its own only when its argument is true.
-const LEAVING_FACTORY: &str = indoc! {"
-    class Subject = Object new () (
-      class Thing = (
-        |
-          value = self missing.
-        |
-      ) (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      ) : ()
-      public make = (
-        ^Thing new
-      )
-      public makeAgain: making = (
-        making ifTrue: [^Thing new].
-        ^nil
-      )
-    ) : ()
-"};
-ns_runtime::for_each_lowering! {
-    /// A body revived by an entry the miss leaf counts -- a factory's,
-    /// which only a miss counts -- has every cell that refused its calls
-    /// written afresh, not only the site that missed. The initializer
-    /// leaves at its slot's message and is abandoned first; the factory's
-    /// call of it is refused from then on, an exit of the factory's, until
-    /// the factory is abandoned too, its wait lowered to one entry, and
-    /// `make`'s cell names the refusing stub. `makeAgain:`'s site, never
-    /// run before its body is compiled, misses: that entry revives the
-    /// factory, and `make`'s cell must name the miss stub again.
-    // spec: vm.machine.cells-follow-entries
-    fn a_revival_by_a_miss_writes_every_cell_afresh(lowering) {
-        let (mut interpreter, class) = load_with(LEAVING_FACTORY, lowering);
-        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-        let start = interpreter.jit_statistics();
-        let abandoned = |interpreter: &Interpreter| {
-            since(interpreter.jit_statistics(), start).abandoned_bodies
-        };
-        let make_again = |interpreter: &mut Interpreter, making: bool| {
-            let argument = interpreter.stash(Value::boolean(making));
-            expect_ok(
-                interpreter.send(&subject, Symbol::intern("makeAgain:"), &[argument]),
-                "makeAgain:",
-            );
-        };
-        let make = |interpreter: &mut Interpreter| {
-            expect_ok(interpreter.send(&subject, Symbol::intern("make"), &[]), "make");
-        };
-        let mut sends = 0;
-        while abandoned(&interpreter) < 1 && sends < 500 {
-            make(&mut interpreter);
-            sends += 1;
-        }
-        interpreter.set_jit_revival_entries(1);
-        while abandoned(&interpreter) < 2 && sends < 1_000 {
-            make(&mut interpreter);
-            sends += 1;
-        }
-        // Compiled at its second entry, its site not yet run.
-        for _ in 0..2 {
-            make_again(&mut interpreter, false);
-        }
-        let before = interpreter.jit_statistics();
-        make_again(&mut interpreter, true);
-        let revived = since(interpreter.jit_statistics(), before);
-        if let Err(message) = interpreter.verify_cells() {
-            panic!("after the revival: {message}");
-        }
-        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
-            assert_eq!(abandoned(&interpreter), 2, "the initializer, then the factory");
-            assert_eq!(revived.revived_bodies, 1, "`makeAgain:`'s miss revived the factory");
-            assert!(revived.miss_leaf_calls >= 1, "counted by the miss leaf");
         }
     }
 }
@@ -11841,15 +13493,15 @@ fn moved_family_source() -> String {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The machine code of a family a slide moved is freed and compiled
-    /// again: `run`'s body was compiled against its family's base, which
+    /// The machine code of a family a slide moved stays where it is and
+    /// runs on: `run`'s body was compiled against its family's base, which
     /// the collection after the victim's edit moves down over the victim's
-    /// freed range, so `freed_bodies` rises at the collection and the body
-    /// is compiled against the new base at its second entry after it, and
-    /// runs in machine code from then on. `collect_now` is a debug build's.
+    /// freed range. The collection rewrites its code, so that nothing is
+    /// compiled afterwards and every send finds its own cell.
+    /// `collect_now` is a debug build's.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.moved-base-frees-code
-    fn machine_code_of_a_moved_family_compiles_again(lowering) {
+    // spec: vm.machine.moved-base-rewrites-code
+    fn a_slide_of_the_sites_frees_no_code(lowering) {
         let (mut interpreter, class) = load_with(&moved_family_source(), lowering);
         let platform = interpreter.platform();
         let subject = expect_ok(
@@ -11864,45 +13516,37 @@ ns_runtime::for_each_lowering! {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 45);
         }
         let run = Symbol::intern("run");
-        let compiled = interpreter
-            .jit_body_offset(&class, MethodSide::Instance, run)
-            .is_some();
-        // Counted from before the edit: the collect stress mode may slide
-        // the ranges inside it, before `collect_now`.
+        // Counted from before the edit: the stress mode `COLLECT_HEAP` may
+        // slide the ranges inside it, before `collect_now`.
         let slides = interpreter.cache_statistics().site_slides;
-        let before = interpreter.jit_statistics();
         expect_ok(
             interpreter.send(&subject, Symbol::intern("editVictim"), &[]),
             "editVictim",
         );
+        let compiled = interpreter.jit_body_offset(&class, MethodSide::Instance, run);
         interpreter.collect_now();
-        let collected = since(interpreter.jit_statistics(), before);
         let slid = interpreter.cache_statistics().site_slides > slides;
-        let freed_at_once = interpreter
-            .jit_body_offset(&class, MethodSide::Instance, run)
-            .is_none();
-        for _ in 0..2 {
-            assert_eq!(send_unary(&mut interpreter, &subject, "run"), 45);
-        }
-        let recompiled = interpreter
-            .jit_body_offset(&class, MethodSide::Instance, run)
-            .is_some();
+        let kept = interpreter.jit_body_offset(&class, MethodSide::Instance, run);
         let before = interpreter.jit_statistics();
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 45);
-        let third = since(interpreter.jit_statistics(), before);
+        let ran = since(interpreter.jit_statistics(), before);
         if let Err(message) = interpreter.verify_cells() {
             panic!("after the slide: {message}");
         }
         // The reference lowering's sends run uncached, so its families take
-        // no range and nothing slides; its body exits at once. The zone
-        // stress mode frees and compiles bodies at its own safepoints.
-        if lowering == Lowering::Optimized && !the_zone_stress_mode_is_on() {
-            assert!(compiled, "`run` was compiled");
+        // no range and nothing slides; its body exits at once. The stress mode
+        // `COMPACT_CODE` frees and compiles bodies at its own safepoints.
+        if lowering == Lowering::Optimized && !the_stress_mode_compact_code_is_on() {
+            assert!(compiled.is_some(), "`run` was compiled");
             assert!(slid, "the collection slid the ranges");
-            assert!(collected.freed_bodies >= 1, "the moved family's code is freed");
-            assert!(freed_at_once, "no machine code is left for `run`");
-            assert!(recompiled, "`run` is compiled again at its second entry");
-            assert!(third.machine_entries > 0, "`run` runs in machine code again");
+            assert_eq!(kept, compiled, "its machine code stays");
+            assert!(ran.machine_entries > 0, "`run` runs in it at once: {ran:?}");
+            assert_eq!(ran.compiled_bodies, 0, "nothing is compiled: {ran:?}");
+            // The stress mode `CLEAR_CACHES` vacates every cell at each
+            // safepoint.
+            if !StressMode::ClearCaches.is_on_in_environment() {
+                assert_eq!(ran.miss_leaf_calls, 0, "every send finds its own cell: {ran:?}");
+            }
         }
     }
 }
@@ -11991,6 +13635,115 @@ ns_runtime::for_each_lowering! {
                 "{code_ids} code ids past {lowered} committed rows"
             );
         }
+    }
+}
+
+/// A method of twelve thousand locals, three of them used, whose optimized frame
+/// is a few words and which the interpreter's in its place takes far more than
+/// the headroom a shrink leaves. It hands on what `action` answers, and a
+/// negative number goes a way no warm run took. `collected` hands it a block
+/// that runs for the first time, collects and goes on for a while. What `keep`
+/// keeps has the stress mode `SUSPEND_FRAMES` wait some forty safepoints.
+fn wide_frame() -> String {
+    let locals = (0..12_000).map(|number| format!("local{number}"));
+    let locals = locals.collect::<Vec<_>>().join(" ");
+    formatdoc! {"
+        class Subject usingPlatform: platform = Object new (
+          |
+            platform = platform.
+            kept ::= nil.
+          |
+        ) (
+          wide: number action: action = (
+            | {locals} |
+            local0:: number.
+            local6000:: number + 1.
+            local11999:: action value.
+            local11999 < 0 ifTrue: [^self cold: local11999 with: local0 + local6000].
+            ^local0 + local6000 + local11999
+          )
+          cold: answer with: number = (
+            ^answer * number
+          )
+          public run = (
+            | actions sum ::= 0. |
+            actions:: {{[1]. [2]. [3]. [4]. [5]. [6]. [7]. [8]. [9]}}.
+            1 to: 12000 do: [:index |
+              sum:: sum + (self wide: 1 action: (actions at: index \\\\ 9 + 1))].
+            ^sum
+          )
+          public keep = (
+            kept:: Array new: 40000.
+            1 to: 40000 do: [:index | kept at: index put: Object new].
+            platform kernel garbageCollect.
+          )
+          public collected = (
+            ^self wide: 10 action: [
+              platform kernel garbageCollect.
+              platform kernel garbageCollect.
+              1 to: 200 do: [:turn | self cold: turn with: turn].
+              -2]
+          )
+        ) : ()
+    "}
+}
+
+/// What `collected` of `wide_frame`'s answers, sent once `run` is warm, its
+/// collections giving the stack back as far as they may; `before` it, once the
+/// growth of the warm run is forgotten.
+fn collected_under_a_wide_frame(
+    lowering: Lowering,
+    before: impl FnOnce(&mut Interpreter),
+) -> (i64, JitStatistics) {
+    let (mut interpreter, class) = load_spending_with(&wide_frame(), lowering);
+    let platform = interpreter.platform();
+    let subject = expect_ok(
+        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+        "instantiate",
+    );
+    assert_eq!(send_unary(&mut interpreter, &subject, "run"), 95_994);
+    // The first collection after a growth keeps what grew.
+    let kept = interpreter.send(&subject, Symbol::intern("keep"), &[]);
+    expect_ok(kept, "keep");
+    interpreter.set_shrink_pairs(ns_runtime::ShrinkPairs {
+        stack: ns_runtime::Shrink {
+            threshold: 0,
+            headroom: 0,
+        },
+        damped: false,
+        ..ns_runtime::ShrinkPairs::default()
+    });
+    before(&mut interpreter);
+    let answer = send_unary(&mut interpreter, &subject, "collected");
+    (answer, interpreter.jit_statistics())
+}
+
+ns_runtime::for_each_lowering! {
+    /// A full collection under an optimized frame that waits for an
+    /// interpreted callee gives the stack back only past what the
+    /// interpreter's frame takes in its place, which the frame then leaves its
+    /// code for.
+    // spec: vm.machine.exit-writes-every-scope
+    fn a_shrink_keeps_the_room_a_waiting_frame_is_rebuilt_in(lowering) {
+        let (answer, statistics) = collected_under_a_wide_frame(lowering, |_| {});
+        assert_eq!(answer, -42);
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            assert!(statistics.stretches_held > 0, "a frame waited: {statistics:?}");
+            assert!(statistics.optimized_bodies > 0, "it was optimized: {statistics:?}");
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// The same where the frame is not returned into but suspended, at the
+    /// safepoint that collected.
+    // spec: vm.machine.exit-writes-every-scope
+    fn a_shrink_keeps_the_room_a_waiting_frame_is_suspended_from(lowering) {
+        let (answer, _) = collected_under_a_wide_frame(lowering, |interpreter| {
+            interpreter.set_stress(StressMode::SuspendFrames, true);
+        });
+        assert_eq!(answer, -42);
     }
 }
 
@@ -12144,24 +13897,23 @@ ns_runtime::for_each_lowering! {
 
 ns_runtime::for_each_lowering! {
     /// A loop whose every turn leaves machine code -- a send its receiver
-    /// answers in its `doesNotUnderstand:`, which machine code hands to the
-    /// interpreter -- switches back at each backward jump only until its
-    /// body has spent its exit budget: the JIT then abandons it, and the
-    /// rest of the 10,000 turns run interpreted, not an exit and an entry
+    /// answers by the setter of a slot `doesNotUnderstand`, which machine code
+    /// hands to the interpreter -- switches back at each backward jump only
+    /// until its body has spent its exit budget: the JIT then abandons it, and
+    /// the rest of the 10,000 turns run interpreted, not an exit and an entry
     /// each.
     fn a_loop_that_always_exits_is_abandoned_not_reentered(lowering) {
         let source = indoc! {"
-            class Subject = Object new () (
-              public doesNotUnderstand: message = (
-                ^1
-              )
+            class Subject = Object new (
+              | public doesNotUnderstand ::= nil. |
+            ) (
               public run = (
                 |
                   sum ::= 0.
                   index ::= 0.
                 |
                 [index < 10000] whileTrue: [
-                  sum:: sum + self one.
+                  sum:: sum + ((self one == self) ifTrue: [1] ifFalse: [0]).
                   index:: index + 1.
                 ].
                 ^sum.
@@ -12235,7 +13987,7 @@ ns_runtime::for_each_lowering! {
 /// eliminate it, which machine code's cut carries out, popping the frame
 /// as its home; and `byReturn` through the `^` of a block the copy
 /// eliminates, which returns from the frame.
-const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
+const SENDS_WITHOUT_A_TEST_IN_A_REIFIED_COPY: &str = indoc! {"
     class Subject = Object new (
       |
         receiver = Derived new.
@@ -12418,7 +14170,7 @@ const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
     ) : ()
 "};
 
-/// `selector` sent to an instance of `SENDS_WITHOUT_A_TEST_IN_THE_TWIN`'s
+/// `selector` sent to an instance of `SENDS_WITHOUT_A_TEST_IN_A_REIFIED_COPY`'s
 /// class as `send_optimizing` sends it, with the JIT on or off: the
 /// program counter the frame of the method that made the returned block
 /// recorded at its divorce, and what the JIT did.
@@ -12427,7 +14179,8 @@ fn divorced_program_counter(
     selector: &str,
     jit: bool,
 ) -> (usize, JitStatistics) {
-    let (mut interpreter, class) = load_spending_with(SENDS_WITHOUT_A_TEST_IN_THE_TWIN, lowering);
+    let (mut interpreter, class) =
+        load_spending_with(SENDS_WITHOUT_A_TEST_IN_A_REIFIED_COPY, lowering);
     interpreter.set_jit_enabled(jit);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
     interpreter.set_jit_counting(true);
@@ -12460,9 +14213,9 @@ fn divorced_program_counter(
 }
 
 ns_runtime::for_each_lowering! {
-    /// The optimized twin stores the program counter of each instruction
-    /// of its own at which the interpreter stores it, whatever step its
-    /// copy lowers the instruction by -- a send inlined without a test (a
+    /// A copy whose frame is reified stores the program counter of each
+    /// instruction of its own at which the interpreter stores it, whatever
+    /// step it lowers the instruction by -- a send inlined without a test (a
     /// `super` send, a private lexical send at depth 0, a `value:` of a
     /// block the copy eliminated, a public send to `self`), a send tested
     /// by a type-case, a getter
@@ -12471,7 +14224,7 @@ ns_runtime::for_each_lowering! {
     /// it is, records the one the interpreter's records.
     // spec: vm.machine.reify-only-in-twin
     // spec: vm.activation.divorce-on-pop
-    fn the_twin_stores_the_program_counter_of_every_instruction_the_interpreter_stores_at(lowering) {
+    fn a_reified_copy_stores_the_program_counter_of_every_instruction_the_interpreter_stores_at(lowering) {
         let mut differing = Vec::new();
         for selector in [
             "bySuper",
@@ -12487,8 +14240,8 @@ ns_runtime::for_each_lowering! {
             let (compiled, statistics) = divorced_program_counter(lowering, selector, true);
             if pins_the_tiers(lowering) {
                 assert!(
-                    statistics.optimized_switches_into_twins >= 1,
-                    "`{selector}` switches into the twin: {statistics:?}"
+                    statistics.optimized_switches_reified >= 1,
+                    "`{selector}` switches reified: {statistics:?}"
                 );
                 assert!(
                     selector != "byCut" || statistics.cuts >= 1,
@@ -12507,20 +14260,20 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The `^` of a block the copy eliminated, whose home is the frame in
-    /// the optimized twin, divorces the frame in machine code as the
-    /// twin's own return does -- a debug build refuses a frame machine
+    /// The `^` of a block the copy eliminated, whose home is the copy's
+    /// reified frame, divorces the frame in machine code as the
+    /// copy's own return does -- a debug build refuses a frame machine
     /// code returns from reified -- recording the program counter the
     /// interpreter's unwinder records.
     // spec: vm.machine.reify-only-in-twin
     // spec: vm.activation.divorce-on-pop
-    fn a_block_s_return_divorces_its_home_in_the_twin(lowering) {
+    fn a_block_s_return_divorces_its_home_in_a_reified_copy(lowering) {
         let (interpreted, _) = divorced_program_counter(lowering, "byReturn", false);
         let (compiled, statistics) = divorced_program_counter(lowering, "byReturn", true);
         if pins_the_tiers(lowering) {
             assert!(
-                statistics.optimized_switches_into_twins >= 1,
-                "`byReturn` switches into the twin: {statistics:?}"
+                statistics.optimized_switches_reified >= 1,
+                "`byReturn` switches reified: {statistics:?}"
             );
         }
         if !a_stress_mode_polls_out() {
@@ -12776,7 +14529,7 @@ ns_runtime::for_each_lowering! {
     /// `choose:`, optimized on Booleans, given an object with an
     /// `ifTrue:ifFalse:` of its own: the conditional traps, and the
     /// interpreter sends it.
-    // spec: vm.machine.no-fallback-closure
+    // spec: vm.machine.fallback-closure-as-interpreter
     fn a_non_boolean_after_warm_up_traps_once_and_answers_right(lowering) {
         let (answer, statistics) = after_warm_up(lowering, "withNonBoolean");
         assert_eq!(answer, 3);
@@ -12898,21 +14651,20 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `step:at:` sends `probe:` to a `Stranger`, which answers it in its
-/// own `doesNotUnderstand:`, whose handler machine code leaves to the
+/// `step:at:` sends `probe:` to a `Stranger`, where the setter of its
+/// slot `doesNotUnderstand` answers it, which machine code leaves to the
 /// interpreter: an exit of its optimized code at every call, and of its
 /// baseline code too. The site ran, so its send is no trap.
 const ALWAYS_EXITING: &str = indoc! {"
     class Subject = Object new (
       | stranger = Stranger new. |
     ) (
-      class Stranger = () (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      )
+      class Stranger = (
+        | public doesNotUnderstand ::= nil. |
+      ) ()
       step: target at: value = (
-        ^target probe: value
+        target probe: value.
+        ^1 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0 + 0
       )
       public run: count = (
         |
@@ -12963,9 +14715,9 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `step:with:probing:`, a method of `A`, sums `number` twenty times
+/// `step:with:probing:leaving:`, a method of `A`, sums `number` twenty times
 /// and adds what `target` answers `probe: value`: on an `A` it is given a `Stranger`,
-/// which answers in its own `doesNotUnderstand:`, an exit at every call;
+/// where the setter of its slot `doesNotUnderstand` answers, an exit at every call;
 /// on a `B`, a subclass of `A`, a `Prober`, which answers 1 with no
 /// exit, `value` itself: a `Float` sum only where `runBFloat:` gives
 /// one, and a `Float` answer only where `probeB:` gives one. `quietA:`
@@ -12980,18 +14732,16 @@ const ONE_KEY_REFUSED: &str = indoc! {"
         b = B new.
       |
     ) (
-      class Stranger = () (
-        public doesNotUnderstand: message = (
-          ^1
-        )
-      )
+      class Stranger = (
+        | public doesNotUnderstand ::= nil. |
+      ) ()
       class Prober = () (
         public probe: value = (
           ^value
         )
       )
       class A = () (
-        public step: target with: number probing: value = (
+        public step: target with: number probing: value leaving: isLeaving = (
           |
             sum ::= 0.
             index ::= 1.
@@ -12999,6 +14749,10 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           [index <= 20] whileTrue: [
             sum:: sum + number.
             index:: index + 1.
+          ].
+          isLeaving ifTrue: [
+            target probe: value.
+            ^sum asInteger + 1
           ].
           ^(sum asInteger + (target probe: value)) asInteger
         )
@@ -13010,7 +14764,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (a step: stranger with: 1 probing: 1).
+          sum:: sum + (a step: stranger with: 1 probing: 1 leaving: true).
           index:: index + 1.
         ].
         ^sum
@@ -13021,7 +14775,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (b step: prober with: 1 probing: 1).
+          sum:: sum + (b step: prober with: 1 probing: 1 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -13032,7 +14786,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (b step: prober with: 0.5 probing: 1).
+          sum:: sum + (b step: prober with: 0.5 probing: 1 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -13043,7 +14797,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (b step: prober with: 1 probing: 0.5).
+          sum:: sum + (b step: prober with: 1 probing: 0.5 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -13054,7 +14808,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (a step: prober with: 1 probing: 1).
+          sum:: sum + (a step: prober with: 1 probing: 1 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -13065,7 +14819,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           index ::= 0.
         |
         [index < count] whileTrue: [
-          sum:: sum + (self quietA: 10) + (b step: prober with: 1 probing: 1).
+          sum:: sum + (self quietA: 10) + (b step: prober with: 1 probing: 1 leaving: false).
           index:: index + 1.
         ].
         ^sum
@@ -13074,7 +14828,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// `step:with:probing:`'s copy for an `A` is refused for good, and
+    /// `step:with:probing:leaving:`'s copy for an `A` is refused for good, and
     /// its copy for a `B`, made not entrant by a trap at its sum
     /// afterwards, is compiled again while the frames on an `A`, ten for
     /// each on a `B` and none exiting, spend most of the body's budget: a
@@ -13084,7 +14838,7 @@ ns_runtime::for_each_lowering! {
     fn a_key_refused_for_good_does_not_starve_another_key(lowering) {
         let (mut interpreter, class) = load_spending_with(ONE_KEY_REFUSED, lowering);
         // The drivers' frames never switch into their copies, which would
-        // inline `step:with:probing:`: only that body's copies are entered.
+        // inline `step:with:probing:leaving:`: only that body's copies are entered.
         interpreter.set_optimized_switch(false);
         interpreter.set_optimization_budget(100);
         interpreter.set_jit_revival_entries(64);
@@ -13445,9 +15199,9 @@ ns_runtime::for_each_lowering! {
             .live_objects
             .saturating_sub(objects);
         let done = since(interpreter.jit_statistics(), before);
-        // The deopt stress mode forces the copy out at its interrupt
+        // The stress mode `FORCE_DEOPTS` forces the copy out at its interrupt
         // points, which the counts below would see.
-        if !pinned || the_stress_mode_is_on("DEOPT") {
+        if !pinned || StressMode::ForceDeopts.is_on_in_environment() {
             return;
         }
         assert_eq!(done.materialized_blocks, 0, "{done:?}");
@@ -13505,9 +15259,9 @@ ns_runtime::for_each_lowering! {
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 7000);
         let done = since(interpreter.jit_statistics(), before);
-        // The deopt stress mode forces the copy out at its interrupt
+        // The stress mode `FORCE_DEOPTS` forces the copy out at its interrupt
         // points, which the counts below would see.
-        if !pinned || the_stress_mode_is_on("DEOPT") {
+        if !pinned || StressMode::ForceDeopts.is_on_in_environment() {
             return;
         }
         assert_eq!(done.cuts, 0, "{done:?}");
@@ -13572,9 +15326,12 @@ ns_runtime::for_each_lowering! {
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 9900);
         let done = since(interpreter.jit_statistics(), before);
-        // The deopt and invalidate stress modes force the copy out at its
-        // interrupt points, which the counts below would see.
-        if !pinned || the_stress_mode_is_on("DEOPT") || the_stress_mode_is_on("INVALIDATE") {
+        // The stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` force the
+        // copy out at its interrupt points, which the counts below would see.
+        if !pinned
+            || StressMode::ForceDeopts.is_on_in_environment()
+            || StressMode::DiscardOptimized.is_on_in_environment()
+        {
             return;
         }
         assert_eq!(done.optimized_exits, 0, "{done:?}");
@@ -13639,7 +15396,7 @@ ns_runtime::for_each_lowering! {
     /// reads and writes of `count` are its home's register, and its `^`
     /// its home's return -- no exit makes a block, and 100 passes allocate
     /// none of the 200 closures, over a run no collection interrupts.
-    /// Under the deopt stress mode the copy leaves inside the inlined
+    /// Under the stress mode `FORCE_DEOPTS` the copy leaves inside the inlined
     /// blocks, whose closures the exits make, retaining their home's
     /// registers, and the interpreter's answer stands either way.
     fn a_fallback_block_reaching_its_home_by_reference_is_eliminated(lowering) {
@@ -13667,23 +15424,23 @@ ns_runtime::for_each_lowering! {
             .live_objects
             .saturating_sub(objects);
         let done = since(interpreter.jit_statistics(), before);
-        if pinned && !the_stress_mode_is_on("DEOPT") {
+        if pinned && !StressMode::ForceDeopts.is_on_in_environment() {
             assert_eq!(done.materialized_blocks, 0, "{done:?}");
             assert_eq!(done.optimized_exits, 0, "{done:?}");
             assert_eq!(collected(&interpreter), collections, "no collection lowered the count");
             assert!(allocated < 100, "{allocated} objects for 200 closures");
         }
 
-        // Run first with nothing optimized, so that the copies the deopt
-        // stress mode compiles afterwards read full caches and eliminate
+        // Run first with nothing optimized, so that the copies the stress mode
+        // `FORCE_DEOPTS` compiles afterwards read full caches and eliminate
         // the blocks: a copy compiled from empty ones would be left at its
         // forced exits before its speculations ever trapped.
         let (mut deoptimized, class) =
             load_with(A_FALLBACK_BLOCK_WRITES_ITS_HOME_S_LOCAL, lowering);
-        deoptimized.set_jit_stress(true);
+        deoptimized.set_stress(StressMode::CompileEarly, true);
         let subject = expect_ok(deoptimized.instantiate(&class, &[]), "instantiate");
         assert_eq!(send_integer(&mut deoptimized, &subject, "run:", 100), 41100);
-        deoptimized.set_deopt_stress(true);
+        deoptimized.set_stress(StressMode::ForceDeopts, true);
         let before = deoptimized.jit_statistics();
         for _ in 0..5 {
             assert_eq!(send_integer(&mut deoptimized, &subject, "run:", 100), 41100);
@@ -13695,76 +15452,6 @@ ns_runtime::for_each_lowering! {
             assert!(done.materialized_blocks > 0, "{done:?}");
         }
     }
-}
-
-/// `run` sums `sumOf:` of a mixin a body-less declaration applies, first
-/// with a `Library`, then with an `OtherLibrary`: `sumOf:` hands an inlined
-/// `each:` a block whose implicit-receiver send `helper:` is a lexical
-/// send at depth 1 to the enclosing library, whose cell misses inside the
-/// inlined block once the second library arrives. `helper:` answers
-/// `count` either way, so `run` answers 240600000.
-#[cfg(debug_assertions)]
-const A_LEXICAL_SEND_IN_AN_APPLIED_MIXIN_S_BLOCK: &str = indoc! {"
-    class Subject = Object new () (
-      class Library = Object new () (
-        public class M = Object new () (
-          public each: action = (
-            action value: 1.
-            action value: 2.
-            action value: 3.
-          )
-          public sumOf: count = (
-            | total ::= 0. |
-            self each: [:value | total:: total + value + (helper: count)].
-            ^total
-          )
-        )
-        public helper: count = (
-          ^count + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 - 30
-        )
-      )
-      class OtherLibrary = Library new () (
-        public helper: count = (
-          ^count + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 - 60
-        )
-      )
-      class Holder on: library = Object new (
-        | library = library. |
-      ) (
-        public class Applied = Object new <: libraryM.
-        libraryM = (
-          ^library M
-        )
-      )
-      runWith: holder = (
-        | applied = holder Applied new. sum ::= 0. |
-        1 to: 2000 do: [:index | sum:: sum + (applied sumOf: index)].
-        ^sum
-      )
-      public run = (
-        | first = Holder on: Library new. second = Holder on: OtherLibrary new. sum ::= 0. |
-        1 to: 20 do: [:index | sum:: sum + (self runWith: first)].
-        1 to: 20 do: [:index | sum:: sum + (self runWith: second)].
-        ^sum
-      )
-    ) : ()
-"};
-
-/// A leaf called inside an inlined block -- the miss leaf deciding the
-/// lexical send whose cell misses -- reads the block's activation, whose
-/// closure the copy never made, as the interpreter's would read: whether
-/// its code is a body-less declaration's own is its code's to say, which a
-/// debug build holds the frame to. The answer is the interpreter's. A
-/// debug build's, as the check is.
-#[cfg(debug_assertions)]
-#[test]
-fn a_leaf_reads_an_inlined_block_s_activation_whose_closure_is_not_made() {
-    let (mut interpreter, class) = load_spending_with(
-        A_LEXICAL_SEND_IN_AN_APPLIED_MIXIN_S_BLOCK,
-        Lowering::Optimized,
-    );
-    interpreter.set_jit_stress(true);
-    assert_eq!(run(&mut interpreter, &class), 240_600_000);
 }
 
 /// `source` loaded under `lowering`, every body's budget
@@ -13819,8 +15506,8 @@ ns_runtime::for_each_lowering! {
     /// `weigh:` is never optimized on its own. Pinned under the optimized
     /// lowering alone, whose caches give the plan its receivers, and under
     /// no stress mode that changes which copy runs when
-    /// (`pins_the_tiers`): the optimize stress mode requests every body at
-    /// its first spend, and the others free or compile again what the
+    /// (`pins_the_tiers`): the stress mode `OPTIMIZE_EARLY` requests every body
+    /// at its first spend, and the others free or compile again what the
     /// walk chose.
     fn a_small_hot_callee_requests_its_caller_s_optimization(lowering) {
         let (mut interpreter, class, subject) = walking(A_SMALL_HOT_CALLEE, lowering);
@@ -13891,7 +15578,7 @@ const A_HOT_BLOCK: &str = indoc! {"
 /// the homes' machine code through its prologue, which counts the call.
 /// `few`'s block runs out within its home's first few such calls,
 /// `several`'s after more than `LEAST_HOME_CALLS` of them. `few` answers
-/// 4950, `several` 1770.
+/// 4950, `several` 990.
 const HOMES_CALLED_FROM_COMPILED_CODE: &str = indoc! {"
     class Subject = Object new () (
       each: block upTo: count = (
@@ -13909,7 +15596,7 @@ const HOMES_CALLED_FROM_COMPILED_CODE: &str = indoc! {"
         ^self each: [:value | (value * 3) + (value * 5) + (value * 7) - (value * 14)] upTo: 100
       )
       several = (
-        ^self each: [:value | (value * 3) + (value * 5) + (value * 7) - (value * 14)] upTo: 60
+        ^self each: [:value | (value * 3) + (value * 5) + (value * 7) - (value * 14)] upTo: 45
       )
       public calls: times = (
         |
@@ -13983,7 +15670,7 @@ ns_runtime::for_each_lowering! {
         for _ in 0..2 {
             assert_eq!(send_count(&mut interpreter, &subject, "severalCalls:", 0), 0);
         }
-        assert_eq!(send_count(&mut interpreter, &subject, "severalCalls:", 6), 10_620);
+        assert_eq!(send_count(&mut interpreter, &subject, "severalCalls:", 6), 5_940);
         if pins_the_tiers(lowering) {
             assert_eq!(
                 copies_of(&mut interpreter, &class, "several"),
@@ -14481,11 +16168,12 @@ const A_CALLEE_SENT_FROM_AN_INLINED_SCOPE: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     /// A callee that is not inlined, sent from inside an inlined scope
-    /// that holds an eliminated block, runs its budget out: the exit
-    /// writes the optimized frame's scopes and makes the block, the walk
-    /// stops at the scope's frame, which runs no copy of its own, and
-    /// every run answers what the interpreter does. Pinned as
+    /// that holds an eliminated block, runs its budget out: the optimized
+    /// frame stands, its block unmade, while the walk stops at the scope,
+    /// which runs no copy of its own, and every run answers what the
+    /// interpreter does. Pinned as
     /// `a_small_hot_callee_requests_its_caller_s_optimization` is.
+    // spec: vm.machine.standing-frames
     fn a_callee_sent_from_an_inlined_scope_runs_its_budget_out(lowering) {
         let (mut interpreter, class, subject) =
             walking(A_CALLEE_SENT_FROM_AN_INLINED_SCOPE, lowering);
@@ -14502,8 +16190,9 @@ ns_runtime::for_each_lowering! {
         assert_eq!(copies_of(&mut interpreter, &class, "apply:to:"), 0);
         let base = class_answered(&mut interpreter, &subject, "baseClass");
         assert!(copies_of(&mut interpreter, &base, "weigh:") >= 1, "{done:?}");
-        assert!(done.materialized_blocks >= 1, "{done:?}");
-        assert!(done.inlined_frames_materialized >= 1, "{done:?}");
+        assert!(done.stretches_held >= 1, "{done:?}");
+        assert_eq!(done.materialized_blocks, 0, "{done:?}");
+        assert_eq!(done.inlined_frames_materialized, 0, "{done:?}");
     }
 }
 
@@ -14887,12 +16576,14 @@ fn send_with_integer(
 
 ns_runtime::for_each_lowering! {
     /// The walk passes a copy below that does not inline the bodies
-    /// above it, and stops at the one further down that does:
+    /// above it, its frame standing in it, and stops at the one further down
+    /// that does:
     /// `deep:`'s run-out under `C>>weigh:`, sent by `pick:at:`'s own copy
     /// -- which inlined nothing for a `C` -- from `run:count:`'s baseline
     /// code, whose copy inlines all three, requests `deep:` itself, never
     /// `C>>weigh:`. Pinned as
     /// `a_small_hot_callee_requests_its_caller_s_optimization` is.
+    // spec: vm.machine.standing-frames
     fn the_walk_passes_a_copy_that_inlines_nothing_above(lowering) {
         let (mut interpreter, class, subject) =
             walking(A_SCOPE_WITH_A_COPY_OF_ITS_OWN, lowering);
@@ -14998,18 +16689,16 @@ fn twice_the_sum_to(count: i64) -> i64 {
 }
 
 ns_runtime::for_each_lowering! {
-    /// A poll of optimized code that finds a scavenge requested inside an
-    /// inlined scope leaves lightly, and once the safepoint is served the
-    /// frame goes back into that same optimized code at that poll: every
-    /// poll exit of `run:`'s loop goes back in, none goes on in baseline
-    /// code -- no frame switches into it at its loop's head after a
-    /// safepoint -- and the answer is the interpreter's, whether the run
+    /// A frame stands at a poll inside an inlined scope through every
+    /// scavenge, the block its code keeps unmade across the poll not made:
+    /// no exit, no entry, and the answer is the interpreter's, whether the run
     /// loop entered `run:` at its push or a compiled sender called it.
     /// Pinned only under no stress mode: each changes which code runs, or
     /// leaves it at every poll. Debug builds only, where a test sets the
     /// scavenge threshold.
     #[cfg(debug_assertions)]
-    fn a_scavenge_in_an_inlined_loop_goes_back_into_its_optimized_code(lowering) {
+    // spec: vm.machine.standing-frames
+    fn a_scavenge_in_an_inlined_loop_leaves_the_frame_in_its_copy(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
         interpreter.set_scavenge_threshold(64 * 1024);
         let scavenges = interpreter.collector_statistics().scavenges;
@@ -15030,13 +16719,13 @@ ns_runtime::for_each_lowering! {
             return;
         }
         assert!(scavenges >= 2, "{scavenges} scavenges");
-        assert!(done.poll_reentries >= 1, "{done:?}");
-        assert_eq!(done.poll_reentries, done.safepoint_exits, "{done:?}");
-        assert_eq!(done.poll_deoptimizations, 0, "{done:?}");
-        assert_eq!(done.safepoint_resumptions, 0, "{done:?}");
+        assert!(done.stands >= 2, "{done:?}");
+        assert_eq!(done.exits, 0, "{done:?}");
+        assert_eq!(done.materialized_blocks, 0, "{done:?}");
         assert_eq!(done.back_edge_switches, 0, "{done:?}");
-        assert!(rounds.poll_reentries >= 1, "{rounds:?}");
-        assert_eq!(rounds.poll_deoptimizations, 0, "{rounds:?}");
+        assert!(rounds.stands >= 1, "{rounds:?}");
+        assert_eq!(rounds.safepoint_exits, 0, "{rounds:?}");
+        assert_eq!(rounds.materialized_blocks, 0, "{rounds:?}");
     }
 }
 
@@ -15063,15 +16752,15 @@ const A_FLOAT_LOOP_THAT_ALLOCATES: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A poll of optimized code that finds a scavenge requested while the
+    /// A poll of optimized code that takes the exit for a scavenge while the
     /// loop holds its `Float` accumulator unboxed leaves, the exit boxing
     /// the accumulator into its frame word, and once the safepoint is
-    /// served the frame goes back in at that poll, the accumulator decoded
-    /// again: every poll exit goes back in, every poll has an entry, and
-    /// the answer is the interpreter's. Pinned only under no stress mode.
-    /// Debug builds only, where a test sets the scavenge threshold.
+    /// served the frame switches back in at the loop's head, the accumulator
+    /// decoded again: every exit goes back in, none is refused, and the
+    /// answer is the interpreter's. Pinned only under no stress mode. Debug
+    /// builds only, where a test sets the scavenge threshold.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.switch-into-optimized-code
     fn a_scavenge_in_a_float_loop_goes_back_into_its_optimized_code(lowering) {
         let (mut interpreter, class) = load_customizing(A_FLOAT_LOOP_THAT_ALLOCATES, lowering);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -15079,6 +16768,7 @@ ns_runtime::for_each_lowering! {
             assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 200);
         }
         interpreter.set_scavenge_threshold(64 * 1024);
+        interpreter.set_every_safepoint_exits(true);
         let before = interpreter.jit_statistics();
         assert_eq!(
             send_integer(&mut interpreter, &subject, "run:", 20_000),
@@ -15088,73 +16778,68 @@ ns_runtime::for_each_lowering! {
         if lowering != Lowering::Optimized || a_stress_mode_is_on() {
             return;
         }
-        assert!(done.poll_reentries >= 1, "{done:?}");
-        assert_eq!(done.poll_reentries, done.safepoint_exits, "{done:?}");
-        assert_eq!(done.polls_without_an_entry, 0, "{done:?}");
-        assert_eq!(done.poll_deoptimizations, 0, "{done:?}");
+        assert!(done.optimized_switches >= 1, "{done:?}");
+        assert_eq!(done.optimized_switches, done.safepoint_exits, "{done:?}");
+        assert_eq!(done.optimized_switch_refusals, 0, "{done:?}");
     }
 }
 
 ns_runtime::for_each_lowering! {
     /// A frame that left its optimized code at a poll goes back into it
-    /// after a compaction of the code zone moved the code: under the zone
-    /// stress mode, which compacts the zone at its safepoints and every
-    /// other time spares the bodies that have optimized code, sliding
-    /// them, every poll of `run:`'s loop leaves -- the mode holds the
-    /// safepoint request -- and the frame goes back in at the poll's
-    /// entry looked up afresh in the moved copy, answering the
-    /// interpreter's sum. Debug builds only, where the zone stress mode
-    /// exists.
+    /// after a compaction of the code zone moved the code: under the stress
+    /// mode `COMPACT_CODE`, which compacts the zone at its safepoints and every
+    /// other time spares the bodies that have optimized code, sliding them,
+    /// every poll of `run:`'s loop is made to leave -- the mode holds the
+    /// safepoint request -- and the frame goes back in at the head's entry
+    /// looked up afresh in the moved copy, answering the interpreter's sum.
+    /// Debug builds only, where the stress mode `COMPACT_CODE` exists.
     #[cfg(debug_assertions)]
-    // spec: vm.machine.back-into-optimized-code
-    fn a_poll_re_enters_moved_code(lowering) {
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_switches_back_into_moved_code(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
-        interpreter.set_stress_zone(true);
-        let compactions = interpreter.stress_zone_compactions();
+        interpreter.set_every_safepoint_exits(true);
+        interpreter.set_stress(StressMode::CompactCode, true);
+        let compactions = interpreter.stress_count(StressMode::CompactCode);
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 60), twice_the_sum_to(60));
         let done = since(interpreter.jit_statistics(), before);
-        let compactions = interpreter.stress_zone_compactions() - compactions;
-        interpreter.set_stress_zone(false);
+        let compactions = interpreter.stress_count(StressMode::CompactCode) - compactions;
+        interpreter.set_stress(StressMode::CompactCode, false);
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 10100);
         if !pinned || a_stress_mode_is_on() {
             return;
         }
         assert!(compactions >= 2, "{compactions} compactions");
         assert!(done.moved_bytes > 0, "{done:?}");
-        assert!(done.poll_reentries >= 1, "{done:?}");
+        assert!(done.optimized_switches >= 1, "{done:?}");
     }
 }
 
 ns_runtime::for_each_lowering! {
-    /// Under the suspend stress mode, which suspends every activation of
-    /// the run into its frame at its safepoints, a frame that left its
-    /// optimized code at a poll cannot go back in, its stack rebuilt:
-    /// before the suspension the block the copy eliminated is made in the
-    /// frame it is live in, and every scope goes on from its frame in
-    /// baseline code or the interpreter, reading the block -- `nil`
-    /// otherwise, which `value:` would not understand -- and answering the
-    /// interpreter's sum. Debug builds only, where the suspend stress mode
-    /// exists.
+    /// Under the stress mode `SUSPEND_FRAMES`, which suspends every activation
+    /// of the run into its frame at its safepoints, a frame leaves its
+    /// optimized code at a poll: before the suspension the block the copy
+    /// eliminated is made in the frame it is live in, and every scope goes on
+    /// from its frame in baseline code or the interpreter, reading the block
+    /// -- `nil` otherwise, which `value:` would not understand -- and
+    /// answering the interpreter's sum. Debug builds only, where the stress
+    /// mode `SUSPEND_FRAMES` exists.
     #[cfg(debug_assertions)]
     // spec: vm.machine.observers-after-exit
-    fn the_suspend_stress_mode_deoptimizes_at_a_poll(lowering) {
+    fn the_stress_mode_suspend_frames_finds_the_interpreter_s_frames(lowering) {
         let (mut interpreter, subject, pinned) = an_allocating_inlined_loop(lowering);
-        interpreter.set_stress_suspend(true);
+        interpreter.set_stress(StressMode::SuspendFrames, true);
         let before = interpreter.jit_statistics();
         assert_eq!(send_integer(&mut interpreter, &subject, "run:", 300), twice_the_sum_to(300));
         let done = since(interpreter.jit_statistics(), before);
-        let suspensions = interpreter.stress_suspensions();
-        interpreter.set_stress_suspend(false);
+        let suspensions = interpreter.stress_count(StressMode::SuspendFrames);
+        interpreter.set_stress(StressMode::SuspendFrames, false);
         if !pinned || a_stress_mode_is_on() {
             return;
         }
         assert!(suspensions >= 1, "{suspensions} suspensions");
-        assert!(done.poll_deoptimizations >= 1, "{done:?}");
+        assert!(done.optimized_exits >= 1, "{done:?}");
         assert!(done.materialized_blocks >= 1, "{done:?}");
-        // The frame's exit armed nothing while it waited at its poll: it is
-        // armed for once it cannot go back in there.
-        assert!(done.switch_back_armings >= 1, "{done:?}");
     }
 }
 
@@ -15191,14 +16876,15 @@ const A_LOOP_HEADED_BY_AN_INLINED_SEND: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A poll whose loop's head begins an inlined scope stops the frame at
+    /// A poll whose loop's head begins an inlined scope stops the frame,
+    /// where the safepoint takes the exit, at
     /// the send that scope is inlined at, which runs again there: with no
-    /// stress mode the frame goes back in at every poll -- the load of the
+    /// stress mode the frame switches back in at every poll -- the load of the
     /// slot `index` the loop stores, which crosses the back edge bound to
     /// a scratch register alone, whose frame word the collector's pre-pass
-    /// nils, is read past the poll by no code but its own stores, and is
-    /// `nil` at the poll's entry -- and under the deopt stress mode its
-    /// forced exits at the polls go on in baseline code. Both answer the
+    /// drops, is read past the head by no code but its own stores, so that no
+    /// entry brings it -- and under the stress mode `FORCE_DEOPTS`
+    /// its forced exits at the polls go on in baseline code. Both answer the
     /// interpreter's. Debug builds only, where a test sets the scavenge
     /// threshold.
     #[cfg(debug_assertions)]
@@ -15215,13 +16901,14 @@ ns_runtime::for_each_lowering! {
             Symbol::intern("run:"),
         ) == 1;
         interpreter.set_scavenge_threshold(64 * 1024);
+        interpreter.set_every_safepoint_exits(true);
         let before = interpreter.jit_statistics();
         assert_eq!(
             send_integer(&mut interpreter, &subject, "run:", 20_000),
             39_999
         );
         let done = since(interpreter.jit_statistics(), before);
-        interpreter.set_deopt_stress(true);
+        interpreter.set_stress(StressMode::ForceDeopts, true);
         for _ in 0..3 {
             assert_eq!(
                 send_integer(&mut interpreter, &subject, "run:", 2_000),
@@ -15231,13 +16918,15 @@ ns_runtime::for_each_lowering! {
         if lowering != Lowering::Optimized || !copied || a_stress_mode_is_on() {
             return;
         }
-        assert!(done.poll_reentries >= 1, "{done:?}");
-        assert_eq!(done.poll_reentries, done.safepoint_exits, "{done:?}");
-        assert_eq!(done.polls_without_an_entry, 0, "{done:?}");
+        assert!(done.optimized_switches >= 1, "{done:?}");
+        assert_eq!(done.optimized_switches, done.safepoint_exits, "{done:?}");
+        assert_eq!(done.optimized_switch_refusals, 0, "{done:?}");
     }
 }
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;
 
 /// `nil`, `true` and `false` compared, by `=` and by `==`, with futures
 /// whose values are `nil`, `true` and `3`, and with instances of the
@@ -15357,7 +17046,7 @@ const CONSTANTS_AND_FUTURES: &str = indoc! {"
 fn constants_and_futures(lowering: Lowering, jit: bool) -> i64 {
     let (mut interpreter, class) = load_with(CONSTANTS_AND_FUTURES, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     let subject = subject_using_platform(&mut interpreter, &class);
     send_unary(&mut interpreter, &subject, "run")
 }
@@ -15499,7 +17188,7 @@ const SYMBOLS_AND_STRINGS: &str = indoc! {"
 fn run_compared(source: &str, lowering: Lowering, jit: bool) -> i64 {
     let (mut interpreter, class) = load_with(source, lowering);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_jit_stress(jit);
+    interpreter.set_stress(StressMode::CompileEarly, jit);
     let subject = subject_using_platform(&mut interpreter, &class);
     send_unary(&mut interpreter, &subject, "run")
 }
@@ -16256,5 +17945,239 @@ ns_runtime::for_each_lowering! {
         let interpreted = run_compared(INTEGER_ROWS_AT_THE_EDGES, lowering, false);
         assert_eq!(interpreted, expected);
         assert_eq!(run_compared(INTEGER_ROWS_AT_THE_EDGES, lowering, true), interpreted);
+    }
+}
+
+/// Two conditionals in a turn, each of which now and then has a `Keeper` make its
+/// block, which names `own` by reference. The way from the second's making is met
+/// by the one that made a block at the first already: on that one `large` may be
+/// what the keeper answered, any object, on the other it is a raw `Float` past what
+/// a `SmallFloat64` holds, whose word is made there, an object of its own.
+const BOXED_PAST_A_MAKING: &str = indoc! {"
+    class BoxedPastAMaking = Object new (
+      |
+        keeper = Keeper new.
+      |
+    ) (
+      class Keeper = Object new (
+        |
+          kept ::= nil.
+          answer = 3.5.
+        |
+      ) (
+        public ifTrue: action ifFalse: another = (
+          kept:: action.
+          ^answer
+        )
+      )
+
+      turning: start round: round = (
+        | own ::= start. large ::= start * 1.0e200. index ::= 0. |
+        [index < 40] whileTrue: [
+          | made rest |
+          index:: index + 1.
+          large:: large * 1.0.
+          made:: (index + round \\\\ 17 = 3 ifTrue: [keeper] ifFalse: [index \\\\ 2 = 0])
+            ifTrue: [own:: own + index. 1.5]
+            ifFalse: [2.5].
+          rest:: index + round \\\\ 29.
+          [rest = 0] whileTrue: [
+            large:: made.
+            rest:: 1.
+          ].
+          (index + round \\\\ 13 = 3 ifTrue: [keeper] ifFalse: [index \\\\ 2 = 0])
+            ifTrue: [own:: own + index]
+            ifFalse: [2.5].
+        ].
+        ^own + (large * 1.0e-200)
+      )
+
+      public run: rounds = (
+        | round ::= 0. total ::= 0.0. |
+        [round < rounds] whileTrue: [
+          round:: round + 1.
+          total:: total + (self turning: round * 0.5 round: round).
+        ].
+        ^total asInteger
+      )
+
+      public run = (^self run: ROUNDS)
+    ) : ()
+"};
+
+/// A word made for the loop past a making, where eden is full as it is made, leaves
+/// a frame that holds the block that making made, and not what its variable held
+/// before: a frame rebuilt there goes on right, as every one is here, and in any
+/// build where a debugger asked for the interpreter's frames, the copy was given
+/// up while the safepoint was served, or a stack has no room left to enter the
+/// code again (`jit::standing::resumed`).
+// spec: vm.machine.exit-writes-every-scope
+// spec: vm.activation.registers-apart
+#[test]
+fn a_float_boxed_past_a_making_leaves_the_frame_the_making_left() {
+    // Without the threshold, which a debug build alone has, eden fills rarely.
+    let (rounds, runs, least) = if cfg!(debug_assertions) {
+        ("2000", 2, 100)
+    } else {
+        ("20000", 8, 1)
+    };
+    let source = BOXED_PAST_A_MAKING.replace("ROUNDS", rounds);
+    let loaded = |compiles: bool| {
+        let (mut interpreter, class) = load_spending_with(&source, Lowering::Optimized);
+        interpreter.set_stress(StressMode::OptimizeEarly, false);
+        interpreter.set_jit_enabled(compiles);
+        (interpreter, class)
+    };
+    let (mut interpreter, class) = loaded(false);
+    let expected = run(&mut interpreter, &class);
+    let (mut interpreter, class) = loaded(true);
+    for _ in 0..2 {
+        assert_eq!(run(&mut interpreter, &class), expected);
+    }
+    interpreter.set_stress(StressMode::OptimizeEarly, true);
+    interpreter.set_every_safepoint_exits(true);
+    #[cfg(debug_assertions)]
+    interpreter.set_scavenge_threshold(4096);
+    let mut exits = 0;
+    for _ in 0..runs {
+        let (answer, statistics) = run_measured(&mut interpreter, &class);
+        assert_eq!(answer, expected);
+        exits += statistics.eden_full_exits;
+    }
+    if !a_stress_mode_is_on() {
+        assert!(exits >= least, "{exits} rebuilt");
+    }
+}
+
+/// A loop whose `action` holds a block its copy evaluates in line, and which now
+/// and then has a `Keeper` make a block that names `sum`. `rare` is the turn a
+/// keeper keeps the block that writes `action`, on a way no copy compiled before
+/// has met: `touch` runs it from then on, and leaves it by an error, before its
+/// `^`.
+const A_BLOCK_WHERE_ANOTHER_WRITES: &str = indoc! {"
+    class BlockWhereAnotherWrites = Object new () (
+      class Million = Object new () (
+        public value: number = (^1000000)
+      )
+
+      class Keeper = Object new (
+        |
+          kept ::= [3].
+        |
+      ) (
+        public stop = (Error new signal)
+        public touch = (^[kept value] on: Error do: [:error | error return: 3])
+        public ifTrue: action = (
+          kept:: action.
+          ^nil
+        )
+      )
+
+      keep: keeper and: other from: rare to: count = (
+        | action sum ::= 0. index ::= 0. |
+        [index < count] whileTrue: [
+          index:: index + 1.
+          action:: [:number | number + 1].
+          (index = rare ifTrue: [keeper] ifFalse: [false])
+            ifTrue: [action:: Million new. keeper stop. ^sum].
+          (index = 15 ifTrue: [other] ifFalse: [false]) ifTrue: [sum:: sum + 1].
+          keeper touch.
+          sum:: sum + (action value: index).
+        ].
+        ^sum
+      )
+
+      public run = (
+        | keeper = Keeper new. other = Keeper new. |
+        1 to: 40 do: [:each | keep: keeper and: other from: 0 to: 30].
+        ^self keep: keeper and: other from: 100 to: 3000
+      )
+    ) : ()
+"};
+
+/// Once a block that may write a register was made outside the code, its frame
+/// goes on in no code that takes the register for a block it evaluates itself.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_frame_whose_block_writes_where_code_keeps_another_goes_on_right() {
+    let source = A_BLOCK_WHERE_ANOTHER_WRITES;
+    let (mut interpreter, class) = load_spending_with(source, Lowering::Optimized);
+    interpreter.set_jit_enabled(false);
+    let expected = run(&mut interpreter, &class);
+    let (mut interpreter, class) = load_spending_with(source, Lowering::Optimized);
+    interpreter.set_optimization_budget(2_000);
+    for _ in 0..2 {
+        assert_eq!(run(&mut interpreter, &class), expected);
+    }
+}
+
+/// `block`, which the code of `turning:round:` evaluates itself, lies in a
+/// register the block of a conditional names, so that the code shares it once a
+/// `Passing` was met. Past there it hands the block to `act:at:`, inlined.
+#[cfg(debug_assertions)]
+const A_BLOCK_IN_A_SHARED_REGISTER: &str = indoc! {"
+    class BlockInASharedRegister = Object new (
+      |
+        passing = Passing new.
+        evaluating = Evaluating new.
+        ignoring = Ignoring new.
+      |
+    ) (
+      class Passing = Object new () (
+        public ifTrue: action = (^action value)
+      )
+
+      class Evaluating = Object new () (
+        public act: block at: index = (^block value: index)
+      )
+
+      class Ignoring = Object new () (
+        public act: block at: index = (^index)
+      )
+
+      turning: start round: round = (
+        | own ::= start. index ::= 0. rare block = [:each | each + start]. |
+        [index < 40] whileTrue: [
+          index:: index + 1.
+          rare:: index + round \\\\ 17 = 3 ifTrue: [passing] ifFalse: [index \\\\ 2 = 0].
+          index \\\\ 5 = 0
+            ifTrue: [rare ifTrue: [own:: own + 1]]
+            ifFalse: [
+              own:: own + ((round = 40 ifTrue: [evaluating] ifFalse: [ignoring])
+                act: block at: index)].
+          own:: own + (ignoring act: [:each | ^own + each] at: index).
+        ].
+        ^own
+      )
+
+      public run = (
+        | round ::= 0. total ::= 0. |
+        [round < 100] whileTrue: [
+          round:: round + 1.
+          total:: total + (self turning: round \\\\ 10 round: round) \\\\ 1000003.
+        ].
+        ^total
+      )
+    ) : ()
+"};
+
+/// A register holds the block the code evaluates itself whatever its word in the
+/// frame says, which a collection drops, since no instruction reads the block
+/// there: what the code hands on past the collection is the block.
+#[cfg(debug_assertions)]
+// spec: vm.machine.shared-variable-in-its-slot
+// spec: vm.machine.eliminated-block-made-once
+#[test]
+fn a_block_code_evaluates_itself_is_read_from_no_word() {
+    let source = A_BLOCK_IN_A_SHARED_REGISTER;
+    let (mut interpreter, class) = load_spending_with(source, Lowering::Optimized);
+    interpreter.set_jit_enabled(false);
+    let expected = run(&mut interpreter, &class);
+    let (mut interpreter, class) = load_spending_with(source, Lowering::Optimized);
+    for mode in [StressMode::OptimizeEarly, StressMode::MoveObjects] {
+        interpreter.set_stress(mode, true);
+    }
+    for _ in 0..2 {
+        assert_eq!(run(&mut interpreter, &class), expected);
     }
 }

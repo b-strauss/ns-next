@@ -21,6 +21,11 @@ use crate::{Root, Value};
 /// initializer answers its instance, as its end does.
 pub(crate) const INITIALIZER_RETURNS_SELF: &str = "an initializer returns self";
 
+/// Why a frame that dropped an argument, a copied value or its indirection
+/// vector is not restarted.
+pub(crate) const NOTHING_TO_START_WITH: &str =
+    "the frame no longer holds the arguments it would start again with";
+
 /// An unwind a stop started, held by the debugger from the command until
 /// the run loop raises it (`Interpreter::take_started_unwind`): its frame
 /// and what it does there, rooted, since the stop's handles do not outlive
@@ -35,7 +40,7 @@ pub(crate) struct StartedUnwind {
 /// `WeakArray` so that the record keeps no frame alive: a restart begins
 /// the same activation again, so a block made before it, which a later
 /// evaluation of an inlined block it was made in would otherwise show its
-/// temporaries to (`VariableEntry::while_its_block_runs`), cannot tell the
+/// temporaries to (`OuterFrame::temporary`), cannot tell the
 /// evaluation it was made in from the restarted run's. Named by the frame
 /// object, never by the activation's offset, which a popped activation
 /// leaves for the next push to reuse
@@ -130,8 +135,10 @@ impl StartedUnwind {
 /// library -- forcing `signal` or an `ensure:` marker to return would
 /// break the kernel's own invariants -- a value the stop did not hand
 /// out, a withheld one, which the frame's sender would hand the program
-/// (`docs/design/debugger.md`, "Marking objects"), and a value given for
-/// an initializer's frame.
+/// (`docs/design/debugger.md`, "Marking objects"), a value given for
+/// an initializer's frame, and the restart of a frame that dropped what it
+/// would start with before the debugger was attached
+/// (`interpreter::unwind::can_start_again`).
 pub(crate) fn start(
     mutator: &mut Mutator<'_>,
     stop: &mut Stop,
@@ -142,12 +149,14 @@ pub(crate) fn start(
         Command::ForceReturn { frame, value } => (*frame, Some(*value)),
         _ => unreachable!("internal: only a `RestartFrame` and a `ForceReturn` unwind"),
     };
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     if stack::is_shipped(mutator, stack_frame) {
         return Err(String::from(SHIPPED_FRAME));
     }
     let action = match forced {
+        None if !stack::can_start_again(&mutator.heap, stack_frame) => {
+            return Err(String::from(NOTHING_TO_START_WITH));
+        }
         None => StartedAction::Restart,
         Some(None) => StartedAction::ForceReturn(mutator.heap.stash(Value::nil())),
         Some(Some(_)) if stack::is_initializer(&mutator.heap, stack_frame) => {
@@ -162,18 +171,18 @@ pub(crate) fn start(
         }
     };
     // Read again: the value's lookup borrowed the stop.
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     match action {
         StartedAction::Restart => stepping::stop_at_restart(mutator, stack_frame),
         StartedAction::ForceReturn(_) => {
             stepping::begin(mutator, StepAction::Out, Some(stack_frame));
-            // The frame the stop stands in leaves with the unwind: the slot
-            // it stands at is never fetched again for the step to go past.
-            mutator.breakpoints.take_past_once();
         }
     }
-    let reified = stack::reified(&mut mutator.heap, stack_frame);
+    // The frame the stop stands in leaves with the unwind or begins again:
+    // the slot it stands at is not fetched again for the step to go past, nor
+    // for a reach already counted.
+    mutator.breakpoints.forget_the_stopped_fetch();
+    let reified = stack::reified(mutator, stack_frame);
     let frame = mutator
         .heap
         .stash(Value::object(mutator.heap.frame_object(reified)));

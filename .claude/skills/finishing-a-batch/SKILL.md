@@ -8,9 +8,10 @@ description: Use when a stretch of ns-next work is about to be handed back, merg
 ## Overview
 
 The per-commit gates in `CLAUDE.md` do not finish a batch. A batch is
-finished when every check of its pull request has passed -- the CI runs
-the gates of the end of a batch there, the development machine none of
-them -- and a fresh session, with no conversation history, could continue
+finished when every check of its pull request has passed -- locally run
+only the lean `commit` group and the one to three stress modes that fit a
+change, the CI runs the whole gate and all the rest beside the work --
+and a fresh session, with no conversation history, could continue
 from the repository alone -- every decision and finding in it, every
 open piece of work an issue under `docs/issues/`, named by the design
 section of its mechanism. Until both hold, the work is in progress.
@@ -21,10 +22,13 @@ Create a todo for each item.
 
 1. **Decide which checks the pull request runs** from `CLAUDE.md`'s table
    "The gates" against `git diff --stat master...HEAD` (or the batch's
-   commits): every pull request that changes more than Markdown the commit
-   gate on Linux, Windows and macOS; one that changes a path under
+   commits): every pull request that changes more than Markdown the whole
+   commit gate (`commit-full`) on Linux on x64, and what can differ there
+   (`commit-platform`) on Linux on AArch64 and on Windows,
+   and one that changes the JIT, the memory layer or the assembler once by hand on macOS before the
+   merge (`gh workflow run tests.yml --ref <branch> -f os=macos-latest`); one that changes a path under
    `.github/runtime-paths.txt` also the runtime's groups -- the suites
-   archived once, every stress run under the optimized lowering a job,
+   archived once, each of the seven stress runs a job,
    `images`, `caches`, `benchmarks`, `release-checks` and `codegen`; one
    that changes `editors/jetbrains/` also `plugin-verification`. A change
    to the gates' own paths that the list misses is a defect of the list,
@@ -34,50 +38,23 @@ Create a todo for each item.
 2. **The checks pass** on the pull request (step 8 opens it, the skill
    `watching-a-pull-request` follows it): every job green, a skipped one
    only where its condition says so. A failed check is read in its log and
-   fixed on the branch. Under the stress modes, which act only in debug
-   builds, a failure is the runtime's, not the job's: MOVES moves every
-   object at the run loop's safepoints, CACHES vacates every inline cache
-   at every safepoint, COLLECT collects at every safepoint, SCAVENGE
-   verifies the remembered set and scavenges at every safepoint, WIDE
-   encodes every instruction in its wide form, SUSPEND suspends every
-   activation into its frame and runs on from the frames, JIT compiles
-   every body at its first entry and enters it at every push even when its
-   machine code exits at once, EXIT makes every poll in machine code take
-   its exit, ZONE compacts the code zone at every safepoint, freeing every
-   body no activation runs -- every other compaction keeping each body
-   that has optimized code, which it slides -- OPTIMIZE arms every body's
-   optimization budget at 0, so that the next safepoint compiles its
-   optimized code once its baseline code first spends -- under it the
-   back-off after an abandonment or a trap is void, the budget times 4 to
-   the version still 0 -- DEOPT does what OPTIMIZE does and makes
-   optimized code leave at every n-th interrupt point it passes, n drawn
-   afresh at each safepoint, INVALIDATE does what OPTIMIZE does and makes
-   optimized code leave for a safepoint at every tenth interrupt point it
-   passes, which frees every body's optimized copies -- a body freed often
-   sitting out ever more rounds -- before it installs what was requested
-   since, PAUSE stops the run as a debugger's pause does at the safepoints
-   its schedule picks, reads its whole stack and every value one level
-   deep, and continues, BREAKPOINTS patches every statement start of the
-   bodies it finds running at its safepoints with a breakpoint that never
-   stops, each gone past through the run loop's arm, STEP stops the run at
-   the safepoints its schedule picks and takes a burst of steps into, over
-   and out from there, the shipped filter on and off, reading the stack at
-   every stop, SWITCH does what OPTIMIZE does and keeps the budget of
-   every body with an optimized copy armed at 0, so that every backward
-   jump of its baseline code leaves for the interpreter, whose next
-   backward jump switches the frame into the copy wherever the copy's
-   facts allow, and INSTALL checks, after every install's commit, every
-   cache entry against a fresh lookup for its key and every cell against
-   its entry; beside them the run without the JIT, `NS_NEXT_NO_JIT=1`,
-   the interpreter alone. Each suite leaves out the tests
-   `xtask/unreached-tests.txt` lists as reaching no switch (WIDE keeps
-   those that compile; `docs/design/README.md`, "The tests a gate leaves
-   out"), and `run-corpus` reports "ran 6, failed 0, skipped 205". The
-   pull request runs them under the optimized lowering only; the nightly
-   run on `master` runs both lowerings on Linux, macOS and Windows, so a
-   failure there after the merge is the batch's too, and is fixed at once
-   on a branch of its own. `cargo xtask gates <group>` still runs any
-   group by hand, `end-of-batch` all of the runtime's at once, for a
+   fixed on the branch. Under a stress run a failure is the runtime's, not
+   the job's: its modes force what a program meets seldom, and the table in
+   `docs/design/README.md`, "Gates", says what each does and which run sets
+   it. The log's lines above the tests name the run's modes, its pacing and
+   its seed and the command that repeats it; `cargo xtask gates stress
+   --only "stress <MODE>[+<MODE>…]"` with the same `NS_NEXT_STRESS_SEED`
+   narrows it to the modes it needs -- `gates stress-nightly` for a failure of
+   a night, whose modes were paced densely --, and the workflow run's summary has the
+   `gh workflow run stress.yml …` that repeats it on the platform it was
+   seen on. What each run leaves out is in the same
+   document, "The tests a gate leaves out", and `run-corpus` reports "ran 6,
+   failed 0, skipped 205". The pull request paces the modes thinly from a
+   constant seed; the nightly run on `master` paces them densely from a
+   fresh one, on Linux on x64 and AArch64 and on Windows, so a failure there
+   after the merge is the batch's too, and is fixed at once on a branch of
+   its own. `cargo xtask gates <group>` still runs
+   any group by hand, `end-of-batch` all of the runtime's at once, for a
    failure to reproduce locally. Report failures with their output.
 3. **Open work.** Every issue the batch closed is closed in its file --
    `status: closed`, `closed:`, `resolution:` naming the branch, and a
@@ -133,17 +110,16 @@ Create a todo for each item.
    `ToolSearch`; German, one line under 200 characters, the question
    first), since the user has often walked away by the end of a batch. On
    the user's word, push with a bare `git push -u
-   origin <branch>` (never piped), open the pull request with the GitHub
-   MCP tools (`mcp__plugin_github_github__create_pull_request`; its body
-   what the batch built, the decisions taken, the gates run and their
-   results, a section "Closes" and a section "Opens" listing the issues
+   origin <branch>` (never piped), open the pull request with
+   `gh pr create --body-file <file>` (its body what the batch built, the
+   decisions taken, the gates run and their results, a section "Closes" and a section "Opens" listing the issues
    the batch closed and filed, each as a link to its file on the branch,
    `https://github.com/b-strauss/ns-next/blob/<branch>/docs/issues/<file>`,
    with its title -- or "none" -- and the attribution lines), and start
    watching it at once with the skill `watching-a-pull-request`. A pull
    request is a draft only while findings of the branch's reviews are
    still open; once the last review and its re-reviews are clean, it is
-   marked ready for review (`update_pull_request`, `draft: false`) with
+   marked ready for review (`gh pr ready`) with
    the push of their fixes, not after its checks pass (decided with the
    user 2026-12-06). The merge, a merge commit, waits for the user's word
    as well.

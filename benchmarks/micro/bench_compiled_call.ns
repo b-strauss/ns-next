@@ -1,0 +1,78 @@
+/// Two million calls from a compiled loop into a compiled method of one of
+/// eight classes in turn, too many for the loop to take the method in: what
+/// one call between compiled bodies and its return cost. A slowdown means
+/// that the call itself, its dispatch over many classes or the return
+/// became dearer.
+class BenchCompiledCall = Object new () (
+  class AdderZero = Object new () (
+    public add: value = (
+      ^value + 0.
+    )
+  )
+
+  class AdderOne = Object new () (
+    public add: value = (
+      ^value + 1.
+    )
+  )
+
+  class AdderTwo = Object new () (
+    public add: value = (
+      ^value + 2.
+    )
+  )
+
+  class AdderThree = Object new () (
+    public add: value = (
+      ^value + 3.
+    )
+  )
+
+  class AdderFour = Object new () (
+    public add: value = (
+      ^value + 4.
+    )
+  )
+
+  class AdderFive = Object new () (
+    public add: value = (
+      ^value + 5.
+    )
+  )
+
+  class AdderSix = Object new () (
+    public add: value = (
+      ^value + 6.
+    )
+  )
+
+  class AdderSeven = Object new () (
+    public add: value = (
+      ^value + 7.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      sum ::= 0.
+      receivers = {
+        AdderZero new.
+        AdderOne new.
+        AdderTwo new.
+        AdderThree new.
+        AdderFour new.
+        AdderFive new.
+        AdderSix new.
+        AdderSeven new.
+      }.
+    |
+    [round < 2000000] whileTrue: [
+      sum:: sum + ((receivers at: 1 + (round bitAnd: 7)) add: round).
+      round:: round + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

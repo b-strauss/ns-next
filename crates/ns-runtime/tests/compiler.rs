@@ -68,8 +68,8 @@ fn loading_compiles_every_method_and_the_initializer_onto_the_mixin() {
     assert_eq!(
         initializer.instructions(),
         vec![
-            Instruction::LoadSelf { destination: 13 },
-            Instruction::ImplicitReturn { register: 13 }
+            Instruction::LoadSelf { destination: 14 },
+            Instruction::ImplicitReturn { register: 14 }
         ]
     );
 }
@@ -129,40 +129,40 @@ fn the_initializer_lowers_slots_then_initializer_expressions_with_own_slot_indic
             },
             // `q ::= 5.`
             Instruction::LoadLiteral {
-                destination: 14,
+                destination: 15,
                 literal: Literal::SmallInteger(5)
             },
             Instruction::InitializeSlot {
-                source: 14,
+                source: 15,
                 own_index: 1
             },
             // `q:: p.` -- slot reads/writes are lexical sends, and the
-            // value is lowered into the setter's slot, register 14.
+            // value is lowered into the setter's slot, register 15.
             Instruction::SendLexical {
                 depth: 0,
                 selector: Symbol::intern("p"),
-                argument_base: 15,
+                argument_base: 16,
                 argument_sources: vec![],
-                destination: 14,
+                destination: 15,
                 call_site: CallSite { number: 0 },
             },
             Instruction::SendLexical {
                 depth: 0,
                 selector: Symbol::intern("q:"),
-                argument_base: 14,
-                argument_sources: vec![14],
-                destination: 15,
+                argument_base: 15,
+                argument_sources: vec![15],
+                destination: 16,
                 call_site: CallSite { number: 1 },
             },
-            Instruction::LoadSelf { destination: 16 },
-            Instruction::ImplicitReturn { register: 16 },
+            Instruction::LoadSelf { destination: 17 },
+            Instruction::ImplicitReturn { register: 17 },
         ]
     );
     assert_eq!(
         initializer.statement_program_counter,
         vec![(0, 0..1), (1, 1..3), (2, 3..5)]
     );
-    assert_eq!(initializer.register_count, 17);
+    assert_eq!(initializer.register_count, 18);
 }
 
 // spec: bytecode.body.statement-map
@@ -465,16 +465,16 @@ fn the_own_part_is_the_body_of_today() {
     // The parameter is register 0; scratch starts past the header's
     // numbers.
     let parameter_then = |second: i64| {
-        let mut instructions = vec![slot(0, 0), literal(14, second), slot(14, 1)];
-        instructions.extend(answer(15));
+        let mut instructions = vec![slot(0, 0), literal(15, second), slot(15, 1)];
+        instructions.extend(answer(16));
         instructions
     };
-    let mut leaf = vec![literal(13, 3), slot(13, 0), literal(13, 30), slot(13, 1)];
-    leaf.extend(answer(14));
+    let mut leaf = vec![literal(14, 3), slot(14, 0), literal(14, 30), slot(14, 1)];
+    leaf.extend(answer(15));
     let expected = [
-        ("Base", parameter_then(10), 16, vec![(0, 0..1), (1, 1..3)]),
-        ("Middle", parameter_then(20), 16, vec![(0, 0..1), (1, 1..3)]),
-        ("Leaf", leaf, 15, vec![(0, 0..2), (1, 2..4)]),
+        ("Base", parameter_then(10), 17, vec![(0, 0..1), (1, 1..3)]),
+        ("Middle", parameter_then(20), 17, vec![(0, 0..1), (1, 1..3)]),
+        ("Leaf", leaf, 16, vec![(0, 0..2), (1, 2..4)]),
     ];
     for (name, instructions, register_count, statements) in expected {
         let own = nested_mixin(&mut interpreter, &class, name)
@@ -533,18 +533,18 @@ fn the_factory_body_allocates_initializes_and_returns_the_instance() {
     assert_eq!(body.argument_count, 2);
     // The instance and the answer are the first two registers above the
     // header's numbers.
-    assert_eq!(body.register_count, 17);
+    assert_eq!(body.register_count, 18);
     assert_eq!(
         body.instructions(),
         vec![
-            Instruction::AllocateInstance { destination: 15 },
+            Instruction::AllocateInstance { destination: 16 },
             Instruction::InitializeInstance {
-                instance: 15,
-                destination: 16,
+                instance: 16,
+                destination: 17,
                 call_site: CallSite { number: 0 },
             },
-            Instruction::CompleteInstance { instance: 15 },
-            Instruction::Return { register: 15 },
+            Instruction::CompleteInstance { instance: 16 },
+            Instruction::Return { register: 16 },
         ]
     );
     // Four instructions at the argument limit, whatever the arity.

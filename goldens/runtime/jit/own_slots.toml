@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.own-slot-access-guarded"]
+stress_modes = ["VERIFY_CACHES"]
 stdout = '''
 300 201
 600 201

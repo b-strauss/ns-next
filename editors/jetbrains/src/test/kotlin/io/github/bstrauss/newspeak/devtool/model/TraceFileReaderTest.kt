@@ -12,6 +12,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -443,7 +444,8 @@ class TraceFileReaderTest : BasePlatformTestCase() {
         Files.writeString(file, HEADER + "\n")
         // The time as the pauses pass it, so that the waits are the reader's own and not the machine's.
         val now = AtomicLong()
-        val pauses = Collections.synchronizedList(ArrayList<Long>())
+        // Read here while the reader's thread goes on adding to it.
+        val pauses = CopyOnWriteArrayList<Long>()
         val received = Received()
         val reader = TraceFileReader(
             file,
@@ -464,7 +466,7 @@ class TraceFileReaderTest : BasePlatformTestCase() {
         assertEquals(listOf(POLL_MILLISECONDS, 100L, 50L, 400L, LONGEST_POLL_MILLISECONDS, LONGEST_POLL_MILLISECONDS), pauses.take(6))
         val looks = pauses.size
         Files.writeString(file, """{"kind":"event","category":"osr","body":7,"event":"osr-entered","at":1}""" + "\n", StandardOpenOption.APPEND)
-        fun afterTheBytes() = synchronized(pauses) { pauses.drop(looks).firstOrNull { pause -> pause != LONGEST_POLL_MILLISECONDS } }
+        fun afterTheBytes() = pauses.drop(looks).firstOrNull { pause -> pause != LONGEST_POLL_MILLISECONDS }
         waitFor("the event arrives and the reader looks again") { received.records.size == 2 && afterTheBytes() != null }
         assertEquals("appended bytes bring the wait back to the shortest", POLL_MILLISECONDS, afterTheBytes())
         reader.finish()

@@ -1,0 +1,32 @@
+/// newspeak-spec.pdf 3.1.1: an object is a value object only once its
+/// slots "have been initialized". A WeakArray, which refuses a value,
+/// cannot decide about an instance of a value class whose factory has not
+/// returned, so `at:put:` signals that the instance is still under
+/// construction, as an `Ephemeron`'s `key:` does, and stores nothing.
+///
+/// The refusal is caught in the initializer and its text kept in a slot,
+/// so the point completes.
+class AValueUnderConstructionIsNoWeakElement = Object <: Value () (
+  public class Point x: anX refusing: action = Value new (
+    |
+      public x = anX.
+      public refusal = [
+        action value: self.
+        'accepted'.
+      ] on: Error do: [:error | error messageText].
+    |
+  ) ()
+
+  public main: platform args: arguments = (
+    |
+      weak = platform kernel WeakArray new: 1.
+    |
+    platform transcript
+        show: (Point x: 1 refusing: [:point | weak at: 1 put: point]) refusal;
+        newLine;
+        print: (weak at: 1);
+        newLine;
+        show: (Point x: 1 refusing: [:point | weak copyWith: point]) refusal;
+        newLine.
+  )
+)

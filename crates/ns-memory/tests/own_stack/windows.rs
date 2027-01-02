@@ -1,7 +1,6 @@
 //! What Windows makes of machine code on a stack of its own: faults,
 //! debuggers, sampling profilers and the hardware's shadow stack.
 
-use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ops::Range;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -9,10 +8,14 @@ use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
+use ns_assembler::x64::{R10, R11, R13, R14, R15, RAX, RBX, RDI, RSI};
+use ns_memory::shadow_stack::{
+    SHADOW_STACK_ALWAYS_ON, SHADOW_STACK_STRICT, output_under_a_policy, shadow_stack,
+};
 use windows_sys::Win32::Foundation::{
     DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, ERROR_ACCESS_DENIED, EXCEPTION_ACCESS_VIOLATION,
     EXCEPTION_BREAKPOINT, EXCEPTION_SINGLE_STEP, EXCEPTION_STACK_OVERFLOW, HANDLE,
-    STATUS_GUARD_PAGE_VIOLATION, STATUS_STACK_BUFFER_OVERRUN, WAIT_OBJECT_0,
+    STATUS_GUARD_PAGE_VIOLATION, STATUS_STACK_BUFFER_OVERRUN,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, CONTEXT, CONTEXT_FULL_AMD64, CREATE_PROCESS_DEBUG_EVENT,
@@ -25,17 +28,11 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::SystemServices::{
     DYNAMIC_EH_CONTINUATION_TARGET_ADD, DYNAMIC_ENFORCED_ADDRESS_RANGE_ADD,
-    PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DEBUG_ONLY_THIS_PROCESS,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-    GetCurrentThreadStackLimits, GetExitCodeProcess, GetProcessMitigationPolicy,
-    InitializeProcThreadAttributeList, OpenThread, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-    PROCESS_DYNAMIC_EH_CONTINUATION_TARGET, PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE,
-    PROCESS_INFORMATION, ProcessUserShadowStackPolicy, ResumeThread, STARTUPINFOEXW, SuspendThread,
-    THREAD_GET_CONTEXT, THREAD_SET_CONTEXT, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    DEBUG_ONLY_THIS_PROCESS, GetCurrentProcess, GetCurrentThreadStackLimits, OpenThread,
+    PROCESS_DYNAMIC_EH_CONTINUATION_TARGET, PROCESS_DYNAMIC_ENFORCED_ADDRESS_RANGE, ResumeThread,
+    SuspendThread, THREAD_GET_CONTEXT, THREAD_SET_CONTEXT, TerminateProcess,
 };
 
 use super::*;
@@ -138,8 +135,8 @@ fn code_range(program: &Program) -> Range<u64> {
 
 /// The address `label` of `program` was bound at.
 fn address_of_label(program: &Program, label: Label) -> u64 {
-    let offset = program.label_offsets[label.index()].expect("bound");
-    program.writer.zone().executable_address(CodeOffset(offset)) as u64
+    let offset = program.offset_of(label);
+    program.writer.zone().executable_address(offset) as u64
 }
 
 /// The exit code `last_filter` ends its process with.
@@ -171,32 +168,13 @@ fn fault(case: &str) {
         // SAFETY: the filter is a function of the type asked for.
         unsafe { SetUnhandledExceptionFilter(Some(last_filter)) };
     }
-    let mut code = Code::entered(stack);
-    code.push_word();
-    match kind {
-        "read" => {
-            code.assembler.move_immediate(RAX, 0);
-            code.assembler.load(
-                Width::Word64,
-                RAX,
-                Memory {
-                    base: RAX,
-                    displacement: 0,
-                },
-            );
-        }
-        "push" => {
-            let head = code.assembler.label();
-            code.assembler.bind(head);
-            code.push_word();
-            code.assembler.jump(head);
-        }
-        _ => code.call_leaf(0, RBX, RBX),
-    }
-    code.assembler.pop(RAX);
-    code.leave();
+    let program = match kind {
+        "read" => code_reading_address_0(stack),
+        "push" => code_pushing_without_end(stack),
+        _ => code_calling_a_leaf(stack),
+    };
     let own = OwnStack::new();
-    code.finish().enter(&own.block(), &mut (), &[leaf]);
+    program.enter(&own.block(), &mut (), &[leaf]);
 }
 
 #[test]
@@ -297,8 +275,7 @@ enum Resumption {
 
 /// Faults in code on `stack` and goes on there; answers the bytes Windows
 /// and the handler wrote on the own stack below the code's stack pointer.
-fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> usize {
-    const PAINT: u64 = 0xA5A5_A5A5_A5A5_A5A5;
+fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> u64 {
     let mut code = Code::entered(stack);
     let (faulting, resumed) = (code.assembler.label(), code.assembler.label());
     code.push_word();
@@ -326,11 +303,7 @@ fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> usize {
         name_as_a_continuation_target(address).expect("the policy lets it");
     }
     let mut own = OwnStack::new();
-    let committed = OwnStack::UNCOMMITTED..own.reservation.size();
-    own.reservation
-        .words_mut(committed.clone())
-        .expect("committed")
-        .fill(PAINT);
+    own.paint();
     // SAFETY: the handler is a function of the type asked for, and is
     // removed before this function ends.
     let handler = unsafe { AddVectoredExceptionHandler(1, Some(resume_past_the_fault)) };
@@ -348,9 +321,8 @@ fn resume_after_a_fault(stack: Stack, resumption: Resumption) -> usize {
         stack == Stack::OwnWithLimits,
         "{stack:?}: the limits the code ran with"
     );
-    let words = own.reservation.words(committed).expect("committed");
-    let untouched = words.iter().take_while(|word| **word == PAINT).count();
-    ((words.len() - untouched) * 8).saturating_sub(OwnStack::ABOVE_TOP + 8)
+    // Below the one word the code pushed.
+    own.written_below(own.top() - 8)
 }
 
 /// Windows writes the exception's record and context below the faulting
@@ -364,147 +336,23 @@ fn a_vectored_handler_resumes_the_code_on_its_own_stack() {
     for stack in Stack::OWN {
         for resumption in [Resumption::Again, Resumption::Elsewhere] {
             let used = resume_after_a_fault(*stack, resumption);
-            assert!(used > size_of::<CONTEXT>(), "the context lies there");
+            assert!(used > size_of::<CONTEXT>() as u64, "the context lies there");
             println!("{stack:?}, {resumption:?}: {used} bytes written below the stack pointer");
         }
     }
-}
-
-/// Whether the hardware checks this thread's return addresses against its
-/// shadow stack, and whether every mismatch is fatal
-/// (https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-process_mitigation_user_shadow_stack_policy).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShadowStack {
-    /// The policy asks for it.
-    enabled: bool,
-    /// The processor does it: a policy may ask in vain.
-    in_force: bool,
-    strict: bool,
-    /// Only another process may mark this one's code compatible or name
-    /// addresses in it.
-    set_from_outside_only: bool,
-}
-
-/// `None` on a Windows that knows no such policy, before 10 version 2004,
-/// and so has no shadow stack.
-pub fn shadow_stack() -> Option<ShadowStack> {
-    // SAFETY: plain data, for which all-zero is a valid value.
-    let mut policy: PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY = unsafe { zeroed() };
-    // SAFETY: the call writes the structure it is given, whose size it is
-    // told.
-    let answered = unsafe {
-        GetProcessMitigationPolicy(
-            GetCurrentProcess(),
-            ProcessUserShadowStackPolicy,
-            std::ptr::addr_of_mut!(policy).cast::<c_void>(),
-            size_of::<PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY>(),
-        )
-    };
-    if answered == 0 {
-        return None;
-    }
-    // SAFETY: every bit pattern is a valid `Flags`.
-    let flags = unsafe { policy.Anonymous.Flags };
-    let mut pointer = 0u64;
-    // SAFETY: `rdsspq rax` answers the shadow stack's pointer and does
-    // nothing, `rax` staying 0, where there is none.
-    unsafe {
-        std::arch::asm!(
-            ".byte 0xF3, 0x48, 0x0F, 0x1E, 0xC8",
-            inout("rax") pointer,
-            options(nomem, nostack, preserves_flags)
-        );
-    }
-    Some(ShadowStack {
-        enabled: flags & 1 != 0,
-        in_force: pointer != 0,
-        strict: flags & (1 << 4) != 0,
-        set_from_outside_only: flags & (1 << 8) != 0,
-    })
 }
 
 /// `test` run again as `case` in a child whose exploit mitigation policy is
 /// `policy`, the second word of the two a policy has: its exit code. A
 /// child that takes longer than `CHILD_TIME` is ended and fails the test.
 fn run_child_with_policy(test: &str, case: &str, policy: u64) -> i32 {
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-    let program = std::env::current_exe().expect("the test binary");
-    let program = wide(program.to_str().expect("a path of Unicode"));
-    let mut command = wide(&format!("own_stack {}", arguments_of(test).join(" ")));
-    let mut environment: Vec<u16> = std::env::vars()
-        .chain([(CASE.to_owned(), case.to_owned())])
-        .flat_map(|(name, value)| wide(&format!("{name}={value}")))
-        .collect();
-    environment.push(0);
-    let policies = [0u64, policy];
-    // SAFETY: plain data, for which all-zero is a valid value.
-    let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
-    startup.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).expect("small");
-    let mut bytes = 0;
-    // SAFETY: without a list the call only writes the size it needs.
-    unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut bytes) };
-    let mut attributes = vec![0u64; bytes.div_ceil(8)];
-    startup.lpAttributeList = attributes.as_mut_ptr().cast();
-    // SAFETY: plain data, for which all-zero is a valid value.
-    let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
-    // SAFETY: the list is `bytes` long, and it, the policies and every
-    // string, each ending in a zero, outlive the calls that read them.
-    let created = unsafe {
-        InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &mut bytes) != 0
-            && UpdateProcThreadAttribute(
-                startup.lpAttributeList,
-                0,
-                PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize,
-                policies.as_ptr().cast(),
-                size_of_val(&policies),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            ) != 0
-            && CreateProcessW(
-                program.as_ptr(),
-                command.as_mut_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-                environment.as_ptr().cast(),
-                std::ptr::null(),
-                std::ptr::addr_of!(startup.StartupInfo),
-                &mut process,
-            ) != 0
-    };
-    assert!(created, "{}", std::io::Error::last_os_error());
-    // SAFETY: the list was initialized above and is not used again.
-    unsafe { DeleteProcThreadAttributeList(startup.lpAttributeList) };
-    // SAFETY: both handles are this process's own, answered just now.
-    let (child, _thread) = unsafe {
-        (
-            OwnedHandle::from_raw_handle(process.hProcess),
-            OwnedHandle::from_raw_handle(process.hThread),
-        )
-    };
-    let milliseconds = u32::try_from(CHILD_TIME.as_millis()).expect("small");
-    let mut code = 0;
-    // SAFETY: the handle is the child's, open until the end of this call,
-    // and the child is ours to end.
-    let ended = unsafe {
-        let ended = WaitForSingleObject(child.as_raw_handle(), milliseconds) == WAIT_OBJECT_0;
-        if !ended {
-            TerminateProcess(child.as_raw_handle(), 1);
-        }
-        GetExitCodeProcess(child.as_raw_handle(), &mut code);
-        ended
-    };
-    assert!(ended, "{test}, {case}: still ran after 30 s");
-    code.cast_signed()
+    let mut command = this_test_binary();
+    command.args(arguments_of(test)).env(CASE, case);
+    let ended = output_under_a_policy(&command, policy, CHILD_TIME);
+    let ended = ended.unwrap_or_else(|| panic!("{test}, {case}: still ran after 30 s"));
+    ended.status.code().expect("Windows gives every end a code")
 }
 
-/// `PROCESS_CREATION_MITIGATION_POLICY2_CET_USER_SHADOW_STACKS_...` of
-/// winbase.h: always on, in the mode in which a mismatch is fatal only in
-/// code marked compatible, and the strict mode, in which every one is
-/// (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute).
-const SHADOW_STACK_ALWAYS_ON: u64 = 1 << 28;
-const SHADOW_STACK_STRICT: u64 = 3 << 28;
 /// `PROCESS_CREATION_MITIGATION_POLICY2_CET_DYNAMIC_APIS_OUT_OF_PROC_ONLY_ALWAYS_OFF`:
 /// the process may mark its own code compatible and name addresses a
 /// handler may resume at, whatever the default is.
@@ -1164,7 +1012,7 @@ fn sample(stack: Stack, walker: Walker, pushed: Pushed) {
                     Pushed::Word => PUSHED_WORD,
                     Pushed::Address => address_past_a_large_frame(),
                 };
-                let block = own.block_from(own.high() - OwnStack::ABOVE_TOP as u64, word);
+                let block = own.block_from(own.top(), word);
                 let mut sampled = Sampled { calls: 0 };
                 let wrong = program.enter(&block, &mut sampled, &[leaf]);
                 (wrong, block.get(word::EXTRA), sampled.calls)

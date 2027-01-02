@@ -117,9 +117,15 @@ pub(crate) fn forward_identity<'gc>(
     invalidation: Invalidation<'_>,
 ) -> Result<(), ForwardRefusal> {
     use crate::trace::Trace;
+    // The frames that stand hold objects to forward as every other does.
+    #[cfg(ns_jit)]
+    crate::jit::standing::describe_held(mutator);
     let (heap, mut roots) = split(mutator);
-    let mut forwarder = heap.forward_identity(old, new)?;
-    roots.trace(&mut forwarder);
+    let forwarded =
+        (heap.forward_identity(old, new)).map(|mut forwarder| roots.trace(&mut forwarder));
+    #[cfg(ns_jit)]
+    crate::jit::standing::forget_held(mutator);
+    forwarded?;
     mutator.rewrite_machine_classes();
     match invalidation {
         Invalidation::Everything(cause) => {
@@ -143,6 +149,7 @@ impl World {
         shipped_code_path: crate::shipped_code::ShippedCodePath,
     ) -> World {
         let layout = crate::heap::layout::Layout::new();
+        let stress = crate::stress::Stress::from_environment();
         let mut world = World {
             mutator: Mutator {
                 heap: Heap::new_in(&layout),
@@ -166,9 +173,10 @@ impl World {
                 dispatch_ids: crate::heap::DispatchIdAllocator::new(),
                 next_creation_serial: 1,
                 caches: crate::interpreter::inline_cache::InlineCaches::new_in(&layout),
-                jit: crate::jit::JitState::new_in(&layout),
+                jit: crate::jit::JitState::new_in(&layout, &stress),
                 unhandled_exceptions_to_resume: 0,
                 last_unhandled_stack: Vec::new(),
+                last_unhandled_compiled: Vec::new(),
                 depth_reserve: None,
                 taking_depth_reserve: false,
                 futures_made: false,
@@ -179,12 +187,16 @@ impl World {
                 reclaim_buffers: crate::interpreter::ReclaimBuffers::default(),
                 install_epoch: 0,
                 prepared_install: None,
+                stress,
                 #[cfg(debug_assertions)]
-                stress_install: false,
+                booting: true,
             },
         };
         let machine_words = world.mutator.heap.machine_words_handle();
         world.mutator.jit.share_machine_words(machine_words);
+        world.rotate_deoptimization_countdown();
+        let Mutator { jit, stress, .. } = &mut world.mutator;
+        stress.arm_invalidation_count(jit.machine_words());
         world.enter(|mutator| mutator.bootstrap_builtin_classes());
         world
     }
@@ -241,16 +253,29 @@ impl World {
         self.mutator.jit.compaction_requested()
     }
 
-    /// Sets the deopt stress mode's countdown to the next it draws, at
-    /// the run loop's safepoint (`JitState::rotate_deoptimization_countdown`);
-    /// nothing outside the mode.
+    /// Sets `FORCE_DEOPTS`'s countdown to the next it draws, at the run loop's
+    /// safepoint (`Stress::rotate_deoptimization_countdown`); nothing outside
+    /// the mode.
     pub(crate) fn rotate_deoptimization_countdown(&mut self) {
-        self.mutator.jit.rotate_deoptimization_countdown();
+        let Mutator { jit, stress, .. } = &mut self.mutator;
+        stress.rotate_deoptimization_countdown(jit.machine_words());
     }
 
-    /// The invalidate stress mode's round, when the countdown its
-    /// optimized code spends says one is due
-    /// (`jit::invalidate_optimized_for_stress`). Nothing outside the mode.
+    /// The stress modes, for the run loop's safepoint.
+    #[cfg(debug_assertions)]
+    pub(crate) fn stress(&self) -> &crate::stress::Stress {
+        &self.mutator.stress
+    }
+
+    /// `stress`, to be switched and told of a safepoint.
+    #[cfg(debug_assertions)]
+    pub(crate) fn stress_mut(&mut self) -> &mut crate::stress::Stress {
+        &mut self.mutator.stress
+    }
+
+    /// `DISCARD_OPTIMIZED`'s round, when the countdown its optimized code
+    /// spends says one is due (`jit::invalidate_optimized_for_stress`). Nothing
+    /// outside the mode.
     pub(crate) fn invalidate_optimized_for_stress(&mut self) {
         crate::jit::invalidate_optimized_for_stress(&mut self.mutator);
     }
@@ -285,6 +310,12 @@ impl World {
         self.mutator.heap.traced_size()
     }
 
+    /// Whether eden holds an object (`Heap::eden_holds_an_object`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn eden_holds_an_object(&self) -> bool {
+        self.mutator.heap.eden_holds_an_object()
+    }
+
     /// What a compaction of the code zone walks, unweighted: every cell,
     /// which it remaps and a debug build's check verifies after it, and
     /// every body the zone records, which it marks, plans and slides or
@@ -305,7 +336,7 @@ impl World {
     }
 
     /// Vacates every inline cache for `cause` (`Interpreter::invalidate_caches`,
-    /// and the cache stress mode's safepoint).
+    /// and `CLEAR_CACHES`'s safepoint).
     pub(crate) fn invalidate_caches(&mut self, cause: crate::trace_events::VacateCause) {
         crate::interpreter::inline_cache::vacate_every_cache(&mut self.mutator, cause);
     }
@@ -330,9 +361,13 @@ impl World {
     /// beside the heap (`StepRoots`).
     #[cfg(debug_assertions)]
     pub(crate) fn move_everything(&mut self) {
+        #[cfg(ns_jit)]
+        crate::jit::standing::describe_held(&mut self.mutator);
         let mut forwarder: crate::heap::Forwarder<crate::heap::compaction::Shift> =
             self.mutator.heap.move_everything();
         self.forward_step_state(&mut forwarder);
+        #[cfg(ns_jit)]
+        crate::jit::standing::forget_held(&mut self.mutator);
     }
 
     /// Marks everything reachable: the heap's own roots, then the step
@@ -353,15 +388,26 @@ impl World {
     /// beside the heap's, timed like a collection.
     pub(crate) fn scavenge(&mut self, tenure_all: bool) {
         let start = std::time::Instant::now();
+        #[cfg(ns_jit)]
+        crate::jit::standing::describe_held(&mut self.mutator);
         let futures = crate::interpreter::future::resolved_futures(&self.mutator);
         let (heap, mut roots) = split(&mut self.mutator);
         heap.scavenge(tenure_all, futures, |scavenger| {
             use crate::trace::Trace;
             roots.trace(scavenger);
         });
+        #[cfg(ns_jit)]
+        crate::jit::standing::forget_held(&mut self.mutator);
         self.mutator.rewrite_machine_classes();
         self.decay_exits();
         self.mutator.heap.record_scavenge(start.elapsed());
+    }
+
+    /// Counts the time the frames that stand were read in towards the pause
+    /// of the collection they were read for, the next one timed.
+    #[cfg(ns_jit)]
+    pub(crate) fn note_description(&mut self, time: std::time::Duration) {
+        self.mutator.heap.note_description(time);
     }
 
     /// Halves the JIT's exit counts (`JitState::decay_exits`) after a
@@ -388,15 +434,15 @@ impl World {
     }
 
     /// Asserts the remembered-set invariant (`Heap::verify_remembered_set`):
-    /// the scavenge stress mode's check before each of its scavenges.
+    /// `COLLECT_NURSERY`'s check before each of its scavenges.
     #[cfg(debug_assertions)]
     pub(crate) fn verify_remembered_set(&self) {
         self.mutator.heap.verify_remembered_set();
     }
 
     /// Asserts that every inline-cache entry's cell agrees with it
-    /// (`InlineCaches::verify_cells`): the scavenge stress mode's check
-    /// beside the remembered set's.
+    /// (`InlineCaches::verify_cells`): `COLLECT_NURSERY`'s check beside the
+    /// remembered set's.
     #[cfg(debug_assertions)]
     pub(crate) fn verify_cells(&self) {
         if let Err(problem) = self
@@ -427,6 +473,13 @@ impl World {
     /// nothing towards it.
     pub(crate) fn collect(&mut self) {
         let start = std::time::Instant::now();
+        #[cfg(debug_assertions)]
+        self.mutator.jit.verify_unlinked_asked();
+        // Before anything is marked: machine code whose last frame has left
+        // since it was unlinked keeps nothing alive for this collection.
+        self.mutator.reclaim_unlinked();
+        #[cfg(ns_jit)]
+        crate::jit::standing::describe_held(&mut self.mutator);
         // Asked before the compaction lowers the space's occupancy.
         let for_a_table = self.mutator.heap.collecting_for_a_table();
         // Before marking, so that a resolved future nothing but object
@@ -447,7 +500,7 @@ impl World {
         // the compaction, while the mark bits still say what lives.
         // Before `reclaim_ids` clears the rows of the ids it frees.
         let mut budgets = crate::jit::budgets_before_collection(&self.mutator);
-        self.mutator.reclaim_ids(gathered, &mut budgets);
+        let freed_ranges = self.mutator.reclaim_ids(gathered, &mut budgets);
         // After `reclaim_ids`, which may have freed the code ids budget
         // rows are indexed by, and before `shrink_committed_memory` gives
         // the rows past the code table back: every body's machine code
@@ -458,15 +511,19 @@ impl World {
         // live ranges slide down, and every holder of a base is rewritten
         // within this collection -- the caches' now, the heap's by the
         // compaction's walk, and the machine code compiled against a moved
-        // base freed after both, so that no freed body is ever entered at a
-        // stale base (`docs/design/dispatch.md`, "Code families").
+        // base after both, so that no body is ever entered at a stale base
+        // (`docs/design/dispatch.md`, "Code families").
         let slide = self.mutator.caches.plan_slide();
         if let Some(slide) = &slide {
             self.mutator.caches.apply_slide(slide);
         }
         // After `reclaim_ids`, which let the bodies of freed code rows die:
-        // their machine code is freed now, not when the zone fills.
-        self.mutator.jit.free_dead_bodies();
+        // their machine code is freed now, not when the zone fills. And
+        // before the slide's rewriting, which holds every base left to a
+        // live range.
+        self.mutator.jit.unlink_dead_bodies();
+        self.mutator.free_code_of_freed_ranges(&freed_ranges);
+        self.mutator.reclaim_unlinked();
         // After `reclaim_ids`, which let the bodies of freed code rows and
         // dead families die, and before the compaction, which then
         // forwards only the live bodies' rows.
@@ -474,8 +531,10 @@ impl World {
         let mut forwarder = self.mutator.heap.compact_with(slide.as_ref());
         self.forward_step_state(&mut forwarder);
         self.mutator.heap.recycle_forwarding(forwarder);
+        #[cfg(ns_jit)]
+        crate::jit::standing::forget_held(&mut self.mutator);
         if let Some(slide) = &slide {
-            self.mutator.free_code_of_moved_bases(slide);
+            self.mutator.rewrite_code_of_moved_bases(slide);
         }
         self.mutator.heap.reset_collection_limits();
         // A code zone full of active code is tried again: what the
@@ -493,6 +552,8 @@ impl World {
             self.mutator.heap.count_table_collection();
         }
         self.shrink_committed_memory();
+        #[cfg(debug_assertions)]
+        self.mutator.verify_unlinked_stand();
         self.mutator.heap.record_collection(start.elapsed());
     }
 
@@ -508,8 +569,10 @@ impl World {
     /// back").
     fn shrink_committed_memory(&mut self) {
         let pairs = self.mutator.heap.shrink_pairs();
-        // First: it asserts that no machine code runs, whose frames would
-        // lie above the stack's top.
+        // First: it asserts that no entry into machine code is in progress.
+        // The frames of one that left them standing lie above the stack's
+        // top, which then gives nothing back (`Heap::shrink_reservations`),
+        // and in bodies the zone keeps.
         let bytes = self.mutator.jit.shrink_zone(pairs.code_zone, pairs.damped);
         self.mutator.heap.count_decommit(bytes);
         self.mutator.heap.shrink_reservations();
@@ -553,7 +616,7 @@ impl World {
     }
 
     /// Whether every full collection slides the site ranges once any is
-    /// free (`InlineCaches::set_eager_slides`): the collect stress mode's.
+    /// free (`InlineCaches::set_eager_slides`): `COLLECT_HEAP`'s.
     #[cfg(debug_assertions)]
     pub(crate) fn set_eager_slides(&mut self, eager: bool) {
         self.mutator.caches.set_eager_slides(eager);
@@ -564,6 +627,12 @@ impl World {
     pub(crate) fn set_table_floors(&mut self, floors: crate::TableFloors) {
         self.mutator.heap.set_table_floors(floors);
         self.mutator.caches.set_site_floor(floors.sites);
+    }
+
+    /// Whether every variable is kept to its method's end
+    /// (`Interpreter::keeps_every_variable`).
+    pub(crate) fn keeps_every_variable(&self) -> bool {
+        self.mutator.heap.keeps_every_variable()
     }
 
     /// The collector's counts and pauses (`Interpreter::collector_statistics`).
@@ -593,7 +662,7 @@ mod tests {
 
     /// The immediates' class words name the classes `class_of` answers
     /// after each mover: a scavenge that tenures everything, a full
-    /// collection and the move stress mode's move.
+    /// collection and `MOVE_OBJECTS`'s move.
     // `collect_now` and `scavenge_now` are a debug build's.
     #[cfg(debug_assertions)]
     #[test]

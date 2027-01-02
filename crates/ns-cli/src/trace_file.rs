@@ -35,20 +35,14 @@ pub(crate) const FORMAT: &str = "ns-next-trace";
 pub(crate) const VERSION: u32 = 1;
 
 /// The architecture the file's `code` records are instructions of: the
-/// one this binary's JIT emits for, the targets `ns-runtime`'s `build.rs`
-/// sets `cfg(ns_jit)` for; `None` where it has no JIT and so writes no
-/// `code` record.
+/// one this binary's JIT emits for; `None` where it has no JIT
+/// (`ns_runtime::HAS_A_JIT`) and so writes no `code` record.
 pub(crate) fn architecture() -> Option<&'static str> {
-    if cfg!(target_arch = "x86_64") {
-        Some("x64")
-    } else if cfg!(all(
-        target_arch = "aarch64",
-        any(target_os = "linux", target_os = "macos")
-    )) {
-        Some("aarch64")
+    ns_runtime::HAS_A_JIT.then_some(if cfg!(target_arch = "aarch64") {
+        "aarch64"
     } else {
-        None
-    }
+        "x64"
+    })
 }
 
 /// How many module texts keep their line index: a run describes the
@@ -512,22 +506,6 @@ pub(crate) fn event_record(event: &TraceEvent) -> Value {
             fields.value("type-case-arms", *type_case_arms);
             fields.value("eliminated-blocks", *eliminated_blocks);
         }
-        TraceEventKind::OptimizedTwin {
-            key,
-            entered,
-            bytes,
-        } => {
-            fields.key(key, entered);
-            fields.value("bytes", *bytes);
-        }
-        TraceEventKind::OptimizedTwinHeld {
-            key,
-            entered,
-            reason,
-        } => {
-            fields.key(key, entered);
-            fields.value("reason", reason.name());
-        }
         TraceEventKind::OptimizationRefused {
             key,
             entered,
@@ -550,6 +528,15 @@ pub(crate) fn event_record(event: &TraceEvent) -> Value {
             fields.body("in-body", in_body);
             fields.body("callee", callee);
             fields.value("at", *program_counter);
+        }
+        TraceEventKind::Split {
+            key,
+            entered,
+            in_body,
+            apart: _,
+        } => {
+            fields.key(key, entered);
+            fields.body("in-body", in_body);
         }
         TraceEventKind::InlineDeclined {
             key,

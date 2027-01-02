@@ -1,0 +1,5 @@
+rules = ["vm.machine.exit-writes-every-scope", "vm.activation.registers-apart"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''
+525110
+'''

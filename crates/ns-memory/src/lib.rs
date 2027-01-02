@@ -8,9 +8,10 @@
 //! call is in `platform`, and everything this crate hands out is safe to use.
 //! The heap reads its objects through `Reservation::prefix`, the committed
 //! read-write range at the base, which is lent in O(1), and its activation
-//! stack through `Reservation::accessible`/`accessible_mut`, that whole
-//! range lent with no check at all, so that the one bounds check of a
-//! stack access is the index's. The heap's young allocations bump a cursor
+//! stack, which grows downwards, through the range at the high end
+//! (`Reservation::accessible_suffix`), whose words `suffix_word` and its
+//! neighbours number from that end, one comparison an access. The heap's
+//! young allocations bump a cursor
 //! the reservation holds (`Reservation::bump`), one comparison against a
 //! limit inside that prefix; the cursor's two words lie in a cage's words
 //! page or apart (`SharedCursor`), and machine code bumps them in place.
@@ -20,8 +21,10 @@
 //! (docs/design/execution.md, "Executable memory"); `CodeZone::enter` runs
 //! it, and it calls Rust back through the zone's leaf shim. Before it
 //! enters, the JIT asks `native_stack::remaining_bytes` whether the
-//! running thread's stack has room for the return addresses of compiled
-//! frames.
+//! running thread's stack has room for the leaves the code calls, whose
+//! frames lie on the activation stack, and before it makes a zone at all,
+//! it asks `shadow_stack::refuses_rewritten_returns` whether the process
+//! may leave frames otherwise than by their returns.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -33,15 +36,14 @@ mod page_map;
 mod platform;
 mod random;
 pub mod reach;
+pub mod shadow_stack;
 
 use std::cell::Cell;
 use std::ops::Range;
 use std::ptr::NonNull;
 
 pub use cage::{CAGE_GRANULARITY, Cage};
-pub use code_zone::{
-    CodeOffset, CodeWriter, CodeZone, ENTRY_BLOCK_WORDS, EntryBlock, LEAF_STACK_POINTER_WORD, Leaf,
-};
+pub use code_zone::{CodeOffset, CodeWriter, CodeZone, ENTRY_BLOCK_WORDS, EntryBlock, Leaf};
 pub use in_place::{SharedWords, WordsPage};
 use page_map::PageMap;
 pub use random::{RandomError, fill_random};
@@ -188,7 +190,9 @@ impl SharedCursor {
 /// are committed and how they are protected. The base never moves, so a byte
 /// offset from it can serve as a handle. The heap's access path is
 /// `prefix`: the end of the committed read-write range at the base is kept
-/// as a field, refreshed whenever the page map changes.
+/// as a field, refreshed whenever the page map changes. A reservation that
+/// is committed from its high end down is read through `suffix`, `suffix_word`
+/// and their neighbours, the committed range that ends there kept likewise.
 pub struct Reservation {
     base: NonNull<u8>,
     /// The cage's claim of the region this reservation is, given back when
@@ -197,10 +201,20 @@ pub struct Reservation {
     size: usize,
     pages: PageMap,
     accessible_prefix: usize,
-    /// `accessible_prefix` in words, kept beside it so that `accessible`,
-    /// which the activation stack's every register access goes through,
-    /// lends its slice without a shift.
-    accessible_words: usize,
+    /// The first word past the last the suffix lends, which `suffix_word`
+    /// counts down from -- the reservation's end but for the words kept out
+    /// of the suffix (`keep_past_suffix`): kept rather than computed, since
+    /// the activation stack's every register access starts from it.
+    high_end: NonNull<u64>,
+    /// The words between `high_end` and the reservation's end, which no
+    /// suffix lends.
+    past_suffix: usize,
+    /// The length of the committed read-write range that ends at the high
+    /// end, in words, so that `suffix_word` compares without a shift.
+    suffix_words: usize,
+    /// `!suffix_words`, which every place of a word of the suffix lies above
+    /// (`suffix_word_at`).
+    suffix_floor: usize,
     cursor: SharedCursor,
 }
 
@@ -239,7 +253,10 @@ impl Reservation {
             size,
             pages: PageMap::new(),
             accessible_prefix: 0,
-            accessible_words: 0,
+            high_end: high_end_of(base, size),
+            past_suffix: 0,
+            suffix_words: 0,
+            suffix_floor: !0,
             cursor: SharedCursor::new(),
         })
     }
@@ -253,7 +270,10 @@ impl Reservation {
             size,
             pages: PageMap::new(),
             accessible_prefix: 0,
-            accessible_words: 0,
+            high_end: high_end_of(base, size),
+            past_suffix: 0,
+            suffix_words: 0,
+            suffix_floor: !0,
             cursor: SharedCursor::new(),
         }
     }
@@ -408,12 +428,14 @@ impl Reservation {
         self.record(range, conservative);
     }
 
-    /// Every change to the page map goes through here, so the prefix the heap
-    /// reads on every access is never stale.
+    /// Every change to the page map goes through here, so the prefix and the
+    /// suffix the heap reads on every access are never stale.
     fn record(&mut self, range: Range<usize>, state: Option<Protection>) {
         self.pages.set(range, state);
         self.accessible_prefix = self.pages.accessible_prefix();
-        self.accessible_words = self.accessible_prefix / 8;
+        self.suffix_words =
+            (self.pages.accessible_suffix(self.size) / 8).saturating_sub(self.past_suffix);
+        self.suffix_floor = !self.suffix_words;
         // A shrunken prefix takes the cursor's limit with it, so no bump
         // lends memory that is no longer committed.
         self.cursor
@@ -553,44 +575,241 @@ impl Reservation {
         (end.is_multiple_of(8) && end <= self.accessible_prefix).then_some(())
     }
 
-    /// The words of the whole committed read-write prefix at the base, with
-    /// no check at all: its end is the field every change to the page map
-    /// refreshes, a whole number of pages and so of words, inside the
-    /// reservation and so below `isize::MAX` bytes. What indexes the slice
-    /// then makes the one bounds check the access needs -- the activation
-    /// stack's register access, which the run loop makes on nearly every
-    /// instruction.
-    #[inline(always)]
-    pub fn accessible(&self) -> &[u64] {
-        // SAFETY: `0..accessible_prefix` is committed read-write from the
-        // page-aligned base, so it is 8-byte aligned and initialized, and
-        // its length is a multiple of the page size; it lies inside the
-        // reservation, which `reserve` bounds by `isize::MAX` bytes, so its
-        // length is one `from_raw_parts` allows on every target; `&self`
-        // keeps `protect` and `decommit` away while the slice lives.
+    /// Keeps the reservation's last `words` words out of the suffix, whose
+    /// numbering begins below them from now on: nothing the suffix lends
+    /// reaches them, so that they read as the zero their page was committed
+    /// with for as long as it stays committed. For a reservation of which
+    /// nothing is committed yet, and for less than a page.
+    ///
+    /// # Panics
+    ///
+    /// For a reservation of which something is committed, and for `words`
+    /// that fill a page.
+    pub fn keep_past_suffix(&mut self, words: usize) {
+        assert!(
+            self.pages.accessible_suffix(self.size) == 0 && words < Reservation::page_size() / 8,
+            "words are kept out of a suffix before it is committed, and less than a page of them"
+        );
+        self.past_suffix = words;
+        // SAFETY: a reservation holds a page at least, and `words` fill less
+        // than one, so the address lies inside it.
+        self.high_end = unsafe { high_end_of(self.base, self.size).sub(words) };
+    }
+
+    /// The words `keep_past_suffix` kept out of the suffix, in address
+    /// order; none while their page is not committed.
+    pub fn words_past_suffix(&self) -> &[u64] {
+        if self.pages.accessible_suffix(self.size) == 0 {
+            return &[];
+        }
+        // SAFETY: the words are the reservation's last `past_suffix`, less
+        // than a page of them, and the last page is committed read-write;
+        // `&self` keeps `protect` and `decommit` away while the slice lives.
+        unsafe { std::slice::from_raw_parts(self.high_end.as_ptr(), self.past_suffix) }
+    }
+
+    /// The words of the whole committed read-write range that ends at the
+    /// reservation's high end, in address order, with no check at all: its
+    /// length is the field every change to the page map refreshes.
+    pub fn accessible_suffix(&self) -> &[u64] {
+        // SAFETY: as for `suffix`, for every word of the suffix.
         unsafe {
-            std::slice::from_raw_parts(self.base.as_ptr().cast::<u64>(), self.accessible_words)
+            std::slice::from_raw_parts(self.word_from_end(self.suffix_words), self.suffix_words)
         }
     }
 
-    /// As `accessible`, mutably.
+    /// The last `words` words of the reservation, in address order, when
+    /// every one is committed read-write: `prefix` for what grows down from
+    /// the high end, one comparison like it. 0 lends an empty slice.
     #[inline(always)]
-    pub fn accessible_mut(&mut self) -> &mut [u64] {
-        // SAFETY: as for `accessible`, and `&mut self` makes the slice
-        // unique.
-        unsafe {
-            std::slice::from_raw_parts_mut(self.base.as_ptr().cast::<u64>(), self.accessible_words)
+    pub fn suffix(&self, words: usize) -> Option<&[u64]> {
+        if words > self.suffix_words {
+            return None;
         }
+        // SAFETY: the last `suffix_words` words of the reservation are
+        // committed read-write (`record`), and so initialized; the high end
+        // is a page boundary, so they are 8-byte aligned; they lie inside
+        // the reservation, which `reserve` bounds by `isize::MAX` bytes;
+        // `&self` keeps `protect` and `decommit` away while the slice lives.
+        Some(unsafe { std::slice::from_raw_parts(self.word_from_end(words), words) })
+    }
+
+    /// As `suffix`, mutably.
+    #[inline(always)]
+    pub fn suffix_mut(&mut self, words: usize) -> Option<&mut [u64]> {
+        if words > self.suffix_words {
+            return None;
+        }
+        // SAFETY: as for `suffix`, and `&mut self` makes the slice unique.
+        Some(unsafe { std::slice::from_raw_parts_mut(self.word_from_end(words), words) })
+    }
+
+    /// Word `index` counted down from the reservation's high end, word 0
+    /// the last. Panics past the committed read-write suffix: the one
+    /// comparison the access makes, which the run loop makes for a register
+    /// on nearly every instruction.
+    #[inline(always)]
+    pub fn suffix_word(&self, index: usize) -> u64 {
+        if index >= self.suffix_words {
+            past_the_suffix(index, self.suffix_words);
+        }
+        // SAFETY: `index < suffix_words`, so the word is one of `suffix`'s.
+        unsafe { self.word_below(index).read() }
+    }
+
+    /// Writes the word `suffix_word` reads.
+    #[inline(always)]
+    pub fn set_suffix_word(&mut self, index: usize, bits: u64) {
+        if index >= self.suffix_words {
+            past_the_suffix(index, self.suffix_words);
+        }
+        // SAFETY: as for `suffix_word`, and `&mut self` keeps every slice of
+        // the reservation away.
+        unsafe { self.word_below(index).write(bits) }
+    }
+
+    /// `suffix_word` of word `index + further`: one comparison, of the sum,
+    /// and an address in which a constant `further` is the processor's
+    /// displacement, where the sum counted down would be computed.
+    #[inline(always)]
+    pub fn suffix_word_past(&self, index: usize, further: usize) -> u64 {
+        let word = index.wrapping_add(further);
+        if word >= self.suffix_words {
+            past_the_suffix(word, self.suffix_words);
+        }
+        // SAFETY: `word < suffix_words`, so the word is one of `suffix`'s, and
+        // the address, computed modulo the address space as the sum was, is
+        // `word_below(word)`.
+        unsafe { self.word_below(index).wrapping_sub(further).read() }
+    }
+
+    /// Writes the word `suffix_word_past` reads.
+    #[inline(always)]
+    pub fn set_suffix_word_past(&mut self, index: usize, further: usize, bits: u64) {
+        let word = index.wrapping_add(further);
+        if word >= self.suffix_words {
+            past_the_suffix(word, self.suffix_words);
+        }
+        // SAFETY: as for `suffix_word_past`, and `&mut self` keeps every
+        // slice of the reservation away.
+        unsafe { self.word_below(index).wrapping_sub(further).write(bits) }
+    }
+
+    /// The word at `place`, the complement of its index: word `index` lies
+    /// `!index` words from the high end as a signed number, so what holds
+    /// `!base` finds word `base + further` at `!base - further` in one
+    /// subtraction, which both the comparison and the address take. Panics
+    /// past the committed read-write suffix, as `suffix_word` does.
+    #[inline(always)]
+    pub fn suffix_word_at(&self, place: usize) -> u64 {
+        if place <= self.suffix_floor {
+            past_the_suffix(!place, self.suffix_words);
+        }
+        // SAFETY: `place > !suffix_words` is `!place < suffix_words`, so the
+        // word is one of `suffix`'s, and the address is `word_below(!place)`.
+        unsafe { self.word_at(place).read() }
+    }
+
+    /// Writes the word `suffix_word_at` reads.
+    #[inline(always)]
+    pub fn set_suffix_word_at(&mut self, place: usize, bits: u64) {
+        if place <= self.suffix_floor {
+            past_the_suffix(!place, self.suffix_words);
+        }
+        // SAFETY: as for `suffix_word_at`, and `&mut self` keeps every slice
+        // of the reservation away.
+        unsafe { self.word_at(place).write(bits) }
+    }
+
+    /// The `COUNT` words from word `index` on, counted down from the high
+    /// end as `suffix_word` counts: in address order, so that word `index`
+    /// is the last of the array. One comparison for all of them; `None`
+    /// where one lies past the committed read-write suffix.
+    #[inline(always)]
+    pub fn suffix_array<const COUNT: usize>(&self, index: usize) -> Option<&[u64; COUNT]> {
+        if index >= self.suffix_words || COUNT > self.suffix_words - index {
+            return None;
+        }
+        // SAFETY: `index + COUNT <= suffix_words`, so the words are among
+        // `suffix`'s; an array of `u64` has their alignment.
+        Some(unsafe { &*self.word_from_end(index + COUNT).cast::<[u64; COUNT]>() })
+    }
+
+    /// The address `words` words below the high end. `wrapping_sub` keeps it
+    /// safe; every caller has checked that the words are the suffix's.
+    /// Derived from the pointer the reservation keeps, never from a slice
+    /// (`base_address`).
+    #[inline(always)]
+    fn word_from_end(&self, words: usize) -> *mut u64 {
+        self.high_end.as_ptr().wrapping_sub(words)
+    }
+
+    /// Words `index..end`, counted down from the high end, in two pieces:
+    /// the first `COUNT` as an array, and the rest, each in address order.
+    /// One comparison of the range against the committed read-write suffix,
+    /// and the array's address counted from `index` alone, so that a
+    /// constant place in it is a displacement. `None` where the range is
+    /// shorter than `COUNT` or passes the suffix.
+    #[inline(always)]
+    pub fn suffix_split_mut<const COUNT: usize>(
+        &mut self,
+        index: usize,
+        end: usize,
+    ) -> Option<(&mut [u64; COUNT], &mut [u64])> {
+        if end > self.suffix_words || index > end || COUNT > end - index {
+            return None;
+        }
+        let first = self
+            .word_from_end(index)
+            .wrapping_sub(COUNT)
+            .cast::<[u64; COUNT]>();
+        let rest = self.word_from_end(end);
+        // SAFETY: `index + COUNT <= end <= suffix_words`, so both pieces lie
+        // among `suffix`'s words, the array's `index..index + COUNT` and the
+        // slice's `index + COUNT..end`, which are disjoint; `&mut self`
+        // makes both unique.
+        Some(unsafe {
+            (
+                &mut *first,
+                std::slice::from_raw_parts_mut(rest, end - index - COUNT),
+            )
+        })
+    }
+
+    /// The address of word `index` counted down from the high end: the high
+    /// end and `-(index + 1)` words, which is `!index` as a signed number,
+    /// so that the processor's scaled addressing takes it after one
+    /// instruction, where the subtraction written out takes two.
+    #[inline(always)]
+    fn word_below(&self, index: usize) -> *mut u64 {
+        self.word_at(!index)
+    }
+
+    /// The address `place` words from the high end, `place` read as a signed
+    /// number.
+    #[inline(always)]
+    fn word_at(&self, place: usize) -> *mut u64 {
+        self.high_end.as_ptr().wrapping_offset(place.cast_signed())
+    }
+
+    /// The address of the high end the suffix is counted from, the first past
+    /// the last byte it lends (`keep_past_suffix`), its provenance exposed
+    /// as `base_address` exposes the base's and under the same rule of
+    /// aliasing: machine code addresses the activation stack's frames down
+    /// from it.
+    pub fn high_end_address(&self) -> usize {
+        self.high_end.as_ptr().expose_provenance()
     }
 
     /// The reservation's base address, its provenance exposed, for machine
     /// code that addresses the memory itself -- the JIT's, which reaches
-    /// the object space's fields and the activation stack's frames from it.
+    /// the object space's fields from it, and the activation stack's frames
+    /// from the other end (`high_end_address`).
     /// It creates no reference to the memory: no slice, and so no retag.
     ///
     /// Aliasing: machine code reaches the memory through this address while
-    /// Rust code reborrows the reservation through `accessible` and
-    /// `accessible_mut` between two leaf calls. The address is taken from
+    /// Rust code reborrows the reservation through `prefix`, `suffix` and
+    /// their neighbours between two leaf calls. The address is taken from
     /// the pointer the reservation keeps, which it obtained from the
     /// mapping, and every slice those accessors lend is derived from that
     /// same pointer afresh. So a write through a slice is an access by a
@@ -599,7 +818,7 @@ impl Reservation {
     /// foreign only to slices, none of which is alive then -- each lives
     /// within one accessor's caller, which returned before the code went
     /// on. An address taken from such a slice instead (`as_mut_ptr` on
-    /// `accessible_mut`) would be a child of that `&mut` retag, which the
+    /// `prefix_mut`) would be a child of that `&mut` retag, which the
     /// next sibling slice's write invalidates under Tree Borrows: undefined
     /// behaviour that no processor notices and Miri cannot run machine
     /// code to find.
@@ -623,6 +842,23 @@ impl Reservation {
         // `offset` lies inside the reservation.
         self.base.as_ptr().wrapping_add(offset)
     }
+}
+
+/// The first word past a reservation of `size` bytes at `base`, whose
+/// provenance is the base's. `size` is a multiple of the page size, and so
+/// of 8.
+fn high_end_of(base: NonNull<u8>, size: usize) -> NonNull<u64> {
+    // SAFETY: the reservation is one allocated range of `size` bytes, at most
+    // `isize::MAX`, so its end is in bounds of it and not null.
+    unsafe { base.add(size) }.cast()
+}
+
+/// The refusal of `suffix_word` and `set_suffix_word`, out of line of the
+/// access.
+#[cold]
+#[inline(never)]
+fn past_the_suffix(index: usize, words: usize) -> ! {
+    panic!("word {index} from the high end lies past the committed suffix of {words} words")
 }
 
 impl Drop for Reservation {
@@ -679,21 +915,148 @@ mod tests {
         assert!(reservation.prefix(8).is_none());
     }
 
+    /// The words a stack that grows downwards uses: committed, given back
+    /// and lent from the reservation's high end.
     #[test]
-    fn the_accessible_words_are_the_committed_read_write_prefix() {
+    fn the_accessible_suffix_grows_and_shrinks_at_its_low_end() {
         let page = Reservation::page_size();
-        let mut reservation = Reservation::reserve(4 * page).expect("reserve");
-        assert!(reservation.accessible().is_empty(), "nothing committed yet");
-        reservation.commit(0..2 * page).expect("commit");
-        assert_eq!(reservation.accessible().len(), 2 * page / 8);
-        reservation.accessible_mut()[1] = 0xABCD;
-        assert_eq!(reservation.words(8..16), Some(&[0xABCD][..]));
+        let mut reservation = Reservation::reserve(1 << 20).expect("reserve");
+        let size = reservation.size();
+        assert!(
+            reservation.accessible_suffix().is_empty(),
+            "nothing committed yet"
+        );
+        reservation.commit(size - page..size).expect("commit");
+        assert_eq!(reservation.accessible_suffix().len(), page / 8);
+        reservation.set_suffix_word(0, 0xABCD);
+        assert_eq!(reservation.words(size - 8..size), Some(&[0xABCD][..]));
         reservation
-            .protect(page..2 * page, Protection::NoAccess)
-            .expect("protect");
-        assert_eq!(reservation.accessible().len(), page / 8);
-        reservation.decommit(0..page).expect("decommit");
-        assert!(reservation.accessible().is_empty());
+            .commit(size - 3 * page..size - page)
+            .expect("commit");
+        assert_eq!(reservation.accessible_suffix().len(), 3 * page / 8);
+        reservation.set_suffix_word(page / 8, 0x1234);
+        assert_eq!(
+            reservation.words(size - page - 8..size - page),
+            Some(&[0x1234][..]),
+            "the word a page below the highest"
+        );
+        assert_eq!(reservation.suffix_word(0), 0xABCD);
+        reservation
+            .decommit(size - 3 * page..size - page)
+            .expect("decommit");
+        assert_eq!(reservation.accessible_suffix().len(), page / 8);
+        assert_eq!(reservation.suffix_word(0), 0xABCD, "the rest is kept");
+        reservation.commit(0..page).expect("commit");
+        assert_eq!(
+            reservation.accessible_suffix().len(),
+            page / 8,
+            "the low end's pages belong to no suffix"
+        );
+        assert_eq!(reservation.prefix(page).map(<[u64]>::len), Some(page / 8));
+    }
+
+    /// Words are lent from the high end, the highest address last in the
+    /// slice and first in the numbering.
+    #[test]
+    fn a_suffix_numbers_its_words_from_the_high_end() {
+        let page = Reservation::page_size();
+        let mut reservation = Reservation::reserve(1 << 20).expect("reserve");
+        let size = reservation.size();
+        reservation.commit(size - page..size).expect("commit");
+        reservation
+            .suffix_mut(4)
+            .expect("committed")
+            .copy_from_slice(&[3, 2, 1, 0]);
+        for index in 0..4u64 {
+            assert_eq!(
+                reservation.suffix_word(usize::try_from(index).expect("small")),
+                index
+            );
+        }
+        assert_eq!(reservation.suffix_word_past(1, 2), 3);
+        assert_eq!(reservation.suffix_word_at(!1 - 2), 3);
+        reservation.set_suffix_word_past(2, 2, 4);
+        assert_eq!(reservation.suffix_word(4), 4);
+        assert_eq!(reservation.suffix(2), Some(&[1, 0][..]));
+        let (first, rest) = reservation.suffix_split_mut::<2>(1, 4).expect("committed");
+        assert_eq!((first, rest), (&mut [2, 1], &mut [3][..]));
+        assert!(reservation.suffix_split_mut::<2>(1, 2).is_none());
+        assert!(reservation.suffix_split_mut::<2>(4, 1).is_none());
+        assert!(reservation.suffix_split_mut::<2>(1, page / 8 + 1).is_none());
+        assert_eq!(reservation.suffix_array::<3>(1), Some(&[3, 2, 1]));
+        assert_eq!(
+            reservation.high_end_address(),
+            reservation.base_address() + size
+        );
+    }
+
+    /// Words kept past the suffix are lent by none of its accessors and read
+    /// as zero while their page stays committed.
+    #[test]
+    fn words_kept_past_the_suffix_stay_zero() {
+        let page = Reservation::page_size();
+        let mut reservation = Reservation::reserve(1 << 20).expect("reserve");
+        let size = reservation.size();
+        reservation.keep_past_suffix(8);
+        assert!(reservation.words_past_suffix().is_empty());
+        assert_eq!(
+            reservation.high_end_address(),
+            reservation.base_address() + size - 64
+        );
+        reservation.commit(size - 2 * page..size).expect("commit");
+        let words = 2 * page / 8 - 8;
+        assert_eq!(reservation.accessible_suffix().len(), words);
+        assert!(reservation.suffix(words + 1).is_none());
+        reservation.suffix_mut(words).expect("committed").fill(!0);
+        assert_eq!(reservation.words_past_suffix(), [0; 8]);
+        reservation
+            .decommit(size - 2 * page..size - page)
+            .expect("decommit");
+        assert_eq!(reservation.accessible_suffix().len(), page / 8 - 8);
+        assert_eq!(reservation.suffix_word(0), !0);
+        assert_eq!(reservation.words_past_suffix(), [0; 8]);
+    }
+
+    #[test]
+    fn a_read_past_the_low_end_of_the_suffix_is_refused() {
+        let page = Reservation::page_size();
+        let mut reservation = Reservation::reserve(1 << 20).expect("reserve");
+        let size = reservation.size();
+        reservation.commit(size - page..size).expect("commit");
+        let words = page / 8;
+        assert!(reservation.suffix(words).is_some());
+        assert!(reservation.suffix(words + 1).is_none());
+        assert!(reservation.suffix_mut(words + 1).is_none());
+        assert!(reservation.suffix_array::<2>(words - 2).is_some());
+        assert!(reservation.suffix_array::<2>(words - 1).is_none());
+        assert!(reservation.suffix_array::<2>(usize::MAX).is_none());
+        for index in [words, usize::MAX] {
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                reservation.suffix_word(index)
+            }));
+            assert!(read.is_err(), "word {index} lies past the low end");
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                reservation.suffix_word_at(!index)
+            }));
+            assert!(read.is_err(), "the place of word {index}");
+        }
+        assert_eq!(reservation.suffix_word_at(!(words - 1)), 0);
+        for (index, further) in [(words - 1, 1), (0, words), (words, usize::MAX - words)] {
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                reservation.suffix_word_past(index, further)
+            }));
+            assert!(read.is_err(), "word {index} + {further} lies past it too");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "past the committed suffix")]
+    fn a_write_past_the_low_end_of_the_suffix_is_refused() {
+        let page = Reservation::page_size();
+        let mut reservation = Reservation::reserve(1 << 20).expect("reserve");
+        let size = reservation.size();
+        reservation.commit(size - page..size).expect("commit");
+        reservation.set_suffix_word(page / 8, 1);
     }
 
     #[test]
@@ -722,6 +1085,17 @@ mod tests {
         reservation.record_failure(page..2 * page, None);
         assert!(reservation.prefix(page).is_some());
         assert!(reservation.prefix(page + 8).is_none());
+    }
+
+    #[test]
+    fn a_recorded_failure_ends_the_suffix() {
+        let page = Reservation::page_size();
+        let mut reservation = Reservation::reserve(1 << 20).expect("reserve");
+        let size = reservation.size();
+        reservation.commit(size - 2 * page..size).expect("commit");
+        reservation.record_failure(size - 2 * page..size - page, None);
+        assert_eq!(reservation.accessible_suffix().len(), page / 8);
+        assert!(reservation.suffix(page / 8 + 1).is_none());
     }
 
     /// Pins the rule only: a range recorded after a failed call is no longer

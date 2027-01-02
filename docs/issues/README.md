@@ -35,8 +35,9 @@ copy.
 | [305](0305-string-withall-answers-nil-for-argument-that-answers.md) | `String withAll:` answers nil for an argument that answers `isKindOfArray` or `isKindOfString` true without being one | bug, wrong-output | library | P1 |
 | [308](0308-a-float-floored-can-answer-the-divisor-itself.md) | A `Float`'s floored `\\` can answer the divisor itself | bug, wrong-output | library | P1 |
 | [309](0309-exact-divisor-too-small-for-double-beside-float.md) | An exact divisor too small for a double beside a `Float` signals division by zero | bug | library | P1 |
-| [380](0380-nested-inlined-conditionals-compile-to-code-that-doubles.md) | Nested inlined conditionals compile to code that doubles with each level | bug | compiler | P1 |
 | [432](0432-parse-takes-a-mebibyte-of-stack-for-128-levels-in-open-methods.md) | `parse` takes about a mebibyte of a debug build's stack for 128 nested classes in open methods | bug | syntax | P1 |
+| [447](0447-a-stored-evaluation-block-reads-an-inlined-temporary-after-its-end.md) | A block an evaluation stores reads an inlined block's temporary after its end | bug, wrong-output | debugger, compiler | P1 |
+| [460](0460-a-debugger-that-goes-right-after-a-restart-panics-the-vm.md) | A debugger that goes right after a restart or a forced return panics the VM | bug | debugger | P1 |
 | [1](0001-a-saved-modules-text-cannot-be-hot-swapped.md) | A saved module's text cannot be hot-swapped into a running program from the debugger | enhancement | debugger, plugin, tooling, library | P2 |
 | [2](0002-a-whole-application-cannot-be-developed-in-the.md) | A whole application cannot be developed in the debugger from an empty world | enhancement | debugger, plugin, tooling | P2 |
 | [3](0003-optimized-code-makes-no-frame-object-for-an.md) | Optimized code makes no frame object for an inlined activation and no non-local return into an inlined home | enhancement | jit | P2 |
@@ -44,20 +45,18 @@ copy.
 | [9](0009-edit-and-continue-of-running-activations-is-not.md) | Edit-and-continue of running activations is not built | enhancement | debugger, interpreter, jit, memory | P2 |
 | [13](0013-a-block-the-interpreter-pushes-itself-pays-the.md) | A block the interpreter pushes itself pays the bridge into its machine code | performance | jit, interpreter | P2 |
 | [15](0015-a-leaf-call-decides-its-send-again-and.md) | A leaf call decides its send again and finds its call site by a hash lookup | performance | jit, interpreter | P2 |
-| [23](0023-linux-aarch64s-stress-modes-the-code-zones-bsd.md) | Linux AArch64's stress modes, the code zone's BSD paths and a missing instruction-cache flush run under no gate | missing-test | jit, memory, tooling | P2 |
+| [23](0023-linux-aarch64s-stress-modes-the-code-zones-bsd.md) | The code zone's BSD paths run under no gate, and Apple's JIT under none that starts by itself | missing-test | jit, memory, tooling | P2 |
 | [30](0030-road-step-8s-fourth-stage-left-the-stubs.md) | Road step 8's fourth stage left the stubs, the barrier and the reclamation partly untested | missing-test | jit, memory | P2 |
 | [33](0033-the-architecture-scan-misses-a-register-built-directly.md) | The architecture scan misses a register built directly, re-exported or aliased outside `jit/` | missing-test | jit, tooling | P2 |
 | [35](0035-the-miss-leaf-counts-an-entry-the-interpreter.md) | The miss leaf counts an entry the interpreter counts again | bug | jit | P2 |
 | [36](0036-the-cells-and-the-application-ids-verification-is.md) | The cells' and the application ids' verification is loose in two places | missing-test | jit | P2 |
-| [41](0041-road-step-8s-third-stage-left-the-overflow.md) | Road step 8's third stage left the overflow depth, transfers, safepoints at compiled pushes and the miss leaf's stack use untested | missing-test | jit | P2 |
+| [41](0041-road-step-8s-third-stage-left-the-overflow.md) | Road step 8's third stage left the overflow depth, transfers and safepoints at compiled pushes untested | missing-test | jit | P2 |
 | [47](0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md) | Polymorphic and megamorphic sites count no receiver frequencies | enhancement | jit, interpreter | P2 |
 | [48](0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md) | The optimizing compiler runs synchronously at the safepoint, on no thread of its own | enhancement | jit | P2 |
 | [49](0049-the-optimizing-tier-has-no-escape-analysis-and.md) | The optimizing tier has no escape analysis and no late inlining, so a value object is always allocated | enhancement | jit, memory | P2 |
 | [50](0050-the-optimizing-tier-has-no-range-analysis.md) | The optimizing tier has no range analysis | enhancement | jit | P2 |
 | [56](0056-the-optimizing-tiers-first-stage-left-test-gaps.md) | The optimizing tier's first stage left test gaps | missing-test | jit | P2 |
 | [58](0058-about-one-nbody-run-in-thirty-five-is.md) | About one NBody run in thirty-five is slow since its `do:` block is eliminated | investigation | jit | P2 |
-| [68](0068-no-gate-runs-the-stress-modes-in-pairs.md) | No gate runs the stress modes in pairs | missing-test | tooling, jit | P2 |
-| [82](0082-call-from-machine-code-into-callee-without-machine.md) | A call from machine code into a callee without machine code is a full exit | performance | jit, interpreter, memory | P2 |
 | [95](0095-vm-run-reloads-mutator-pointer-from-its-frame.md) | `vm::run` reloads the `Mutator` pointer from its frame | investigation | interpreter | P2 |
 | [96](0096-builtins-execute-result-comes-back-through-store-forwarding.md) | `builtins::execute`'s result comes back through a store-forwarding stall | performance | interpreter | P2 |
 | [99](0099-bench-megamorphic-ns-is-1-3-to-3.md) | `bench_megamorphic.ns` is 1.3 to 3.1% slower since road step 5b1, undiagnosed | investigation | interpreter | P2 |
@@ -132,7 +131,7 @@ copy.
 | [281](0281-level-over-shipped-class-side-cannot-be-written.md) | A level over a shipped class side cannot be written into an image | bug | image | P2 |
 | [282](0282-refusal-of-level-over-shipped-class-side-prints.md) | The refusal of a level over a shipped class side prints the mixin as `class side` | bug | image | P2 |
 | [283](0283-plugin-debugger-test-timed-out-once-under-load.md) | A plugin debugger test timed out once under load | bug | plugin, debugger | P2 |
-| [284](0284-debugger-test-runs-close-to-its-event-wait.md) | A debugger test runs close to its event wait under MOVES | bug | debugger, memory | P2 |
+| [284](0284-debugger-test-runs-close-to-its-event-wait.md) | A debugger test runs close to its event wait under MOVE_OBJECTS | bug | debugger, memory | P2 |
 | [286](0286-manifest-quotes-range-with-control-or-format-character.md) | The manifest quotes a range with a control or format character raw | bug | library | P2 |
 | [291](0291-load-print-source-of-project-prints-every-module.md) | `load --print-source` of a project prints every module's source with nothing between them | bug | image, tooling | P2 |
 | [292](0292-disasm-of-an-artifact-reaches-module-0-only.md) | `disasm` of an artifact reaches module 0 only | bug | analyzer, image | P2 |
@@ -176,7 +175,7 @@ copy.
 | [351](0351-pointer-ranges-test-has-no-short-block-and.md) | `pointer_ranges`' test has no short block and no `IndexablePointers` case | missing-test | memory | P2 |
 | [357](0357-no-test-overruns-depth-limit-reserve-with-doesnotunderstand.md) | No test overruns the depth limit's reserve with a `doesNotUnderstand:` | missing-test | interpreter | P2 |
 | [359](0359-no-fixture-lands-wrong-inlined-depth-correction-on.md) | No fixture lands a wrong inlined-depth correction on a frame with a same-index local | missing-test | compiler | P2 |
-| [361](0361-no-generated-or-fuzzed-programs-are-compared-under.md) | No generated or fuzzed programs are compared under both lowerings | missing-test | compiler | P2 |
+| [361](0361-several-runtime-test-files-run-under-one-lowering.md) | Several runtime test files run under one lowering only | missing-test | compiler | P2 |
 | [364](0364-road-step-4-unit-tests-leave-out-several.md) | Road step 4's unit tests leave out several collector paths | missing-test | memory | P2 |
 | [366](0366-nested-class-reshape-test-never-runs-hit-on.md) | The nested-class reshape test never runs a hit on a stale guard | missing-test | interpreter | P2 |
 | [371](0371-codegen-gate-does-not-see-what-fat-lto.md) | The codegen gate does not see what fat LTO inlines | bug | tooling | P2 |
@@ -187,7 +186,6 @@ copy.
 | [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
 | [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
-| [418](0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md) | A plugin test fails when Windows still locks its temporary directory | bug | plugin | P2 |
 | [419](0419-a-float-s-transcendental-functions-answer-per-platform.md) | A `Float`'s transcendental functions answer the platform's last bit | bug | library | P2 |
 | [423](0423-not-every-grammar-production-is-proved-reachable-and-productive.md) | Not every grammar production is proved reachable and productive | enhancement | syntax, tooling | P2 |
 | [424](0424-the-printers-round-trip-is-proved-by-no-formal-model.md) | The printer's round trip is proved by no formal model | enhancement | syntax, tooling | P2 |
@@ -200,6 +198,17 @@ copy.
 | [440](0440-the-formatter-moves-a-comment-beside-a-selector-with-type-arguments-again.md) | The formatter moves a comment beside a selector with type arguments again on a second pass | bug | syntax | P2 |
 | [441](0441-the-differential-runs-do-not-hold-the-runners-file-count-to-the-names.md) | The differential runs do not hold the runner's file count to the names handed in | missing-test | tooling | P2 |
 | [444](0444-every-optimized-frame-is-rebuilt-before-anything-observes-it.md) | Every optimized frame is rebuilt before anything observes it | enhancement | jit, interpreter, memory | P2 |
+| [448](0448-a-builder-from-source-takes-no-edit-before-its-install.md) | A builder of a new class takes no edit before its first install | enhancement | library | P2 |
+| [449](0449-a-builder-adds-no-member-to-a-newspeaknext-class.md) | A builder adds no member to a NewspeakNext class | bug | library | P2 |
+| [450](0450-super-is-accepted-as-an-operand-that-receives-no-message.md) | `super` is accepted as an operand that receives no message | spec-deviation | syntax | P2 |
+| [451](0451-claude-md-is-too-long-to-be-read-as-rules.md) | `CLAUDE.md` is too long to be read as rules | documentation | tooling | P2 |
+| [463](0463-an-evaluation-before-a-caught-exceptions-stop-loses-the-stop.md) | An evaluation before a caught exception's stop loses the stop | bug | debugger | P2 |
+| [464](0464-closing-the-plugins-dap-connection-can-throw-while-an-answer-arrives.md) | Closing the plugin's DAP connection can throw while an answer arrives | bug | plugin, debugger | P2 |
+| [465](0465-a-block-keeps-every-variable-of-the-vector-it-shares.md) | A block keeps every variable of the vector it shares, not only its own | design-question | compiler, memory | P2 |
+| [468](0468-no-design-says-how-ns-next-passes-java.md) | No design says how the finished ns-next becomes faster than Java | design-question | jit, memory, image | P2 |
+| [470](0470-the-image-decoder-is-not-searched-for-work-that-grows-faster-than-the-image.md) | The image decoder is not searched for work that grows faster than the image | performance | image | P2 |
+| [471](0471-the-search-for-an-exceptions-handler-runs-in-full-at-every-signal.md) | The search for an exception's handler runs in full at every signal | performance | jit, library | P2 |
+| [472](0472-a-block-handed-to-a-method-is-called-in-full-at-every-turn.md) | A block handed to a method is called in full at every turn of its loop | performance | jit | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |
@@ -228,12 +237,12 @@ copy.
 | [39](0039-a-switch-gives-up-one-resumption-just-after.md) | A switch gives up one resumption just after a served collection | performance | jit, interpreter | P3 |
 | [40](0040-the-depth-words-rest-on-convention.md) | The depth words rest on convention | code-quality | jit, interpreter | P3 |
 | [42](0042-three-comments-of-the-jits-third-stage-say.md) | Three comments of the JIT's third stage say less or other than the code | documentation | jit, library | P3 |
-| [43](0043-the-stress-verification-of-every-cell-makes-the.md) | The stress verification of every cell makes the slowest golden 32% slower under the scavenge stress mode | performance | jit, tooling | P3 |
+| [43](0043-the-stress-verification-of-every-cell-makes-the.md) | The stress verification of every cell makes the slowest golden 32% slower under the stress mode `COLLECT_NURSERY` | performance | jit, tooling | P3 |
 | [44](0044-the-jits-third-stage-left-four-trivial-cleanups.md) | The JIT's third stage left four trivial cleanups | code-quality | jit, memory | P3 |
 | [45](0045-the-jits-third-stage-left-four-smaller-costs.md) | The JIT's third stage left four smaller costs | performance | jit, interpreter, memory | P3 |
 | [51](0051-optimized-code-takes-no-immediate-literal-as-an.md) | Optimized code takes no immediate literal as an operand | performance | jit | P3 |
 | [52](0052-optimized-code-does-not-fuse-a-smallinteger-comparison.md) | Optimized code does not fuse a `SmallInteger` comparison with the branch that tests it | performance | jit | P3 |
-| [53](0053-a-fast-paths-merge-writes-back-and-reloads.md) | A fast path's merge writes back and reloads every dirty binding on its fallback way | performance | jit | P3 |
+| [53](0053-a-fast-paths-merge-writes-back-and-reloads.md) | A fast path's merge has its registers loaded again on its fallback way | performance | jit | P3 |
 | [54](0054-the-optimizing-tiers-first-stage-left-three-unmeasured.md) | The optimizing tier's first stage left three unmeasured costs | performance | jit | P3 |
 | [55](0055-two-rules-of-optimized-codes-emission-are-not.md) | Two rules of optimized code's emission are not checked by a debug build | code-quality | jit | P3 |
 | [57](0057-the-recompilee-walk-never-takes-a-home-with.md) | The recompilee walk never takes a home with a loop of its own | performance | jit | P3 |
@@ -250,7 +259,7 @@ copy.
 | [70](0070-a-lazy-slots-getter-and-with-a-future.md) | A lazy slot's getter and `==` with a future trap again at every such instance | performance | jit | P3 |
 | [71](0071-the-barrier-of-an-inlined-setter-or-atput.md) | The barrier of an inlined setter or `at:put:` calls its leaf out of line and spills every live value | performance | jit, memory | P3 |
 | [72](0072-an-optimized-caller-is-never-recompiled-to-inline.md) | An optimized caller is never recompiled to inline a callee that became hot later | performance | jit | P3 |
-| [73](0073-a-poll-whose-entry-cannot-restore-a-value.md) | A poll whose entry cannot restore a value keeps the full exit | performance | jit | P3 |
+| [73](0073-a-poll-whose-entry-cannot-restore-a-value.md) | A loop's head whose entry cannot restore a value takes no frame in | performance | jit | P3 |
 | [74](0074-a-sites-trapped-bit-conflates-a-never-run.md) | A site's trapped bit conflates a never-run site's trap with a failed check | performance | jit | P3 |
 | [75](0075-an-integerbinary-with-a-mixed-operation-answers-no.md) | An `IntegerBinary` with a mixed operation answers no known kind | performance | jit | P3 |
 | [76](0076-whether-pointer-compression-pays-is-unmeasured.md) | Whether pointer compression pays is unmeasured | research | memory, jit | P3 |
@@ -295,7 +304,7 @@ copy.
 | [127](0127-string-needle-is-encoded-again-at-every-candidate.md) | A `String` needle is encoded again at every candidate position of a `ByteArray` search | performance | library | P3 |
 | [128](0128-stringbuilder-addcodepoint-grows-for-four-bytes-even-for.md) | `StringBuilder>>addCodePoint:` grows for four bytes even for ASCII | performance | library | P3 |
 | [129](0129-image-encoder-ephemeron-fixpoint-rescans-its-pending-list.md) | The image encoder's ephemeron fixpoint rescans its pending list each round | performance | image | P3 |
-| [131](0131-stress-gate-takes-about-561-s-on-development.md) | The stress gate takes about 561 s on the development machine | performance | tooling | P3 |
+| [131](0131-stress-gate-takes-about-561-s-on-development.md) | The stress gate takes about 376 s on the development machine | performance | tooling | P3 |
 | [136](0136-core-library-has-no-classes-beyond-primordial-soup.md) | The core library has no classes beyond Primordial Soup's core API | enhancement | library | P3 |
 | [137](0137-typed-arrays-have-no-float16array-bulk-leaves-or.md) | The typed arrays have no `Float16Array`, bulk leaves or reading cursor | enhancement | library | P3 |
 | [138](0138-string-outside-latin-1-takes-four-bytes-code.md) | A `String` outside Latin-1 takes four bytes a code point | performance | memory, library | P3 |
@@ -402,9 +411,7 @@ copy.
 | [362](0362-the-editor-ide-path-has-no-automated-test.md) | The editor's IDE path has no automated test | missing-test | plugin, analyzer | P3 |
 | [363](0363-the-packaged-artifact-left-test-gaps.md) | The packaged artifact left test gaps | missing-test | image, tooling | P3 |
 | [365](0365-numbers-sub-project-left-goldens-and-unit-tests.md) | The numbers sub-project left goldens and unit tests out | missing-test | library | P3 |
-| [367](0367-no-test-checks-accessible-words-end-after-reservation.md) | No test checks the accessible words' end after `Reservation::record_failure` | missing-test | memory | P3 |
 | [368](0368-workspace-takes-mimalloc-from-its-repository-at-tag.md) | The workspace takes mimalloc from its repository at a tag, not from crates.io | code-quality | tooling, memory | P3 |
-| [369](0369-inlining-corpus-tests-hang-on-order-symbols-are.md) | The inlining corpus's tests hang on the order symbols are interned in | code-quality | jit | P3 |
 | [370](0370-every-optimizing-compile-collects-inlining-plan-decisions-whether.md) | Every optimizing compile collects the inlining plan's decisions whether or not anything reads them | performance | jit, devtool | P3 |
 | [372](0372-the-aarch64-encoder-sources-are-unfetched.md) | The AArch64 encoder's sources are unfetched | documentation | jit | P3 |
 | [373](0373-cast-lints-reviews-left-unbuilt-32-bit-paths.md) | The cast lints' reviews left unbuilt 32-bit paths and unexplained narrowings | code-quality | tooling, library, analyzer | P3 |
@@ -423,7 +430,6 @@ copy.
 | [388](0388-document-symbols-rs-effective-answers-option-that-is.md) | `document_symbols.rs`'s `effective` answers an `Option` that is always `Some` | code-quality | analyzer | P3 |
 | [389](0389-numbers-sub-project-reviews-left-exactness-visibility-and.md) | The numbers sub-project's reviews left exactness, visibility and comment leftovers | code-quality | library | P3 |
 | [390](0390-developer-tool-stage-2-leaves-leaf-table-assertion.md) | The developer tool's stage 2 leaves a leaf-table assertion and a fallback arm loose | code-quality | jit, devtool | P3 |
-| [391](0391-golden-cannot-name-stress-modes-it-is-written.md) | A golden cannot name the stress modes it is written for | enhancement | tooling | P3 |
 | [392](0392-reflective-checks-of-representation-are-not-in-goldens.md) | The reflective checks of the representation are not in goldens | missing-test | library | P3 |
 | [393](0393-amplification-bound-of-rejected-load-counts-records-with.md) | The amplification bound of a rejected load counts records with two-byte class tags | documentation | image, memory | P3 |
 | [394](0394-spec-6-3-factory-is-class-side-member.md) | `spec_6_3_factory_is_a_class_side_member.ns` has no rationale comment citing §6.3 | documentation | tooling | P3 |
@@ -432,7 +438,6 @@ copy.
 | [397](0397-two-converted-representation-citations-break-across-lines.md) | Two "Converted representation" citations break across lines | documentation | compiler, jit | P3 |
 | [398](0398-project-reaches-its-modules-through-manifest-app-ns.md) | `a_project_reaches_its_modules_through_the_manifest/App.ns`'s comment claims more than the golden pins | documentation | tooling | P3 |
 | [400](0400-whether-a-slot-can-be-a-breakpoint.md) | Whether a slot's reads and writes can be breakpoints is undecided | design-question | debugger, jit | P3 |
-| [401](0401-the-debugger-reads-an-inlined-activation-only-after-an-exit.md) | The debugger reads an inlined activation only after an exit | enhancement | debugger, jit | P3 |
 | [404](0404-no-debugger-goldens-script-a-session-against-its.md) | No debugger golden scripts a session against its expected stops | missing-test | debugger, tooling | P3 |
 | [407](0407-dap-agent-answers-no-breakpointlocations-request.md) | The DAP agent answers no `breakpointLocations` request | enhancement | debugger | P3 |
 | [408](0408-ctrl-c-does-not-pause-a-run-through.md) | Ctrl-C does not pause a run through the poll words | enhancement | debugger, interpreter | P3 |
@@ -450,4 +455,14 @@ copy.
 | [437](0437-the-editor-does-not-warn-of-a-factory-parameter-name-in-a-clause.md) | The editor does not warn of a factory parameter's name read in a superclass or mixin clause | enhancement | analyzer | P3 |
 | [442](0442-printing-diagnostics-is-quadratic-in-their-number.md) | Printing diagnostics is quadratic in their number | performance | tooling | P3 |
 | [443](0443-the-editor-cannot-turn-a-string-concatenation-into-an-interpolation.md) | The editor cannot turn a string concatenation into an interpolation | enhancement | analyzer, plugin | P3 |
+| [445](0445-machine-code-does-not-run-under-an-enforced-shadow-stack.md) | Machine code does not run under an enforced shadow stack | enhancement | jit, memory | P3 |
+| [452](0452-largeinteger-arithmetic-has-no-row-stub.md) | `LargeInteger` arithmetic has no row stub | performance | jit, library | P3 |
+| [453](0453-the-lean-gate-writes-every-generated-input-as-a-file-of-its-own.md) | The lean gate writes every generated input as a file of its own | performance | tooling | P3 |
+| [454](0454-a-body-past-one-mebibyte-of-code-stays-interpreted-on-aarch64.md) | A body past one mebibyte of machine code stays interpreted on AArch64 | performance | jit | P3 |
+| [455](0455-a-baseline-body-that-makes-a-block-is-compiled-twice.md) | A baseline body that makes a block is compiled twice | performance | jit | P3 |
+| [458](0458-markdown-prose-is-not-held-to-80-columns.md) | Most Markdown prose is not held to 80 columns | enhancement | tooling | P3 |
+| [461](0461-an-evaluation-searches-the-outer-frames-variables-once-per-variable.md) | An evaluation at a stop searches the outer frame's variables once per variable | performance | debugger | P3 |
+| [462](0462-the-rust-code-has-grown-without-its-modules-being-cut-anew.md) | The Rust code has grown without its modules being cut anew | code-quality | jit, memory, interpreter, compiler, debugger, syntax, analyzer, tooling | P3 |
+| [466](0466-whether-a-second-optimizing-tier-pays-is-undecided.md) | Whether a second optimizing tier pays is undecided | design-question | jit | P3 |
+| [467](0467-two-passes-of-the-optimizer-grow-quadratically.md) | Two passes of the optimizer grow quadratically where scopes or variables grow with the body | performance | jit | P3 |
 <!-- end index -->

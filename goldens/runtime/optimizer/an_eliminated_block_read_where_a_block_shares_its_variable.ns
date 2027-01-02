@@ -1,0 +1,85 @@
+/// A variable blocks share holds one the compile eliminated, and is read as an
+/// argument once another block was made: its word holds no block.
+class AnEliminatedBlockReadWhereABlockSharesItsVariable = Object new (
+  |
+    passing = Passing new.
+    outside = Outside new.
+    other = Other new.
+  |
+) (
+  class Passing = Object new () (
+    public ifTrue: action = (
+      ^action value.
+    )
+
+    public ifTrue: action ifFalse: another = (
+      ^action value.
+    )
+  )
+
+  class Other = Object new () (
+    public act: block at: at round: round rare: rare = (
+      ^block value: at.
+    )
+  )
+
+  class Outside = Object new () (
+    public act: block at: at round: round rare: rare = (
+      |
+        own ::= 1.
+        first
+        second
+        unread ::= 0.
+        unwritten ::= 0.
+        fixed = round \\ 5.
+      |
+      second:: [:it | it + 2].
+      ^own.
+    )
+  )
+
+  turning: start round: round = (
+    |
+      own ::= start.
+      index ::= 0.
+      first
+      second
+      unread ::= 0.
+      unwritten ::= 0.
+      fixed = round \\ 5.
+      rare
+      block = [:it | it + start].
+    |
+    first:: [:it | it + fixed].
+    second:: [:it | it + 2].
+    [index < 40] whileTrue: [
+      index:: index + 1.
+      rare:: index + round \\ 17 = 3 ifTrue: [passing] ifFalse: [index \\ 2 = 0].
+      index \\ 5 = 0 ifTrue: [
+        rare ifTrue: [own:: own + 1].
+      ] ifFalse: [
+        own:: own
+            + ((round = 40 ifTrue: [other] ifFalse: [outside]) act: block
+                at: index
+                round: round
+                rare: rare).
+      ].
+      own:: own + (outside act: [:it | ^own + it] at: index round: round rare: rare).
+    ].
+    ^own.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      total ::= 0.
+    |
+    [round < 700] whileTrue: [
+      round:: round + 1.
+      total:: total + (self turning: round \\ 10 round: round) \\ 1000003.
+    ].
+    platform transcript
+        show: total printString;
+        newLine.
+  )
+)

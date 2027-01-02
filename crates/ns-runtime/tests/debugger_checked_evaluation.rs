@@ -11,11 +11,14 @@ use indoc::indoc;
 use ns_runtime::debugger::{Evaluation, LineBreakpoint, ModuleName};
 use ns_runtime::{
     Command, DebugRemote, Event, HostResult, HostSignal, Interpreter, JitStatistics, Lowering,
-    Root, StopReason, Symbol, ValueKind,
+    Root, StopReason, StressMode, Symbol, ValueKind,
 };
+use unattended::leave_unattended;
 
 /// The allocator every integration test binary declares.
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;
 
 /// How long the agent waits for an event before it fails the test: long
 /// enough for a debug build under a loaded machine.
@@ -83,11 +86,7 @@ fn instance(lowering: Lowering) -> (Interpreter, Root) {
 fn counters_are_exact() -> bool {
     cfg!(ns_jit)
         && std::env::var_os("NS_NEXT_NO_JIT").is_none()
-        && !std::env::vars_os().any(|(name, value)| {
-            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                && !value.is_empty()
-                && value != "0"
-        })
+        && !StressMode::any_is_on_in_environment()
 }
 
 /// The entries into machine code the statistics count: a push's and a
@@ -187,6 +186,7 @@ fn served_at_a_stop_in<T: Send + 'static>(
         if continued {
             remote.send(Command::Continue);
             assert!(matches!(next(&remote), Event::Continued));
+            leave_unattended(|command| remote.send(command));
         } else {
             remote.send(Command::Terminate);
         }
@@ -264,15 +264,27 @@ fn a_checked_evaluation_runs_interpreted_and_answers() {
 }
 
 /// A checked evaluation that loops without end is aborted as any
-/// evaluation is, its loop never switched into machine code however often
-/// it jumps back, and the stop it was asked at serves on: a second checked
-/// evaluation there answers, and the program runs to its end.
+/// evaluation is, and the stop it was asked at serves on: a checked
+/// evaluation there answers, and the program runs to its end. A checked
+/// loop is never switched into machine code however often it jumps back,
+/// which one that ends tells after far more turns than a compile takes.
+///
+/// The abort needs no such count: the evaluation is pushed at the stop's
+/// own safepoint, so that the first after it is its loop's head, wherever
+/// in time the abort comes. A checked evaluation can write nothing that
+/// outlives it, and could not tell its turns; the wait before the abort
+/// only lets it take many of them on a fast machine.
 // spec: vm.activation.evaluation-checked
 #[test]
 fn an_aborted_checked_evaluation_leaves_its_stop_serving() {
     let (mut interpreter, instance) = instance(Lowering::Optimized);
-    let ((taken, aborted, again), entered, _) =
+    let ((turns, taken, aborted, again), entered, _) =
         at_a_stop(&mut interpreter, &instance, "checked", "^0", |remote| {
+            let turns = label(evaluate(
+                remote,
+                "| turns | turns:: 0. [turns < 10000] whileTrue: [turns:: turns + 1]. turns",
+                true,
+            ));
             remote.send(Command::Evaluate {
                 frame: 0,
                 expression: String::from("[true] whileTrue: []"),
@@ -283,8 +295,9 @@ fn an_aborted_checked_evaluation_leaves_its_stop_serving() {
             let taken = next(remote);
             let aborted = next(remote);
             let again = label(evaluate(remote, "self twice: 2", true));
-            (taken, aborted, again)
+            (turns, taken, aborted, again)
         });
+    assert_eq!(turns, "10000");
     assert!(
         matches!(taken, Event::AbortTaken),
         "the abort was taken, not {taken:?}"
@@ -551,8 +564,8 @@ fn a_block_in_the_hover_writing_the_hovers_temporary_by_reference_passes() {
     }
 }
 
-/// Under the suspend stress mode, which suspends every activation of the
-/// run into its frame at the safepoints its schedule picks and resumes
+/// Under the stress mode `SUSPEND_FRAMES`, which suspends every activation of
+/// the run into its frame at the safepoints its schedule picks and resumes
 /// only the top one, the hover's own frame is suspended while a block it
 /// made writes the hover's temporary by reference -- a `StoreOuterLocal`
 /// under the reference lowering, as
@@ -568,7 +581,7 @@ fn a_block_in_the_hover_writing_the_hovers_temporary_by_reference_passes() {
 fn a_hover_writing_its_suspended_frames_temporary_passes() {
     let suspended_run = |hover: bool| {
         let (mut interpreter, instance) = writes_instance(Lowering::Reference);
-        interpreter.set_stress_suspend(true);
+        interpreter.set_stress(StressMode::SuspendFrames, true);
         let stop = Stop {
             module: "Writes",
             source: WRITES,
@@ -598,7 +611,7 @@ fn a_hover_writing_its_suspended_frames_temporary_passes() {
         );
         let result = expect_ok(result, "stopping");
         assert_eq!(small_integer(&mut interpreter, &result), 2);
-        (answers, interpreter.stress_suspensions())
+        (answers, interpreter.stress_count(StressMode::SuspendFrames))
     };
     let (answers, with_the_hover) = suspended_run(true);
     let (_, without) = suspended_run(false);
@@ -1047,12 +1060,12 @@ fn an_identity_hash_already_drawn_answers_in_a_hover() {
     }
 }
 
-/// The stress modes that move objects -- the move, the collect and the
-/// scavenge stress modes, each turned on here whatever the environment
-/// says -- leave a checked evaluation's safepoints out, since no
-/// collection runs there: the hovers answer as they do without the modes,
-/// and the move stress mode's schedule counts as many safepoints as in a
-/// twin run whose stop evaluates nothing, at least one.
+/// The stress modes that move objects -- `MOVE_OBJECTS`, `COLLECT_HEAP` and
+/// `COLLECT_NURSERY`, each turned on here whatever the environment says --
+/// leave a checked evaluation's safepoints out, since no collection runs there:
+/// the hovers answer as they do without the modes, and `MOVE_OBJECTS`'s
+/// schedule counts as many safepoints as in a twin run whose stop evaluates
+/// nothing, at least one.
 #[cfg(debug_assertions)]
 // spec: vm.activation.evaluation-checked
 #[test]
@@ -1060,9 +1073,9 @@ fn the_moving_stress_modes_leave_a_checked_evaluation_alone() {
     for lowering in LOWERINGS {
         let stressed_run = |hover: bool| {
             let (mut interpreter, instance) = hovers_instance(lowering);
-            interpreter.set_stress_moves(true);
-            interpreter.set_stress_collect(true);
-            interpreter.set_stress_scavenge(true);
+            interpreter.set_stress(StressMode::MoveObjects, true);
+            interpreter.set_stress(StressMode::CollectHeap, true);
+            interpreter.set_stress(StressMode::CollectNursery, true);
             let (answers, answer) =
                 to_the_hovers_stop(&mut interpreter, &instance, move |remote| {
                     hover.then(|| {
@@ -1369,24 +1382,26 @@ fn a_refusal_in_an_ensure_block_after_an_unhandled_error_answers_alone() {
 /// run again once that scavenge was served, from an empty eden, and
 /// answers. The second of two such hovers in a row always begins so, the
 /// first's allocations in eden. The rest of the threshold is the room the
-/// hover's other allocations take: under the suspend stress mode, the
-/// frame objects of every activation it suspends at the safepoints its
-/// schedule picks, which under the reference lowering came to a third of
-/// the `Array`s' bytes.
+/// hover's other allocations take: under the stress mode `SUSPEND_FRAMES`, the
+/// `Array` with the registers of every activation it suspends at the
+/// safepoints its schedule picks, made anew at each suspension, and the
+/// frame objects. They follow how often the loop turns, not how large its
+/// `Array`s are, so that few turns with large ones leave them the room: a
+/// quarter of the `Array`s' bytes under the reference lowering.
 #[cfg(debug_assertions)]
 // spec: vm.activation.evaluation-checked
 #[test]
 fn a_hover_refused_for_a_scavenge_is_run_again_once() {
-    let hover = "| sum | sum:: 0. 1 to: 72 do: [:each | sum:: sum + (Array new: 125) size]. sum";
+    let hover = "| sum | sum:: 0. 1 to: 36 do: [:each | sum:: sum + (Array new: 500) size]. sum";
     for lowering in LOWERINGS {
         let (mut interpreter, instance) =
-            module_instance(HOVERS, "hovers", lowering, Some(128 * 1024));
+            module_instance(HOVERS, "hovers", lowering, Some(256 * 1024));
         let ((first, second), _) = to_the_hovers_stop(&mut interpreter, &instance, move |remote| {
             (evaluate(remote, hover, true), evaluate(remote, hover, true))
         });
         for answered in [first, second] {
             assert!(
-                matches!(&answered, Evaluation::Value(value) if value.label == "9000"),
+                matches!(&answered, Evaluation::Value(value) if value.label == "18000"),
                 "{lowering:?}: the hover answers, not {answered:?}"
             );
         }

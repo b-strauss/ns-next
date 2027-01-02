@@ -31,6 +31,8 @@
 //! program goes on.
 
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::sync::PoisonError;
@@ -44,10 +46,12 @@ use ns_syntax::Span;
 
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, Instruction, register_written};
-use crate::hash::IdentityMap;
-use crate::heap::{ActivationReference, DEBUGGER_STEP, FrameReference};
+use crate::hash::{IdentityBuildHasher, IdentityMap};
+use crate::heap::walk::{ActivatedFor, MadeIn, PhysicalFrame, RunningScope, ScopeCursor};
+use crate::heap::{ActivationReference, DEBUGGER_STEP, FrameReference, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::FACTORY_INITIALIZE;
+use crate::jit::held;
 use crate::types::{ActivationKind, BuiltinClass};
 use crate::{Root, Value};
 
@@ -120,24 +124,29 @@ pub(crate) enum StepAction {
     Out,
 }
 
-/// A frame the step names: a running activation, or one suspended into
-/// its frame object -- by the suspend stress mode, or a sender an image
-/// decoded -- by its key among the step's suspended frames, until it is
+/// A frame the step names: a running one, or one suspended into
+/// its frame object -- by the stress mode `SUSPEND_FRAMES`, or a sender an
+/// image decoded -- by its key among the step's suspended frames, until it is
 /// resumed as an activation of its own (`resumed`); or a frame popped
 /// otherwise than by a return to its caller, which no running activation
 /// is (`popped`).
 #[derive(Clone, Copy)]
 pub(crate) enum Holder {
-    Running(ActivationReference),
+    Running(RunningScope),
     Suspended(u32),
     Left,
 }
 
 impl Holder {
+    /// The name of `activation`'s frame.
+    pub(crate) fn running(activation: ActivationReference) -> Holder {
+        Holder::Running(RunningScope::of_activation(activation))
+    }
+
     /// Whether the two name the same frame.
     pub(crate) fn same_frame(self, other: Holder) -> bool {
         match (self, other) {
-            (Holder::Running(held), Holder::Running(other)) => held.names(other),
+            (Holder::Running(held), Holder::Running(other)) => held == other,
             (Holder::Suspended(held), Holder::Suspended(other)) => held == other,
             (Holder::Left, Holder::Left) => true,
             _ => false,
@@ -149,29 +158,28 @@ impl Holder {
 /// Its handles name activations of the run, which it holds no longer
 /// than the step: a position on the activation stack is reused only
 /// after its frame's pop, which the return point's one-shot stops at
-/// first, and the step ends there.
+/// first, and the step ends there. Its origin's caller returns with no
+/// stop, and is named only until the origin left (`origin_left`).
 pub(crate) struct Stepping {
     action: StepAction,
     /// The frame the step steps in.
     frame: Holder,
-    /// The frames between the one the step was taken in and the stepping
-    /// frame, its creator, when the step was taken in a block the
-    /// compiler lowered inline: the receiver's `ifTrue:` that runs a
-    /// fallback block, with their positions while they run. They are on
-    /// the stack already, so none of them is a push of the step's; each
-    /// goes from the list once the top lies below it, so that a frame the
-    /// stepping frame pushes later at its offset is one.
-    between: Vec<(Holder, Option<usize>)>,
+    /// How deep the innermost frame lies that was there when a step into
+    /// began, the only step that asks, or, once the program returned below it,
+    /// the innermost of those still there: it and every frame below it are no
+    /// push of the step's (`fell`). `None` for any other step.
+    there: Option<Depth>,
     /// Every body whose statement starts the step patched for the
-    /// stepping frame: its own and its inlined blocks'.
-    flooded: Vec<Rc<CompiledCode>>,
+    /// stepping frame: its own and its inlined blocks', by address.
+    flooded: HashMap<usize, Rc<CompiledCode>, IdentityBuildHasher>,
     /// The caller and the index after the instruction it stands at, where
     /// the stepping frame's return goes on.
     return_point: Option<(Holder, usize)>,
-    /// Where a step out taken in a block a real send took goes on: the
-    /// frame that stands at the send, and the index after it, which stops
-    /// and records as the return point does (`send_left`).
-    after_send: Option<(Holder, usize)>,
+    /// The frame whose send a step out taken in a block leaves, where the
+    /// step goes on once the send has answered: at a one-shot that stops and
+    /// records as the return point does (`send_left`), which the frame
+    /// reaches before it returns (`join_stops`).
+    after_send: Option<Holder>,
     /// The value the stepping frame's last call answered, recorded at the
     /// return point after it, and where that call stands (`record`).
     returned: Option<Returned>,
@@ -199,7 +207,7 @@ pub(crate) struct Stepping {
     /// The frame on top when the step's frame left and an error was about
     /// to be signalled (`frame_left` with no frame to go on in): the
     /// exception's machinery runs above it until the handler search
-    /// reports, which replaces the step. For the step stress mode's check.
+    /// reports, which replaces the step. For `STEP_DEBUGGER`'s check.
     #[cfg(debug_assertions)]
     waiting_on: Option<ActivationReference>,
     /// Whether the step stands for a pause a host run started with
@@ -230,18 +238,90 @@ pub(crate) struct Stepping {
     aim: Option<Aim>,
 }
 
+/// How deep an activation lies: counted from the run's outermost end, as HotSpot
+/// counts the frames whose pop an agent asked for (`JvmtiFramePop`), and never
+/// where it lies. A scope that optimized code inlined has no place of its own
+/// until its frame is written out, and what is written may be larger than the
+/// code's frame was, so that a place neither names an activation nor says which
+/// of two was pushed first, once one of them was popped. The depth count does:
+/// every push raises it and every return lowers it, wherever they are made, a
+/// suspended activation stays counted, and an inlined scope is counted wherever
+/// the stack is looked at.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Depth {
+    /// The activation and those below it that the depth limit counts.
+    counted: usize,
+    /// The ones it exempts from the activation, itself included, down to the
+    /// first it counts: a block that runs above its maker as the control flow
+    /// it stands for, nested no deeper than the source nests them.
+    exempt: usize,
+}
+
+impl Depth {
+    /// The depth of `scope`, where `counted` of the activations from it down
+    /// are counted.
+    fn of_scope<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>, counted: usize) -> Depth {
+        let mut exempt = 0;
+        let mut next = Some(scope);
+        while let Some(scope) = next.filter(|scope| !scope.is_counted(&mutator.heap)) {
+            exempt += 1;
+            next = held::sender(mutator, scope);
+        }
+        Depth { counted, exempt }
+    }
+
+    /// The depth of the innermost activation there is.
+    fn of_the_top(mutator: &mut Mutator<'_>) -> Depth {
+        let counted = mutator.heap.counted_depth();
+        match mutator.heap.top_activation() {
+            Some(top) => Depth::of_scope(mutator, ScopeCursor::standing(top), counted),
+            None => Depth { counted, exempt: 0 },
+        }
+    }
+
+    /// The depth of the scope `scope` returns to, `scope` at `self`.
+    fn below<'gc>(self, mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Depth {
+        if !scope.is_counted(&mutator.heap) {
+            return Depth {
+                exempt: self.exempt - 1,
+                ..self
+            };
+        }
+        let counted = self.counted - 1;
+        match held::sender(mutator, scope) {
+            Some(sender) => Depth::of_scope(mutator, sender, counted),
+            None => Depth { counted, exempt: 0 },
+        }
+    }
+
+    /// The depth of `scope`, found from the top down its senders.
+    fn found<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Depth {
+        let mut depth = Depth::of_the_top(mutator);
+        let mut next = mutator.heap.top_activation().map(ScopeCursor::standing);
+        while let Some(above) = next {
+            if above.is_at(scope) {
+                return depth;
+            }
+            depth = depth.below(mutator, above);
+            next = held::sender(mutator, above);
+        }
+        unreachable!("internal: a step begins in a scope of the stack")
+    }
+}
+
 /// What a smart step into stops at (`docs/design/debugger.md`, decision
 /// 3, "Smart step into a block"). It names bodies and an index, never a
 /// handle, so that the stop may keep it while an evaluation runs.
 #[derive(Clone)]
 pub(crate) enum Aim {
     /// A push whose sender, or the first sender below a run of filtered
-    /// frames, runs `code` and stands at its slot `index`, the chosen send.
+    /// frames, runs one of these bodies and stands at the slot beside it: the
+    /// chosen send, wherever the statement's code is lowered (`targets`).
     Send {
-        code: Rc<CompiledCode>,
-        index: usize,
+        places: Rc<[(Rc<CompiledCode>, usize)]>,
     },
-    /// The first statement start of `code`, a block's body, in an
+    /// The first statement start of `code`, a block's body, which every copy
+    /// of the code around the block makes its closure of, in an
     /// activation of a closure the stepping frame made.
     Block { code: Rc<CompiledCode> },
 }
@@ -257,7 +337,9 @@ pub(crate) struct Target {
 }
 
 /// The code a smart step into's statement runs as the stepping frame's
-/// own: the statement's instructions in the frame's body, and the whole
+/// own: the statement's instructions in the frame's body, in every copy of
+/// it a split block has
+/// (`r[vm.compiler.inlined-temporaries-split]`), and the whole
 /// body of every block of an inlinable form in it the frame runs as a
 /// closure -- a fallback closure, or the reference lowering's block --
 /// whose statement starts its flood leaves out, so that the step stops
@@ -269,26 +351,25 @@ pub(crate) struct Target {
 /// has done the statement and begins it afresh, which a step over stops
 /// at as the reference lowering's does in the loop's next block.
 pub(crate) struct StatementRegion {
-    /// The statement's body and its instructions in it.
-    statement: (Rc<CompiledCode>, Range<u32>),
-    /// The whole body of each block of an inlinable form in the
-    /// statement the frame runs as a closure.
-    blocks: Vec<Rc<CompiledCode>>,
+    /// The statement's body.
+    body: Rc<CompiledCode>,
+    /// The statement's instructions in it, a range a copy, in the order of
+    /// the body and apart.
+    copies: Vec<Range<u32>>,
+    /// The body of each block of an inlinable form in the statement the
+    /// frame runs as a closure, by address: `body` holds each.
+    blocks: HashSet<usize, IdentityBuildHasher>,
 }
 
 impl StatementRegion {
-    /// Whether slot `index` of `body` lies in the statement, past its
-    /// first start.
+    /// Whether slot `index` of `body` lies in the statement, past the first
+    /// start of its copy.
     fn holds(&self, body: &Rc<CompiledCode>, index: usize) -> bool {
-        let (code, range) = &self.statement;
-        let in_statement = Rc::ptr_eq(code, body)
-            && u32::try_from(index)
-                .is_ok_and(|index| index != range.start && range.contains(&index));
-        in_statement
-            || self
-                .blocks
-                .iter()
-                .any(|block| Rc::ptr_eq(block, body) && index < block.instruction_count())
+        let in_statement = Rc::ptr_eq(&self.body, body)
+            && u32::try_from(index).is_ok_and(|index| {
+                holding(&self.copies, index).is_some_and(|copy| copy.start != index)
+            });
+        in_statement || self.blocks.contains(&address(body))
     }
 }
 
@@ -300,7 +381,7 @@ impl Stepping {
         let left = |holder: Holder| holder.same_frame(Holder::Left);
         left(self.frame)
             || self.return_point.is_some_and(|(caller, _)| left(caller))
-            || self.after_send.is_some_and(|(holder, _)| left(holder))
+            || self.after_send.is_some_and(left)
     }
 
     /// A step of `action` whose frame is `Holder::Left`, `returned` the
@@ -310,8 +391,8 @@ impl Stepping {
         Stepping {
             action,
             frame: Holder::Left,
-            between: Vec::new(),
-            flooded: Vec::new(),
+            there: None,
+            flooded: HashMap::default(),
             return_point: None,
             after_send: None,
             returned,
@@ -329,14 +410,6 @@ impl Stepping {
             aim: None,
         }
     }
-}
-
-/// A frame of the run: an activation on the stack, or one suspended into
-/// its frame object.
-#[derive(Clone, Copy)]
-enum Place<'gc> {
-    Running(ActivationReference),
-    Suspended(FrameReference<'gc>),
 }
 
 /// What the safepoint goes on with while a step into holds its request.
@@ -384,10 +457,11 @@ fn begin_in(
     let Some(top) = mutator.heap.top_activation() else {
         return;
     };
-    let taken_in = shown
-        .and_then(|frame| place_of(mutator, frame))
-        .unwrap_or(Place::Running(top));
-    let started_filtered = is_filtered(mutator, shown.unwrap_or(&StackFrame::Running(top)));
+    let taken_in = match shown {
+        Some(frame) => frame.found(mutator),
+        None => ScopeCursor::standing(top),
+    };
+    let started_filtered = is_filtered(mutator, shown.unwrap_or(&StackFrame::running(top)));
     // A step out taken in a block leaves the send that took it, in the
     // frame that send runs in (decision 17).
     let left = match action {
@@ -400,12 +474,8 @@ fn begin_in(
     let taken_on_top = shown.is_none() && left.is_none();
     // A factory has no statement of its own: a step over at its stop goes
     // on, as a step into, to the initializer it pushes (decision 12).
-    let action = match (action, step_from) {
-        (StepAction::Over, Place::Running(frame))
-            if stack::is_factory(&mutator.heap, &StackFrame::Running(frame)) =>
-        {
-            StepAction::Into
-        }
+    let action = match (action, step_from.activated_for(&mutator.heap)) {
+        (StepAction::Over, ActivatedFor::Factory(_)) => StepAction::Into,
         _ => action,
     };
     let passed = match &left {
@@ -415,7 +485,7 @@ fn begin_in(
     start(
         mutator,
         action,
-        Place::Running(top),
+        ScopeCursor::standing(top),
         step_from,
         None,
         passed,
@@ -423,14 +493,12 @@ fn begin_in(
     );
     match left {
         Some(SendLeft::Called { frame, code, after }) => {
-            stop_after_send(mutator, frame, &code, after);
+            stop_after_send(mutator, frame, &code, &[after]);
         }
-        Some(SendLeft::Inlined {
-            frame,
-            join: Some(join),
-            left,
-        }) => stop_after_send(mutator, frame, &left.body, join),
-        Some(SendLeft::Inlined { join: None, .. }) | None => {}
+        Some(SendLeft::Inlined { frame, joins, left }) if !joins.is_empty() => {
+            stop_after_send(mutator, frame, &left.body, &joins);
+        }
+        Some(SendLeft::Inlined { .. }) | None => {}
     }
     if let Some(stepping) = &mut mutator.stepping {
         stepping.started_filtered = started_filtered;
@@ -473,6 +541,14 @@ fn begin_in(
 /// the step's inline code (`inline_code_of_step`). No block of such a
 /// form is a target: it runs as the frame's own code, where a step over
 /// stops in it.
+///
+/// The frame may go on in another copy of the statement than the one it
+/// stands in, where a split block has two, and the statement may hold a split
+/// block whole; the arm of a receiver that is no Boolean runs as its fallback
+/// closure. So a send is listed once, where it comes first from where the
+/// frame stands, and aimed at in every copy of the statement and in every
+/// such closure's body. A block literal is listed once too, its one body
+/// shared by all that make a closure of it.
 pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bool) -> Vec<Target> {
     let (code, origin, metadata) = stack::body(mutator, frame);
     let (Some(origin), Some(metadata)) = (origin, metadata) else {
@@ -493,22 +569,35 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
         standing
     };
     let rest = first..statement.instructions.end;
-    let in_statement = (Rc::clone(&code), statement.instructions.clone());
-    let mut blocks_run = Vec::new();
-    // Every target is given the whole statement once it is known.
-    let unplaced = Rc::new(StatementRegion {
-        statement: in_statement.clone(),
-        blocks: Vec::new(),
-    });
-    // Each target keyed by where it runs: its index, behind the index of
+    let copies = copies_of_statement(&metadata, statement.span);
+    let others: Vec<Range<u32>> = copies
+        .iter()
+        .filter(|copy| **copy != statement.instructions)
+        .cloned()
+        .collect();
+    let mut region = StatementRegion {
+        body: Rc::clone(&code),
+        copies,
+        blocks: HashSet::default(),
+    };
+    // What is listed, keyed by where it runs: its index, behind the index of
     // the form's send and the block's place among the form's blocks for a
     // block body the reference lowering runs as a closure.
-    let mut sends: Vec<(Vec<u32>, Target)> = Vec::new();
-    let mut blocks: Vec<(Vec<u32>, Target)> = Vec::new();
+    let mut sends: Vec<(Vec<u32>, String, Span, SourceSend)> = Vec::new();
+    let mut blocks: Vec<(Vec<u32>, String, Span, Rc<CompiledCode>)> = Vec::new();
+    let mut listed_blocks: HashSet<Span> = HashSet::new();
+    let mut listed_sends: HashSet<SourceSend> = HashSet::new();
+    // Where each send stands, one the frame has gone past among them, which
+    // another copy holds and nothing lists.
+    let mut places: HashMap<SourceSend, Vec<(Rc<CompiledCode>, usize)>> = HashMap::new();
     // A body is listed unless it is a fallback closure, whose sends the
     // inline copy lists: it is only part of the statement.
-    let mut pending = vec![(code, metadata, rest, Vec::new(), true)];
-    while let Some((code, metadata, rest, place, listed)) = pending.pop() {
+    // A fallback closure is made by every fallback closure around it too
+    // and by every copy of the code around it, and each block's body is looked
+    // at once.
+    let mut looked_at: HashSet<usize, IdentityBuildHasher> = HashSet::default();
+    let mut pending = vec![(code, metadata, rest, others, Vec::new(), true)];
+    while let Some((code, metadata, rest, others, place, listed)) = pending.pop() {
         let count = code.instruction_count();
         let instruction_at = |index: u32| {
             usize::try_from(index)
@@ -521,9 +610,11 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
             key.push(index);
             key
         };
+        let lists = |index: u32| listed && rest.contains(&index);
+        let runs = |index: u32| rest.contains(&index) || one_holds(&others, index);
         let own = forms_own_sends(&code, &metadata);
-        for entry in &metadata.sends {
-            if !listed || !rest.contains(&entry.index) || own.contains(&entry.index) {
+        for (entry, source) in metadata.sends.iter().zip(source_sends(&metadata)) {
+            if !runs(entry.index) || own.contains(&entry.index) {
                 continue;
             }
             let Some((index, instruction)) = instruction_at(entry.index) else {
@@ -532,17 +623,12 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
             let Some(label) = selector_label(&instruction) else {
                 continue;
             };
-            let target = Target {
-                label,
-                span: entry.selector.first().copied().unwrap_or(entry.call),
-                kind: StepInTargetKind::Send,
-                aim: Aim::Send {
-                    code: Rc::clone(&code),
-                    index,
-                },
-                statement: Rc::clone(&unplaced),
-            };
-            sends.push((keyed(entry.index), target));
+            let place = (Rc::clone(&code), index);
+            places.entry(source).or_default().push(place);
+            if lists(entry.index) && listed_sends.insert(source) {
+                let span = entry.selector.first().copied().unwrap_or(entry.call);
+                sends.push((keyed(entry.index), label, span, source));
+            }
         }
         for entry in &metadata.block_sends {
             let inline_spans: Vec<Span> = entry
@@ -556,7 +642,7 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
                 let BlockPlace::Called { send, closure } = block.place else {
                     continue;
                 };
-                if !rest.contains(&send) {
+                if !runs(send) {
                     continue;
                 }
                 let Some((_, Instruction::MakeClosure { code: body, .. })) =
@@ -565,7 +651,7 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
                     continue;
                 };
                 if !entry.inlined {
-                    if !listed {
+                    if !lists(send) {
                         continue;
                     }
                     let Some(label) =
@@ -573,14 +659,9 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
                     else {
                         continue;
                     };
-                    let target = Target {
-                        label: format!("[] in {label}"),
-                        span: block.span,
-                        kind: StepInTargetKind::Block,
-                        aim: Aim::Block { code: body },
-                        statement: Rc::clone(&unplaced),
-                    };
-                    blocks.push((keyed(send), target));
+                    if listed_blocks.insert(block.span) {
+                        blocks.push((keyed(send), format!("[] in {label}"), block.span, body));
+                    }
                     continue;
                 }
                 // An inlined form's block: its sends are listed where the
@@ -591,30 +672,40 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
                     continue;
                 }
                 expanded.push(block.span);
+                if !looked_at.insert(address(&body)) {
+                    continue;
+                }
                 let all = 0..u32::try_from(body.instruction_count()).unwrap_or(u32::MAX);
-                blocks_run.push(Rc::clone(&body));
+                region.blocks.insert(address(&body));
                 let Some(metadata) = Cache::metadata(mutator, &body, &origin) else {
                     continue;
                 };
                 let mut key = keyed(send);
                 key.push(ordinal);
-                let lists = listed && !inline_spans.contains(&block.span);
-                pending.push((body, metadata, all, key, lists));
+                let lists = lists(send) && !inline_spans.contains(&block.span);
+                pending.push((body, metadata, all, Vec::new(), key, lists));
             }
         }
     }
-    sends.sort_by(|(first, _), (second, _)| first.cmp(second));
-    blocks.sort_by(|(first, _), (second, _)| first.cmp(second));
-    let statement = Rc::new(StatementRegion {
-        statement: in_statement,
-        blocks: blocks_run,
+    sends.sort_by(|(first, ..), (second, ..)| first.cmp(second));
+    blocks.sort_by(|(first, ..), (second, ..)| first.cmp(second));
+    let statement = Rc::new(region);
+    let sends = sends.into_iter().map(|(_, label, span, source)| {
+        let places = places.remove(&source).unwrap_or_default().into();
+        let aim = Aim::Send { places };
+        (label, span, StepInTargetKind::Send, aim)
     });
-    sends
+    let blocks = blocks
         .into_iter()
+        .map(|(_, label, span, code)| (label, span, StepInTargetKind::Block, Aim::Block { code }));
+    sends
         .chain(blocks)
-        .map(|(_, mut target)| {
-            target.statement = Rc::clone(&statement);
-            target
+        .map(|(label, span, kind, aim)| Target {
+            label,
+            span,
+            kind,
+            aim,
+            statement: Rc::clone(&statement),
         })
         .collect()
 }
@@ -626,7 +717,7 @@ pub(crate) fn targets(mutator: &mut Mutator<'_>, frame: &StackFrame, waiting: bo
 /// runs as a closure -- the optimized lowering's fallback send -- and a
 /// mirror send whose failure block the optimized lowering inlines, which
 /// fails into that block's first instruction.
-fn forms_own_sends(code: &CompiledCode, metadata: &BodyMetadata) -> Vec<u32> {
+fn forms_own_sends(code: &CompiledCode, metadata: &BodyMetadata) -> HashSet<u32> {
     let inlined_blocks = || {
         metadata
             .block_sends
@@ -634,13 +725,13 @@ fn forms_own_sends(code: &CompiledCode, metadata: &BodyMetadata) -> Vec<u32> {
             .filter(|entry| entry.inlined)
             .flat_map(|entry| entry.blocks.iter())
     };
-    let mut own: Vec<u32> = inlined_blocks()
+    let mut own: HashSet<u32> = inlined_blocks()
         .filter_map(|block| match block.place {
             BlockPlace::Called { send, .. } => Some(send),
             BlockPlace::Inline(_) => None,
         })
         .collect();
-    let inline_starts: Vec<u32> = inlined_blocks()
+    let inline_starts: HashSet<u32> = inlined_blocks()
         .filter_map(|block| match &block.place {
             BlockPlace::Inline(range) => Some(range.start),
             BlockPlace::Called { .. } => None,
@@ -655,9 +746,11 @@ fn forms_own_sends(code: &CompiledCode, metadata: &BodyMetadata) -> Vec<u32> {
             continue;
         };
         match code.instruction(index) {
-            Instruction::SendInlinable { .. } => own.push(entry.index),
+            Instruction::SendInlinable { .. } => {
+                own.insert(entry.index);
+            }
             Instruction::SendMirror { failure, .. } if inline_starts.contains(&failure) => {
-                own.push(entry.index);
+                own.insert(entry.index);
             }
             _ => {}
         }
@@ -684,7 +777,7 @@ pub(crate) fn selector_label(instruction: &Instruction) -> Option<String> {
 /// in, or `shown`, as `begin` does (decision 3). At a send it is a step
 /// into whose held request stops only at a push from that send
 /// (`stands_at_aim`); at a block a step over plus a one-shot for the
-/// stepping frame at the block body's first statement start, which
+/// stepping frame at the first statement start of the block's body, which
 /// `takes` in every activation of a closure that frame made, wherever
 /// the block runs -- in the shipped `do:`, not at a send of the frame.
 /// Either goes on as a step over once the statement is done without its
@@ -716,6 +809,9 @@ pub(crate) fn begin_smart(
             records: false,
             leaves: false,
         };
+        // A block aimed at runs as a real one: an inlined form's, whose
+        // closure would be a fallback's, is no target (`targets`).
+        debug_assert!(!code.stands_in());
         patch(mutator, &code, first_statement(&code), one_shot);
         settle(mutator);
     }
@@ -739,18 +835,19 @@ pub(crate) fn in_aimed_block(mutator: &Mutator<'_>, activation: ActivationRefere
 /// the frame that runs the send.
 enum SendLeft<'gc> {
     /// A form the optimized lowering inlines, left for where it answered:
-    /// its join, when that is mid-statement (`join_stop`), or else the
-    /// next statement start after it, as a step over of the whole form
-    /// would leave it -- the stepping frame is flooded as for a step
-    /// over, but for the form's own blocks, which the flood passes over.
+    /// its join, when that is mid-statement -- each copy's of it
+    /// (`join_stops`) -- or else the next statement start after it, as a
+    /// step over of the whole form would leave it -- the stepping frame is
+    /// flooded as for a step over, but for the form's own blocks, which the
+    /// flood passes over.
     Inlined {
-        frame: Place<'gc>,
-        join: Option<usize>,
+        frame: ScopeCursor<'gc>,
+        joins: Vec<usize>,
         left: LeftBlocks,
     },
     /// A real send, left for its return point, `after` in `code`.
     Called {
-        frame: Place<'gc>,
+        frame: ScopeCursor<'gc>,
         code: Rc<CompiledCode>,
         after: usize,
     },
@@ -758,7 +855,7 @@ enum SendLeft<'gc> {
 
 impl<'gc> SendLeft<'gc> {
     /// The frame that runs the send, which the step is taken in.
-    fn frame(&self) -> Place<'gc> {
+    fn frame(&self) -> ScopeCursor<'gc> {
         match self {
             SendLeft::Inlined { frame, .. } | SendLeft::Called { frame, .. } => *frame,
         }
@@ -766,30 +863,102 @@ impl<'gc> SendLeft<'gc> {
 }
 
 /// The blocks of an inlined form a step out leaves, which its flood passes
-/// over: the instructions of `body` the form's inline blocks were lowered
-/// to, and the bodies of the closures made of the form's block literals --
-/// its fallback closures, or the reference lowering's blocks -- and of
-/// every block literal inside its inline blocks.
+/// over, in every copy of the form (`copies_of`): the instructions of `body`
+/// the form's inline blocks were lowered to, and the bodies of the closures
+/// made of the form's block literals -- its fallback closures, or the
+/// reference lowering's blocks -- and of every block literal inside its
+/// inline blocks. Both are asked once a slot or a block of the flood.
 struct LeftBlocks {
     body: Rc<CompiledCode>,
+    /// In the order of the body, none reaching into another: a block lies in
+    /// no other block of its form and in no other copy of itself.
     extents: Vec<Range<u32>>,
-    closures: Vec<Rc<CompiledCode>>,
+    /// By address: `body` holds each.
+    closures: HashSet<usize, IdentityBuildHasher>,
 }
 
 impl LeftBlocks {
     /// Whether the flood passes over slot `index` of `body`.
     fn passes_over(&self, body: &Rc<CompiledCode>, index: usize) -> bool {
         Rc::ptr_eq(body, &self.body)
-            && u32::try_from(index)
-                .is_ok_and(|index| self.extents.iter().any(|extent| extent.contains(&index)))
+            && u32::try_from(index).is_ok_and(|index| one_holds(&self.extents, index))
     }
 
     /// Whether the flood passes over the block `body`.
     fn passes_over_block(&self, body: &Rc<CompiledCode>) -> bool {
-        self.closures
-            .iter()
-            .any(|closure| Rc::ptr_eq(closure, body))
+        self.closures.contains(&address(body))
     }
+}
+
+/// The one of `ranges`, which lie in order and apart, that holds `index`.
+fn holding(ranges: &[Range<u32>], index: u32) -> Option<&Range<u32>> {
+    let started = ranges.partition_point(|range| range.start <= index);
+    started
+        .checked_sub(1)
+        .map(|last| &ranges[last])
+        .filter(|range| index < range.end)
+}
+
+/// Whether one of `ranges`, which lie in order and apart, holds `index`.
+fn one_holds(ranges: &[Range<u32>], index: u32) -> bool {
+    holding(ranges, index).is_some()
+}
+
+/// The instructions of each copy of the statement `statement`, in the order of
+/// the body: more than one in a split block
+/// (`r[vm.compiler.inlined-temporaries-split]`).
+fn copies_of_statement(metadata: &BodyMetadata, statement: Span) -> Vec<Range<u32>> {
+    let mut copies: Vec<Range<u32>> = metadata
+        .statements
+        .iter()
+        .filter(|entry| entry.span == statement)
+        .map(|entry| entry.instructions.clone())
+        .collect();
+    copies.sort_by_key(|range| (range.start, range.end));
+    copies
+}
+
+/// What tells a send of the source apart from every other in whichever copy of
+/// its code it stands: the innermost statement around it, its call and its
+/// selector's first token, and how many sends of that statement's with both it
+/// follows, since the compiler may lower one place to several sends. Each copy
+/// of a statement is lowered whole, so that the count is the same in each.
+type SourceSend = (Option<Span>, Span, Option<Span>, usize);
+
+/// The `SourceSend` of each of `metadata`'s sends, in their order.
+fn source_sends(metadata: &BodyMetadata) -> Vec<SourceSend> {
+    let mut statements: Vec<(&Range<u32>, Span)> = metadata
+        .statements
+        .iter()
+        .map(|entry| (&entry.instructions, entry.span))
+        .collect();
+    statements.sort_by_key(|(range, span)| {
+        let length = span.end - span.start;
+        (range.start, Reverse(range.end), Reverse(length))
+    });
+    let mut later = statements.into_iter().peekable();
+    // The statements around the send, outermost first, each with what it has
+    // sent so far: one lies in another or apart from it.
+    let mut around = vec![(0..u32::MAX, None, HashMap::new())];
+    let mut told = Vec::with_capacity(metadata.sends.len());
+    for send in &metadata.sends {
+        while let Some((range, span)) = later.next_if(|(range, _)| range.start <= send.index) {
+            while around
+                .pop_if(|(held, ..)| held.end <= range.start)
+                .is_some()
+            {}
+            around.push((range.clone(), Some(span), HashMap::new()));
+        }
+        while around.pop_if(|(held, ..)| held.end <= send.index).is_some() {}
+        let Some((_, statement, sent)) = around.last_mut() else {
+            unreachable!("internal: the body is around every send");
+        };
+        let place = (send.call, send.selector.first().copied());
+        let before = sent.entry(place).or_insert(0);
+        told.push((*statement, place.0, place.1, *before));
+        *before += 1;
+    }
+    told
 }
 
 /// The send a step out taken in `taken_in` leaves, when the frame runs a
@@ -802,22 +971,26 @@ impl LeftBlocks {
 /// other frame -- a method, a block whose creator returned or whose
 /// creator's send did not take it -- which a step out leaves for its
 /// caller.
-fn send_left<'gc>(mutator: &mut Mutator<'gc>, taken_in: Place<'gc>) -> Option<SendLeft<'gc>> {
-    let (code, _, metadata) = place_body(mutator, taken_in);
-    let standing = place_program_counter(mutator, taken_in);
+fn send_left<'gc>(mutator: &mut Mutator<'gc>, taken_in: ScopeCursor<'gc>) -> Option<SendLeft<'gc>> {
+    let (code, _, metadata) = body_of(mutator, taken_in);
+    let standing = index_of(mutator, taken_in);
     if let Some(metadata) = metadata.as_deref()
         && let Some(entry) = inline_send_around(metadata, standing)
     {
+        let copies = copies_of(metadata, entry);
         return Some(SendLeft::Inlined {
             frame: taken_in,
-            join: join_stop(&code, metadata, entry),
-            left: left_blocks(&code, entry),
+            joins: join_stops(&code, metadata, &copies),
+            left: left_blocks(&code, &copies),
         });
     }
     let creator = creator_of(mutator, taken_in)?;
-    let callee = callee_of(mutator, taken_in, creator)?;
-    let (creator_code, _, creator_metadata) = place_body(mutator, creator);
-    let waiting_at = place_program_counter(mutator, creator);
+    // The block may run again before the step has stopped anywhere else, and
+    // stop there.
+    held::keep_makers_found(mutator, taken_in);
+    let callee = held::called_by(mutator, creator, taken_in)?;
+    let (creator_code, _, creator_metadata) = body_of(mutator, creator);
+    let waiting_at = index_of(mutator, creator);
     if !took_closure(
         mutator,
         callee,
@@ -844,10 +1017,11 @@ fn send_left<'gc>(mutator: &mut Mutator<'gc>, taken_in: Place<'gc>) -> Option<Se
             .map(|entry| (metadata, entry))
     });
     if let Some((metadata, entry)) = literal {
+        let copies = copies_of(metadata, entry);
         return Some(SendLeft::Inlined {
             frame: creator,
-            join: join_stop(&creator_code, metadata, entry),
-            left: left_blocks(&creator_code, entry),
+            joins: join_stops(&creator_code, metadata, &copies),
+            left: left_blocks(&creator_code, &copies),
         });
     }
     let after = waiting_at + 1;
@@ -863,59 +1037,92 @@ fn send_left<'gc>(mutator: &mut Mutator<'gc>, taken_in: Place<'gc>) -> Option<Se
     })
 }
 
-/// The index of the join of the inlined form `entry` of `code`, where a
-/// step out of it stops once the form has answered, when that is mid
+/// Every copy of the inlined form `entry` is of: the form lies in a split
+/// block, which is lowered once more for its fallback paths, and so is a
+/// loop such a path jumps into
+/// (`r[vm.compiler.inlined-temporaries-split]`). A frame that stands in one
+/// copy may go on in another inside the form, so what a step out does at the
+/// form it does in each. A block literal is taken by one send, which tells
+/// the form.
+fn copies_of<'metadata>(
+    metadata: &'metadata BodyMetadata,
+    entry: &BlockSendEntry,
+) -> Vec<&'metadata BlockSendEntry> {
+    let literal = entry.blocks.first().map(|taken| taken.span);
+    metadata
+        .block_sends
+        .iter()
+        .filter(|other| {
+            other.inlined && other.blocks.iter().any(|taken| Some(taken.span) == literal)
+        })
+        .collect()
+}
+
+/// The index of the join of each of `copies`, an inlined form's of `code`,
+/// where a step out of it stops once the form has answered, when that is mid
 /// statement -- the rest of the statement the form is part of, which the
 /// flood's next statement start would pass, as a real send's return point
-/// is: `None` at a statement start, which the flood stops at, at a loop's
+/// is. None at a statement start, which the flood stops at, at a loop's
 /// back jump, which goes on to the loop's condition, and at or past the
 /// end of the innermost statement the form is part of -- at a body's
 /// implicit return, or at an enclosing form's code after a form that is a
 /// whole statement -- where the flood's next statement start is the step
-/// over's.
-fn join_stop(
+/// over's. The statements are gone through once for all the copies.
+fn join_stops(
     code: &CompiledCode,
     metadata: &BodyMetadata,
-    entry: &BlockSendEntry,
-) -> Option<usize> {
-    let join = entry.after;
-    let after = usize::try_from(join).ok()?;
-    if after >= code.instruction_count() {
-        return None;
-    }
-    let starts_a_statement = metadata
-        .statements
-        .iter()
-        .any(|statement| statement.instructions.start == join);
+    copies: &[&BlockSendEntry],
+) -> Vec<usize> {
+    let Some(form) = copies.first() else {
+        return Vec::new();
+    };
     // The innermost statement the form is part of: the smallest that holds
     // every block the form takes and lies in none of them. An enclosing
     // statement holds a nested form's join too -- an outer form's branch
     // jump after an inner form that is a whole statement of that branch --
     // where a step over of the inner statement goes on at the flood's next
     // statement start, not at the outer form's jump.
-    let first = entry.blocks.iter().map(|taken| taken.span.start).min()?;
-    let last = entry.blocks.iter().map(|taken| taken.span.end).max()?;
+    let first = form.blocks.iter().map(|taken| taken.span.start).min();
+    let last = form.blocks.iter().map(|taken| taken.span.end).max();
+    let (Some(first), Some(last)) = (first, last) else {
+        return Vec::new();
+    };
     let inside_a_block = |span: Span| {
-        entry
-            .blocks
+        form.blocks
             .iter()
             .any(|taken| taken.span.start <= span.start && span.end <= taken.span.end)
     };
-    let statement = metadata
+    let innermost = metadata
         .statements
         .iter()
-        .filter(|statement| {
-            statement.span.start <= first
-                && last <= statement.span.end
-                && !inside_a_block(statement.span)
+        .map(|statement| statement.span)
+        .filter(|span| span.start <= first && last <= span.end && !inside_a_block(*span))
+        .min_by_key(|span| span.end - span.start);
+    // The statement is lowered where the form is: each copy of the form lies
+    // in a copy of it.
+    let mut lowered = Vec::new();
+    let mut joins: BTreeSet<u32> = copies.iter().map(|copy| copy.after).collect();
+    for statement in &metadata.statements {
+        joins.remove(&statement.instructions.start);
+        if Some(statement.span) == innermost {
+            lowered.push(statement.instructions.clone());
+        }
+    }
+    lowered.sort_by_key(|range| (range.start, range.end));
+    joins
+        .into_iter()
+        .filter(|join| one_holds(&lowered, *join))
+        .filter_map(|join| usize::try_from(join).ok())
+        .filter(|&after| {
+            let back_jump = |instruction| {
+                matches!(
+                    instruction,
+                    Instruction::Jump { target } if target as usize <= after
+                )
+            };
+            after < code.instruction_count() && !back_jump(code.instruction(after))
         })
-        .min_by_key(|statement| statement.span.end - statement.span.start)?;
-    let mid_statement = statement.instructions.start < join && join < statement.instructions.end;
-    let back_jump = matches!(
-        code.instruction(after),
-        Instruction::Jump { target } if target <= join
-    );
-    (mid_statement && !starts_a_statement && !back_jump).then_some(after)
+        .collect()
 }
 
 /// The innermost inlined form of `metadata` one of whose inline blocks
@@ -943,30 +1150,25 @@ fn inline_send_around(metadata: &BodyMetadata, standing: usize) -> Option<&Block
         .map(|(_, entry)| entry)
 }
 
-/// The blocks of the inlined form `entry` of `code`'s metadata, which a
+/// The blocks of `copies`, an inlined form's of `code`'s metadata, which a
 /// step out of one of them passes over.
-fn left_blocks(code: &Rc<CompiledCode>, entry: &BlockSendEntry) -> LeftBlocks {
-    let extents: Vec<Range<u32>> = entry
-        .blocks
-        .iter()
-        .filter_map(|taken| match &taken.place {
-            BlockPlace::Inline(instructions) => Some(instructions.clone()),
-            BlockPlace::Called { .. } => None,
-        })
-        .collect();
-    let mut closures: Vec<Rc<CompiledCode>> = entry
-        .blocks
-        .iter()
-        .filter_map(|taken| match taken.place {
-            BlockPlace::Called { closure, .. } => made_by(code, closure),
-            BlockPlace::Inline(_) => None,
-        })
-        .collect();
+fn left_blocks(code: &Rc<CompiledCode>, copies: &[&BlockSendEntry]) -> LeftBlocks {
+    let mut extents = Vec::new();
+    let mut closures = HashSet::default();
+    for taken in copies.iter().flat_map(|copy| copy.blocks.iter()) {
+        match &taken.place {
+            BlockPlace::Inline(instructions) => extents.push(instructions.clone()),
+            BlockPlace::Called { closure, .. } => {
+                closures.extend(made_by(code, *closure).map(|made| address(&made)));
+            }
+        }
+    }
+    extents.sort_by_key(|extent: &Range<u32>| (extent.start, extent.end));
     for (index, instruction) in code.instructions().iter().enumerate() {
-        let inside = u32::try_from(index)
-            .is_ok_and(|index| extents.iter().any(|extent| extent.contains(&index)));
-        if let (true, Instruction::MakeClosure { code: made, .. }) = (inside, instruction) {
-            closures.push(Rc::clone(made));
+        if let Instruction::MakeClosure { code: made, .. } = instruction
+            && u32::try_from(index).is_ok_and(|index| one_holds(&extents, index))
+        {
+            closures.insert(address(made));
         }
     }
     LeftBlocks {
@@ -988,44 +1190,6 @@ fn made_by(code: &CompiledCode, index: u32) -> Option<Rc<CompiledCode>> {
     }
 }
 
-/// The frame directly above `creator` walking down the senders of
-/// `frame`, through the suspended ones -- `frame` itself when `creator` is
-/// its sender: the callee of the send `creator` stands at, within which
-/// `frame` runs. `None` when `creator` is not met.
-fn callee_of<'gc>(
-    mutator: &Mutator<'gc>,
-    frame: Place<'gc>,
-    creator: Place<'gc>,
-) -> Option<Place<'gc>> {
-    let heap = &mutator.heap;
-    let below = |place: Place<'gc>| match place {
-        Place::Running(activation) => sender_of(mutator, activation),
-        Place::Suspended(frame) => heap.frame_sender(frame).map(Place::Suspended),
-    };
-    let mut above = frame;
-    let mut next = below(frame);
-    while let Some(place) = next {
-        if same_place(mutator, place, creator) {
-            return Some(above);
-        }
-        above = place;
-        next = below(place);
-    }
-    None
-}
-
-/// Whether `first` and `second` are the same frame of the run.
-fn same_place<'gc>(mutator: &Mutator<'gc>, first: Place<'gc>, second: Place<'gc>) -> bool {
-    let heap = &mutator.heap;
-    match (first, second) {
-        (Place::Running(first), Place::Running(second)) => first.names(second),
-        (Place::Suspended(first), Place::Suspended(second)) => {
-            heap.frame_object(first).same(heap.frame_object(second))
-        }
-        _ => false,
-    }
-}
-
 /// Whether the send whose callee is `callee` took the closure `frame`
 /// runs, decided at the stop from what the send delivered: the callee is
 /// the closure's own activation -- a `value` the send made -- or holds
@@ -1044,60 +1208,35 @@ fn same_place<'gc>(mutator: &Mutator<'gc>, first: Place<'gc>, second: Place<'gc>
 /// is what it was given, but for a handler that stores into its own
 /// `Message`'s arguments. A closure handed on in a variable or computed by
 /// an expression is taken so as much as a literal; one run by another
-/// send -- a sibling closure, a slot's -- is not.
+/// send -- a sibling closure, a slot's -- is not. An argument the callee
+/// dropped after its last read, which only a stress mode's step meets, is
+/// none it could still run.
 fn took_closure<'gc>(
-    mutator: &Mutator<'gc>,
-    callee: Place<'gc>,
-    frame: Place<'gc>,
+    mutator: &mut Mutator<'gc>,
+    callee: ScopeCursor<'gc>,
+    frame: ScopeCursor<'gc>,
     delivered: bool,
 ) -> bool {
-    if same_place(mutator, callee, frame) {
+    if callee.is_at(frame) {
         return true;
     }
-    let heap = &mutator.heap;
-    let closure = match frame {
-        Place::Running(activation) => heap.activation_closure(activation),
-        Place::Suspended(frame) => heap.frame_closure(frame),
-    };
-    let Some(closure) = closure else {
+    let Some(closure) = held::closure(mutator, frame) else {
         return false;
     };
     let is_closure =
         |value: Value<'gc>| value.as_object().is_some_and(|object| object.same(closure));
-    let (receiver, parameters, kind) = match callee {
-        Place::Running(activation) => {
-            let count = heap.activation_code(activation).argument_count;
-            let parameters: Vec<Value<'gc>> = (0..count)
-                .map(|index| heap.activation_local(activation, index))
-                .collect();
-            (
-                heap.activation_receiver(activation),
-                parameters,
-                heap.activation_kind(activation),
-            )
+    let mut parameters: Vec<Value<'gc>> = Vec::new();
+    for index in 0..callee.code(&mutator.heap).argument_count {
+        if callee.holds(&mutator.heap, index) {
+            parameters.push(held::register(mutator, callee, index));
         }
-        Place::Suspended(suspended) => {
-            let count = heap
-                .frame_code(suspended)
-                .map_or(0, |code| code.argument_count);
-            let parameters: Vec<Value<'gc>> = (0..count)
-                .map(|index| heap.frame_local(suspended, index))
-                .collect();
-            (
-                heap.frame_receiver(suspended),
-                parameters,
-                heap.frame_kind(suspended).activation_kind(),
-            )
-        }
-    };
-    if is_closure(receiver) || parameters.iter().copied().any(is_closure) {
+    }
+    if is_closure(held::receiver(mutator, callee)) || parameters.iter().copied().any(is_closure) {
         return true;
     }
-    let handles_a_message = delivered
-        && matches!(
-            kind,
-            ActivationKind::Method(selector) if selector == Symbol::DOES_NOT_UNDERSTAND
-        );
+    let heap = &mutator.heap;
+    let handles_a_message =
+        delivered && callee.sent_selector(heap) == Some(Symbol::DOES_NOT_UNDERSTAND);
     handles_a_message
         && parameters
             .first()
@@ -1128,68 +1267,73 @@ fn delivers_a_message(code: &CompiledCode, waiting_at: usize) -> bool {
 /// The frame that created the closure `frame` runs, while it runs or is
 /// suspended; `None` for a frame that runs no closure, and for one whose
 /// creator returned.
-fn creator_of<'gc>(mutator: &Mutator<'gc>, frame: Place<'gc>) -> Option<Place<'gc>> {
-    let heap = &mutator.heap;
-    let captured = match frame {
-        Place::Running(activation) => heap.activation_captured(activation),
-        Place::Suspended(frame) => heap.frame_captured(frame),
-    }?;
-    match heap.frame_activation(captured) {
-        Some(creator) => Some(Place::Running(creator)),
-        None if heap.frame_is_suspended(captured) => Some(Place::Suspended(captured)),
-        None => None,
-    }
+fn creator_of<'gc>(
+    mutator: &mut Mutator<'gc>,
+    frame: ScopeCursor<'gc>,
+) -> Option<ScopeCursor<'gc>> {
+    held::maker(mutator, MadeIn::Running(frame))?.running()
 }
 
-/// The body `place` runs, its declaration and its metadata
-/// (`stack::running_body`).
-fn place_body<'gc>(mutator: &mut Mutator<'gc>, place: Place<'gc>) -> FrameBody {
-    match place {
-        Place::Running(activation) => stack::running_body(mutator, activation),
-        Place::Suspended(frame) => {
-            let heap = &mutator.heap;
-            let root = heap.stash(Value::object(heap.frame_object(frame)));
-            stack::suspended_body(mutator, &root)
-        }
-    }
+/// The body `scope` runs, its declaration and its metadata
+/// (`stack::body`).
+fn body_of<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> FrameBody {
+    let frame = StackFrame::of_scope(&mutator.heap, scope);
+    stack::body(mutator, &frame)
 }
 
-/// The index `place` stands at: the instruction it fetches next, or the
+/// The index `scope` stands at: the instruction it fetches next, or the
 /// send it waits on below the top.
-fn place_program_counter<'gc>(mutator: &Mutator<'gc>, place: Place<'gc>) -> usize {
-    match place {
-        Place::Running(activation) => mutator.heap.activation_program_counter(activation),
-        Place::Suspended(frame) => mutator.heap.frame_stored_program_counter(frame),
+fn index_of<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> usize {
+    scope.program_counter(&mutator.heap) as usize
+}
+
+/// The name the step holds `scope` by, a suspended one's key taken for it
+/// if it has none yet.
+fn holder_of<'gc>(mutator: &mut Mutator<'gc>, scope: ScopeCursor<'gc>) -> Holder {
+    match scope.named() {
+        Ok(running) => Holder::Running(running),
+        Err(frame) => Holder::Suspended(hold(mutator, frame)),
+    }
+}
+
+/// `holder_of`, `None` for a suspended frame the step does not hold.
+fn known_holder<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> Option<Holder> {
+    match scope.named() {
+        Ok(running) => Some(Holder::Running(running)),
+        Err(frame) => suspended_key(mutator, frame).map(Holder::Suspended),
     }
 }
 
 /// A step out leaves the send `frame` stands at for `after` in `code`,
-/// its return point: a one-shot that stops and records for the frame,
-/// beside the stepping frame's own return point, for a frame that returns
-/// before the send has answered -- but records nothing after a setter
-/// assignment's send, whose answer is the receiver (`answers_a_setter`).
+/// its return point, or an inlined form's join in each copy the frame may go
+/// on in: a one-shot there that stops and records for the frame, beside the
+/// stepping frame's own return point, for a frame that returns before the
+/// send has answered -- but records nothing after a setter assignment's send,
+/// whose answer is the receiver (`answers_a_setter`).
 fn stop_after_send<'gc>(
     mutator: &mut Mutator<'gc>,
-    frame: Place<'gc>,
+    frame: ScopeCursor<'gc>,
     code: &Rc<CompiledCode>,
-    after: usize,
+    after: &[usize],
 ) {
-    let records = !after
-        .checked_sub(1)
-        .is_some_and(|call| answers_a_setter(mutator, frame, code, call));
-    let holder = match frame {
-        Place::Running(activation) => Holder::Running(activation),
-        Place::Suspended(frame) => Holder::Suspended(hold(mutator, frame)),
-    };
-    let one_shot = OneShot {
-        holder,
-        stops: true,
-        records,
-        leaves: false,
-    };
-    patch(mutator, code, after, one_shot);
+    let holder = holder_of(mutator, frame);
+    let mut one_shots = Vec::new();
+    for &index in after {
+        let records = !index
+            .checked_sub(1)
+            .is_some_and(|call| answers_a_setter(mutator, frame, code, call));
+        let one_shot = OneShot {
+            holder,
+            stops: true,
+            records,
+            leaves: false,
+        };
+        one_shots.push((index, one_shot));
+    }
+    mutator.breakpoints.add_one_shots(code, &one_shots);
+    mutator.heap.code_id(code);
     if let Some(stepping) = &mut mutator.stepping {
-        stepping.after_send = Some((holder, after));
+        stepping.after_send = Some(holder);
     }
 }
 
@@ -1218,8 +1362,8 @@ pub(crate) fn stop_at_entry(
     start(
         mutator,
         StepAction::Over,
-        Place::Running(entry),
-        Place::Running(entry),
+        ScopeCursor::standing(entry),
+        ScopeCursor::standing(entry),
         None,
         None,
         None,
@@ -1251,10 +1395,8 @@ pub(crate) fn stop_at_entry(
 /// reported to the step as any unwind's are.
 pub(crate) fn stop_at_restart(mutator: &mut Mutator<'_>, frame: &StackFrame) {
     end(mutator);
-    let Some(place) = place_of(mutator, frame) else {
-        return;
-    };
-    start(mutator, StepAction::Out, place, place, None, None, None);
+    let scope = frame.found(mutator);
+    start(mutator, StepAction::Out, scope, scope, None, None, None);
     let Some(stepping) = &mut mutator.stepping else {
         return;
     };
@@ -1280,20 +1422,6 @@ pub(crate) fn is_at_entry(mutator: &Mutator<'_>) -> bool {
         .stepping
         .as_ref()
         .is_some_and(|stepping| stepping.at_entry)
-}
-
-/// The frame of the run `frame` names at a stop.
-fn place_of<'gc>(mutator: &Mutator<'gc>, frame: &StackFrame) -> Option<Place<'gc>> {
-    match frame {
-        StackFrame::Running(activation) => Some(Place::Running(*activation)),
-        StackFrame::Suspended(root) => {
-            let heap = &mutator.heap;
-            heap.fetch(root)
-                .as_object()
-                .and_then(|object| heap.object_frame(object))
-                .map(Place::Suspended)
-        }
-    }
 }
 
 /// Ends the step, if one is in progress: every one-shot is removed, each
@@ -1352,27 +1480,54 @@ pub(crate) fn carry_into(
     keep_exits(mutator, exits);
 }
 
-/// A frame was just popped otherwise than by a return to its caller's
-/// send (`Continuation::Deliver`), and nothing has been pushed or resumed
-/// since: every frame the step names that lies above the top of the
-/// stack is gone, and every name the step knew it by is `Holder::Left`
-/// from here on, which no activation is; a frame between the one the step
-/// was taken in and the stepping frame goes from that list. Done before
-/// anything takes its place on the stack, since an activation pushed or
-/// resumed there may take its offset, which is all a release build
-/// compares. The popped frame is found by its offset rather than handed
-/// in, so that the return path keeps no handle alive across its pop.
+/// An unwind is about to pop `frame`, the top of the stack: every name the step
+/// knew it by, or one that lay above it, is `Holder::Left` from here on, which
+/// no activation is. Told at the pop and by the frame, before anything takes its
+/// place: a sender that is resumed, or one that stands in machine code and is
+/// written out, may lie where the popped one did or above it, so that the top
+/// says nothing of what was popped afterwards.
+pub(crate) fn popping(mutator: &mut Mutator<'_>, frame: PhysicalFrame) {
+    forget(mutator, |_, scope| !frame.is_above(scope.frame()));
+}
+
+/// The run loop popped a frame otherwise than by a return to its caller's send
+/// (`Continuation::Deliver`), and nothing has been pushed, resumed or written
+/// out since: a frame returned to in machine code is no continuation's but
+/// `Continuation::IntoStanding`'s, which reports nothing. So what the step names
+/// above the top is what was popped, as `popping` has it. The frame is not
+/// handed in, so that the return path keeps no handle alive across its pop.
 pub(crate) fn popped(mutator: &mut Mutator<'_>) {
+    forget(mutator, |heap, scope| heap.lies_above_the_top(scope));
+}
+
+/// The program goes on with the innermost activation there is, and what is
+/// pushed from here on was not there when the step began: where the stack fell
+/// below the innermost that was, the one on top is that one now. Asked at each
+/// safepoint a step into takes, which every return ends at while its request is
+/// held, an unwind's return from the frame it arrived at included, and where the
+/// program goes on otherwise (`went_on`): an unwind pushes an `ensure:` block
+/// above the frames it popped with no safepoint between.
+fn fell(mutator: &mut Mutator<'_>) {
+    if mutator
+        .stepping
+        .as_ref()
+        .is_some_and(|stepping| stepping.there.is_some())
+    {
+        let depth = Depth::of_the_top(mutator);
+        if let Some(stepping) = &mut mutator.stepping {
+            stepping.there = stepping.there.map(|there| there.min(depth));
+        }
+    }
+}
+
+/// Every name the step and its one-shots have for a scope `gone` says was popped
+/// is `Holder::Left` from here on.
+fn forget<'gc>(mutator: &mut Mutator<'gc>, gone: impl Fn(&Heap<'gc>, RunningScope) -> bool) {
+    let heap = &mutator.heap;
     let Some(stepping) = &mut mutator.stepping else {
         return;
     };
-    let heap = &mutator.heap;
-    let gone = |holder: Holder| {
-        matches!(
-            holder,
-            Holder::Running(activation) if heap.activation_lies_above_the_top(activation)
-        )
-    };
+    let gone = |holder: Holder| matches!(holder, Holder::Running(scope) if gone(heap, scope));
     if gone(stepping.frame) {
         stepping.frame = Holder::Left;
     }
@@ -1381,20 +1536,17 @@ pub(crate) fn popped(mutator: &mut Mutator<'_>) {
     {
         stepping.return_point = Some((Holder::Left, index));
     }
-    if let Some((holder, index)) = stepping.after_send
-        && gone(holder)
-    {
-        stepping.after_send = Some((Holder::Left, index));
+    if stepping.after_send.is_some_and(gone) {
+        stepping.after_send = Some(Holder::Left);
     }
     if stepping.begun_in.is_some_and(gone) {
         stepping.begun_in = None;
     }
-    if stepping.origin.is_some_and(gone) {
-        stepping.origin = None;
-        stepping.origin_left = true;
-    }
-    stepping.between.retain(|(held, _)| !gone(*held));
+    let origin_is_gone = stepping.origin.is_some_and(gone);
     mutator.breakpoints.forget_one_shot_holders(gone);
+    if origin_is_gone {
+        origin_left(mutator);
+    }
 }
 
 /// A frame popped otherwise than by a return to its caller's send, and
@@ -1432,6 +1584,7 @@ pub(crate) fn unwind_stopped(mutator: &mut Mutator<'_>, now_on_top: Option<Activ
 /// `frame_left` once the pop is forgotten: the step goes on as a step
 /// into from `now_on_top` if its frame or its return point's caller left.
 fn went_on(mutator: &mut Mutator<'_>, now_on_top: Option<ActivationReference>) {
+    fell(mutator);
     let Some(stepping) = &mutator.stepping else {
         return;
     };
@@ -1461,16 +1614,16 @@ fn went_on(mutator: &mut Mutator<'_>, now_on_top: Option<ActivationReference>) {
 pub(crate) fn continue_as_step_into(mutator: &mut Mutator<'_>, frame: ActivationReference) {
     let (returned, exits) = carried(mutator);
     mutator.breakpoints.remove_one_shots();
-    let place = first_unfiltered(mutator, frame).unwrap_or(Place::Running(frame));
+    let scope = first_unfiltered(mutator, frame).unwrap_or_else(|| ScopeCursor::standing(frame));
     #[cfg(debug_assertions)]
-    if matches!(place, Place::Suspended(_)) {
+    if scope.activation().is_none() {
         mutator.breakpoints.count_step_from_suspended();
     }
     start(
         mutator,
         StepAction::Into,
-        place,
-        place,
+        scope,
+        scope,
         returned,
         None,
         None,
@@ -1478,7 +1631,7 @@ pub(crate) fn continue_as_step_into(mutator: &mut Mutator<'_>, frame: Activation
     if let Some(stepping) = &mut mutator.stepping {
         stepping.went_on_elsewhere = true;
     }
-    if let Place::Running(frame) = place {
+    if let Some(frame) = scope.activation() {
         stop_at_factory_entry(mutator, frame);
     }
     keep_exits(mutator, exits);
@@ -1504,7 +1657,7 @@ pub(crate) fn went_on_elsewhere(mutator: &Mutator<'_>) -> bool {
 /// runs again may stop the step in a new activation at `top`'s offset, at
 /// the same depth, which only that return tells from `top`.
 fn note_origin(mutator: &mut Mutator<'_>, top: ActivationReference) {
-    let origin = Holder::Running(top);
+    let origin = Holder::running(top);
     let steps_elsewhere = mutator
         .stepping
         .as_ref()
@@ -1530,11 +1683,21 @@ fn note_origin(mutator: &mut Mutator<'_>, top: ActivationReference) {
 /// The activation a step was taken in returned to its caller
 /// (`OneShot::leaves`).
 pub(crate) fn origin_returned(mutator: &mut Mutator<'_>) {
-    if let Some(stepping) = &mut mutator.stepping
-        && stepping.origin.take().is_some()
-    {
+    if (mutator.stepping.as_ref()).is_some_and(|stepping| stepping.origin.is_some()) {
+        origin_left(mutator);
+    }
+}
+
+/// The activation the step was taken in left, by its return or by an unwind.
+/// What waited for that in its caller waits no more: the caller may return from
+/// here on with no stop, and nobody tells the step of it, so that its name would
+/// come to be that of whatever is pushed where it stood.
+fn origin_left(mutator: &mut Mutator<'_>) {
+    if let Some(stepping) = &mut mutator.stepping {
+        stepping.origin = None;
         stepping.origin_left = true;
     }
+    mutator.breakpoints.forget_the_origin_s_caller();
 }
 
 /// A step into that goes on from `frame`, when `frame` is a factory's
@@ -1548,9 +1711,9 @@ pub(crate) fn origin_returned(mutator: &mut Mutator<'_>) {
 /// class's -- is none a step stops in.
 fn stop_at_factory_entry(mutator: &mut Mutator<'_>, frame: ActivationReference) {
     let heap = &mutator.heap;
-    if !stack::is_factory(heap, &StackFrame::Running(frame))
+    if !stack::is_factory(heap, &StackFrame::running(frame))
         || heap.activation_program_counter(frame) != 0
-        || is_filtered(mutator, &StackFrame::Running(frame))
+        || is_filtered(mutator, &StackFrame::running(frame))
     {
         return;
     }
@@ -1560,7 +1723,7 @@ fn stop_at_factory_entry(mutator: &mut Mutator<'_>, frame: ActivationReference) 
         &code,
         0,
         OneShot {
-            holder: Holder::Running(frame),
+            holder: Holder::running(frame),
             stops: true,
             records: false,
             leaves: false,
@@ -1596,38 +1759,22 @@ pub(crate) fn handler_found<'gc>(mutator: &mut Mutator<'gc>, handler: FrameRefer
 /// through the suspended ones, before `handler`'s frame is passed:
 /// `handler` itself counts as met.
 fn steps_at_or_above<'gc>(
-    mutator: &Mutator<'gc>,
+    mutator: &mut Mutator<'gc>,
     top: ActivationReference,
     handler: FrameReference<'gc>,
 ) -> bool {
-    let Some(stepping) = &mutator.stepping else {
+    let Some(stepping_frame) = mutator.stepping.as_ref().map(|stepping| stepping.frame) else {
         return false;
     };
-    let heap = &mutator.heap;
-    let handler_object = heap.frame_object(handler);
-    let mut place = Some(Place::Running(top));
-    while let Some(next) = place {
-        let (held, is_handler) = match next {
-            Place::Running(activation) => (
-                Some(Holder::Running(activation)),
-                heap.frame_activation(handler)
-                    .is_some_and(|running| running.names(activation)),
-            ),
-            Place::Suspended(frame) => (
-                suspended_key(mutator, frame).map(Holder::Suspended),
-                heap.frame_object(frame).same(handler_object),
-            ),
-        };
-        if held.is_some_and(|held| stepping.frame.same_frame(held)) {
+    let mut next = Some(ScopeCursor::standing(top));
+    while let Some(scope) = next {
+        if known_holder(mutator, scope).is_some_and(|held| stepping_frame.same_frame(held)) {
             return true;
         }
-        if is_handler {
+        if scope.is_scope_of(&mutator.heap, handler) {
             return false;
         }
-        place = match next {
-            Place::Running(activation) => sender_of(mutator, activation),
-            Place::Suspended(frame) => heap.frame_sender(frame).map(Place::Suspended),
-        };
+        next = held::sender(mutator, scope);
     }
     false
 }
@@ -1683,7 +1830,7 @@ pub(crate) fn method_left(mutator: &mut Mutator<'_>, ids: Vec<BreakpointId>, lea
         Leaving::Returning(home) => {
             let (returned, exits) = carried(mutator);
             mutator.breakpoints.remove_one_shots();
-            let home = Place::Running(home);
+            let home = ScopeCursor::standing(home);
             start(mutator, StepAction::Out, home, home, returned, None, None);
             keep_exits(mutator, exits);
             settle(mutator);
@@ -1706,30 +1853,27 @@ pub(crate) fn method_left(mutator: &mut Mutator<'_>, ids: Vec<BreakpointId>, lea
 /// reached: the step could never stop. The same holds of the frame whose
 /// send a step out of a block leaves (`Stepping::after_send`), which
 /// stays on the stack until it fetches its one-shot after the send, or
-/// is renamed as it leaves otherwise. For the step stress mode's check as
+/// is renamed as it leaves otherwise. For `STEP_DEBUGGER`'s check as
 /// it ends a step itself.
 #[cfg(debug_assertions)]
-pub(crate) fn frame_still_there(mutator: &Mutator<'_>) -> bool {
+pub(crate) fn frame_still_there(mutator: &mut Mutator<'_>) -> bool {
+    held::read_all(mutator);
     let Some(stepping) = &mutator.stepping else {
         return true;
     };
-    let on_the_stack = |held: ActivationReference| {
-        let mut next = mutator.heap.top_activation();
-        while let Some(live) = next {
-            if held.names(live) {
-                return true;
-            }
-            next = mutator.heap.activation_sender(live);
-        }
-        false
+    let on_the_stack = |held: RunningScope| {
+        mutator
+            .heap
+            .standing_scopes()
+            .any(|live| live.name() == Some(held))
     };
     let frame_there = match stepping.frame {
         Holder::Running(held) => on_the_stack(held) || at_return_point(mutator),
         Holder::Suspended(_) | Holder::Left => true,
     };
     let send_there = match stepping.after_send {
-        Some((Holder::Running(held), _)) => on_the_stack(held),
-        Some((Holder::Suspended(_) | Holder::Left, _)) | None => true,
+        Some(Holder::Running(held)) => on_the_stack(held),
+        Some(Holder::Suspended(_) | Holder::Left) | None => true,
     };
     frame_there && send_there
 }
@@ -1739,10 +1883,11 @@ pub(crate) fn frame_still_there(mutator: &Mutator<'_>) -> bool {
 /// the error was raised is still running, and is not the top, so frames
 /// of the search lie above it. A waiting step whose frame went back to
 /// the top, or away, without a report replacing the step is one whose
-/// report never came. For the step stress mode's check as it ends a step
+/// report never came. For `STEP_DEBUGGER`'s check as it ends a step
 /// itself.
 #[cfg(debug_assertions)]
-pub(crate) fn still_waiting_for_a_handler(mutator: &Mutator<'_>) -> bool {
+pub(crate) fn still_waiting_for_a_handler(mutator: &mut Mutator<'_>) -> bool {
+    held::read_all(mutator);
     let Some(stepping) = &mutator.stepping else {
         return true;
     };
@@ -1755,14 +1900,10 @@ pub(crate) fn still_waiting_for_a_handler(mutator: &Mutator<'_>) -> bool {
     if waiting_on.names(top) {
         return false;
     }
-    let mut next = mutator.heap.activation_sender(top);
-    while let Some(live) = next {
-        if waiting_on.names(live) {
-            return true;
-        }
-        next = mutator.heap.activation_sender(live);
-    }
-    false
+    mutator
+        .heap
+        .standing_scopes()
+        .any(|live| ScopeCursor::standing(waiting_on).is_at(live))
 }
 
 /// Whether the step's frame has returned to its caller, which stands on
@@ -1777,7 +1918,8 @@ pub(crate) fn at_return_point(mutator: &Mutator<'_>) -> bool {
         return false;
     };
     mutator.heap.top_activation().is_some_and(|top| {
-        caller.names(top) && mutator.heap.activation_program_counter(top) == index
+        caller == RunningScope::of_activation(top)
+            && mutator.heap.activation_program_counter(top) == index
     })
 }
 
@@ -1824,16 +1966,14 @@ pub(crate) fn went_on_past_filtered(
     };
     let (frame, started_filtered, begun_in) =
         (stepping.frame, stepping.started_filtered, stepping.begun_in);
-    let begun_here = |mutator: &Mutator<'_>| {
-        takes(mutator, frame, activation)
-            || begun_in.is_some_and(|begun| begun.same_frame(Holder::Running(activation)))
-    };
-    let past_a_factory_s_entry = stack::is_factory(&mutator.heap, &StackFrame::Running(activation))
+    let begun_here = takes(mutator, frame, activation)
+        || begun_in.is_some_and(|begun| begun.same_frame(Holder::running(activation)));
+    let past_a_factory_s_entry = stack::is_factory(&mutator.heap, &StackFrame::running(activation))
         && mutator.heap.activation_program_counter(activation) > 0;
     let passes = past_a_factory_s_entry
         || passed_by_every_step(mutator, activation)
-        || (!(started_filtered && begun_here(mutator))
-            && is_filtered(mutator, &StackFrame::Running(activation)));
+        || (!(started_filtered && begun_here)
+            && is_filtered(mutator, &StackFrame::running(activation)));
     if !passes {
         return false;
     }
@@ -1888,28 +2028,18 @@ fn decide_filtered(mutator: &Mutator<'_>, frame: &StackFrame, filters: &StepFilt
 
 /// The first frame from `from` down its senders, through the suspended
 /// ones, that the step filters do not filter; `None` when every one is.
-fn first_unfiltered<'gc>(mutator: &Mutator<'gc>, from: ActivationReference) -> Option<Place<'gc>> {
-    let heap = &mutator.heap;
-    let mut next = Some(from);
-    let mut suspended = None;
-    while let Some(live) = next {
-        if !is_filtered(mutator, &StackFrame::Running(live)) {
-            return Some(Place::Running(live));
-        }
-        if let Some(sender) = heap.activation_suspended_sender(live) {
-            suspended = Some(sender);
+fn first_unfiltered<'gc>(
+    mutator: &mut Mutator<'gc>,
+    from: ActivationReference,
+) -> Option<ScopeCursor<'gc>> {
+    let mut next = Some(ScopeCursor::standing(from));
+    while let Some(scope) = next {
+        if !is_filtered(mutator, &StackFrame::of_scope(&mutator.heap, scope)) {
             break;
         }
-        next = heap.activation_sender(live);
+        next = held::sender(mutator, scope);
     }
-    while let Some(frame) = suspended {
-        let root = heap.stash(Value::object(heap.frame_object(frame)));
-        if !is_filtered(mutator, &StackFrame::Suspended(root)) {
-            return Some(Place::Suspended(frame));
-        }
-        suspended = heap.frame_sender(frame);
-    }
-    None
+    next
 }
 
 /// The safepoint of a step into that holds its request: a frame on top
@@ -1922,8 +2052,8 @@ fn first_unfiltered<'gc>(mutator: &Mutator<'gc>, from: ActivationReference) -> O
 /// the frames between the two -- the receiver's `ifTrue:`, a
 /// `whileTrue:`'s -- and whatever they send to are not the step's. A
 /// flooded block itself stands for the stepping frame's inline code and
-/// is no push either, nor a frame between the one the step was taken in
-/// and the stepping frame, which was there already. The push stops at the
+/// is no push either, nor a frame that was there when the step began
+/// (`was_there`). The push stops at the
 /// pushed body's first statement start: here, where its frame stands at
 /// index 0, or at a one-shot at the first statement start a later
 /// instruction begins (`first_stop`). A factory's push stops in the
@@ -1946,20 +2076,10 @@ pub(crate) fn held_step(mutator: &mut Mutator<'_>) -> HeldStep {
     if stepping.action != StepAction::Into {
         return HeldStep::GoOn;
     }
-    let top_position = mutator.heap.activation_position(top);
-    if let Some(stepping) = &mut mutator.stepping {
-        stepping
-            .between
-            .retain(|(_, position)| position.is_none_or(|position| position <= top_position));
-    }
-    let Some(stepping) = &mutator.stepping else {
-        return HeldStep::GoOn;
-    };
-    let was_there = stepping
-        .between
-        .iter()
-        .any(|(held, _)| held.same_frame(Holder::Running(top)));
-    if was_there || inline_code_of_step(mutator, top) {
+    fell(mutator);
+    let standing = ScopeCursor::standing(top);
+    let depth = Depth::of_the_top(mutator);
+    if was_there(mutator, depth) || inline_code_of_step(mutator, standing) {
         return HeldStep::GoOn;
     }
     if rewound_into_factory(mutator, top) {
@@ -1969,9 +2089,9 @@ pub(crate) fn held_step(mutator: &mut Mutator<'_>) -> HeldStep {
     // A filtered body keeps the request: the step goes on through it to
     // the next body it pushes that it stops in, itself or through others.
     // So does `Object`'s initializer, and `Top`'s, whatever the filters.
-    if is_filtered(mutator, &StackFrame::Running(top))
+    if is_filtered(mutator, &StackFrame::running(top))
         || passed_by_every_step(mutator, top)
-        || !sent_by_step(mutator, top)
+        || !sent_by_step(mutator, ScopeCursor::standing(top))
     {
         return HeldStep::GoOn;
     }
@@ -2008,7 +2128,7 @@ fn stop_at_first(
     standing_stops: bool,
 ) -> FirstStop {
     let code = mutator.heap.activation_code(top);
-    let Some(first) = first_stop(mutator, &StackFrame::Running(top), &code) else {
+    let Some(first) = first_stop(mutator, &StackFrame::running(top), &code) else {
         return FirstStop::Nowhere;
     };
     if standing_stops && mutator.heap.activation_program_counter(top) >= first {
@@ -2024,7 +2144,7 @@ fn stop_at_first(
         &code,
         first,
         OneShot {
-            holder: Holder::Running(top),
+            holder: Holder::running(top),
             stops: true,
             records: false,
             leaves: false,
@@ -2053,28 +2173,31 @@ fn rewound_into_factory(mutator: &mut Mutator<'_>, top: ActivationReference) -> 
     let heap = &mutator.heap;
     let fresh_initializer = matches!(heap.activation_kind(top), ActivationKind::Initializer(..))
         && heap.activation_program_counter(top) == 0
-        && heap.activation_reified(top).is_none()
-        && heap.activation_suspended_sender(top).is_none();
+        && heap.activation_reified(top).is_none();
     if !fresh_initializer {
         return false;
     }
-    let Some(factory) = heap.activation_sender(top) else {
+    let Some(factory) = held::sender(mutator, ScopeCursor::standing(top)) else {
         return false;
     };
-    let at_its_initializer = stack::is_factory(heap, &StackFrame::Running(factory))
-        && heap.activation_program_counter(factory) == FACTORY_INITIALIZE;
+    let Some(running) = factory.name() else {
+        return false;
+    };
+    let heap = &mutator.heap;
+    let at_its_initializer = matches!(factory.activated_for(heap), ActivatedFor::Factory(_))
+        && index_of(mutator, factory) == FACTORY_INITIALIZE;
     let steps_in_it = mutator
         .stepping
         .as_ref()
-        .is_some_and(|stepping| stepping.frame.same_frame(Holder::Running(factory)));
+        .is_some_and(|stepping| stepping.frame.same_frame(Holder::Running(running)));
     if !at_its_initializer
         || steps_in_it
-        || is_filtered(mutator, &StackFrame::Running(factory))
+        || is_filtered(mutator, &StackFrame::of_scope(heap, factory))
         || !sent_by_step(mutator, factory)
     {
         return false;
     }
-    mutator.pop_for_unwind_as::<false>(top);
+    mutator.pop_for_unwind_as::<false>(top, crate::jit::Passes::None);
     true
 }
 
@@ -2087,7 +2210,7 @@ fn rewound_into_factory(mutator: &mut Mutator<'_>, top: ActivationReference) -> 
 /// first initializer above them that does. An initializer its own class's
 /// factory pushes has no header stop: the factory's stop is that level's,
 /// and the step from it stops at the initializer's first statement.
-fn enters_at_header(mutator: &Mutator<'_>, top: ActivationReference) -> bool {
+fn enters_at_header(mutator: &mut Mutator<'_>, top: ActivationReference) -> bool {
     let heap = &mutator.heap;
     let ActivationKind::Initializer(level, _) = heap.activation_kind(top) else {
         return false;
@@ -2095,23 +2218,15 @@ fn enters_at_header(mutator: &Mutator<'_>, top: ActivationReference) -> bool {
     if heap.activation_program_counter(top) != 0 {
         return false;
     }
-    let (kind, code) = match sender_of(mutator, top) {
-        Some(Place::Running(sender)) => {
-            (heap.activation_kind(sender), heap.activation_code(sender))
-        }
-        Some(Place::Suspended(sender)) => match heap.frame_code(sender) {
-            Some(code) => (heap.frame_kind(sender).activation_kind(), code),
-            None => return false,
-        },
-        None => return false,
+    let Some(sender) = held::sender(mutator, ScopeCursor::standing(top)) else {
+        return false;
     };
-    match kind {
-        ActivationKind::Factory(class) => !class.same(level),
-        ActivationKind::Initializer(..) => {
-            let Some(sender) = sender_of(mutator, top) else {
-                return false;
-            };
-            let index = place_program_counter(mutator, sender);
+    let heap = &mutator.heap;
+    match sender.activated_for(heap) {
+        ActivatedFor::Factory(class) => !class.same(level),
+        ActivatedFor::Initializer(..) => {
+            let code = sender.code(heap);
+            let index = index_of(mutator, sender);
             index < code.instruction_count()
                 && matches!(
                     code.instruction(index),
@@ -2119,10 +2234,10 @@ fn enters_at_header(mutator: &Mutator<'_>, top: ActivationReference) -> bool {
                         | Instruction::InitializeAppliedLevel { .. }
                 )
         }
-        ActivationKind::Method(_)
-        | ActivationKind::Closure(_)
-        | ActivationKind::TopLevel
-        | ActivationKind::SuperclassClause(_) => false,
+        ActivatedFor::Method(_)
+        | ActivatedFor::Block
+        | ActivatedFor::TopLevel
+        | ActivatedFor::SuperclassClause(_) => false,
     }
 }
 
@@ -2158,17 +2273,18 @@ pub(crate) fn begin_at_header(mutator: &mut Mutator<'_>, action: StepAction) {
     let top = mutator.heap.top_activation();
     // The metadata first, which may compile, before any handle is read.
     let placed = top.is_some_and(|top| stack::running_body(mutator, top).2.is_some());
-    let sender = top.and_then(|top| sender_of(mutator, top));
-    let (Some(top), Some(sender), StepAction::Over | StepAction::Into, true) =
-        (top, sender, action, placed)
-    else {
+    let (Some(top), StepAction::Over | StepAction::Into, true) = (top, action, placed) else {
         begin(mutator, action, None);
         return;
     };
-    let started_filtered = is_filtered(mutator, &StackFrame::Running(top));
+    let started_filtered = is_filtered(mutator, &StackFrame::running(top));
     end(mutator);
-    // `top` stands above the sender but is left out of `between`, which
-    // only a held request reads: the request is dropped at once.
+    let Some(sender) = held::sender(mutator, ScopeCursor::standing(top)) else {
+        begin(mutator, action, None);
+        return;
+    };
+    // That `top` was there is not said: only a held request asks, and the
+    // request is dropped at once.
     start(mutator, StepAction::Into, sender, sender, None, None, None);
     // The push the request waits for has happened: the header stop was
     // its stop.
@@ -2184,16 +2300,17 @@ pub(crate) fn begin_at_header(mutator: &mut Mutator<'_>, action: StepAction) {
         && let Some(stepping) = &mut mutator.stepping
     {
         stepping.started_filtered = started_filtered;
-        stepping.begun_in = Some(Holder::Running(top));
+        stepping.begun_in = Some(Holder::running(top));
     }
     settle(mutator);
 }
 
 /// The index a step into stops at in `frame`, the frame it just pushed --
 /// or one the debugger restarts (`stop_at_restart`) -- running `code`:
-/// its first statement start -- index 0, or index 1 for a body whose
-/// first instruction makes its indirection vector
-/// (`MakeVector`, emitted before every statement) -- but for an
+/// its first statement start (`first_statement`) -- which for a fallback
+/// closure's body the metadata says, since the instructions that start
+/// its arm's temporaries afresh, one a register, stand before it and
+/// before the temporaries' scope -- but for an
 /// initializer of a declaration that writes no superclass clause, whose
 /// first statement is the clause that stands for `Object new` (§6.1),
 /// placed at the class's name: no step stops there, and the push stops at
@@ -2206,6 +2323,19 @@ fn first_stop(
     code: &Rc<CompiledCode>,
 ) -> Option<usize> {
     let first = first_statement(code);
+    if code.stands_in() {
+        let (_, _, metadata) = stack::body(mutator, frame);
+        return metadata
+            .and_then(|metadata| {
+                metadata
+                    .statements
+                    .iter()
+                    .map(|entry| entry.instructions.start)
+                    .min()
+            })
+            .and_then(|start| usize::try_from(start).ok())
+            .or(Some(first));
+    }
     if !stack::is_initializer(&mutator.heap, frame) {
         return Some(first);
     }
@@ -2246,10 +2376,12 @@ fn first_stop(
         .and_then(|start| usize::try_from(start).ok())
 }
 
-/// The first statement start of `code`: index 0, or index 1 for a body
-/// whose first instruction makes its indirection vector (`MakeVector`,
-/// emitted before every statement).
-fn first_statement(code: &CompiledCode) -> usize {
+/// The first statement start of `code`, a body but a fallback closure's:
+/// index 0, or index 1 for a body whose first instruction makes its
+/// indirection vector (`MakeVector`, emitted before every statement). No
+/// other vector is made there: an inlined block that begins a body is a
+/// loop's, whose value is set first.
+pub(super) fn first_statement(code: &CompiledCode) -> usize {
     usize::from(
         code.instruction_count() > 1
             && matches!(code.instruction(0), Instruction::MakeVector { .. }),
@@ -2259,108 +2391,74 @@ fn first_statement(code: &CompiledCode) -> usize {
 /// Whether the step's frame, or a block the step flooded for it, sent to
 /// `top`: its sender is one of them, or a frame the step filters filter
 /// whose sender is, and so on down: the shipped `do:` the stepping frame
-/// sent, which runs a block of the program. A frame between the one the
-/// step was taken in and the stepping frame, and a frame the step stops
+/// sent, which runs a block of the program. A frame that was there when the
+/// step began (`was_there`), and a frame the step stops
 /// in, end the walk: what they send is not the step's. A smart step into
 /// a send takes only what the walk reaches standing at that send
 /// (`stands_at_aim`).
-fn sent_by_step(mutator: &Mutator<'_>, top: ActivationReference) -> bool {
+fn sent_by_step<'gc>(mutator: &mut Mutator<'gc>, top: ScopeCursor<'gc>) -> bool {
     let Some(stepping) = &mutator.stepping else {
         return false;
     };
     let stepping_frame = stepping.frame;
-    let between: Vec<Holder> = stepping.between.iter().map(|(held, _)| *held).collect();
-    let is_between = |held: Holder| between.iter().any(|other| other.same_frame(held));
-    let Some(mut sender) = sender_of(mutator, top) else {
-        return false;
-    };
-    loop {
-        sender = match sender {
-            Place::Running(activation) => {
-                let held = Holder::Running(activation);
-                if stepping_frame.same_frame(held) || inline_code_of_step(mutator, activation) {
-                    let heap = &mutator.heap;
-                    let standing = (
-                        heap.activation_code(activation),
-                        heap.activation_program_counter(activation),
-                    );
-                    return stands_at_aim(mutator, Some(standing));
-                }
-                if is_between(held) || !is_filtered(mutator, &StackFrame::Running(activation)) {
-                    return false;
-                }
-                match sender_of(mutator, activation) {
-                    Some(sender) => sender,
-                    None => return false,
-                }
-            }
-            Place::Suspended(frame) => {
-                if let Some(key) = suspended_key(mutator, frame) {
-                    let held = Holder::Suspended(key);
-                    if stepping_frame.same_frame(held) {
-                        let heap = &mutator.heap;
-                        let standing = heap
-                            .frame_code(frame)
-                            .map(|code| (code, heap.frame_stored_program_counter(frame)));
-                        return stands_at_aim(mutator, standing);
-                    }
-                    if is_between(held) {
-                        return false;
-                    }
-                }
-                let heap = &mutator.heap;
-                let root = heap.stash(Value::object(heap.frame_object(frame)));
-                if !is_filtered(mutator, &StackFrame::Suspended(root)) {
-                    return false;
-                }
-                match heap.frame_sender(frame) {
-                    Some(sender) => Place::Suspended(sender),
-                    None => return false,
-                }
-            }
-        };
+    let mut depth = Depth::found(mutator, top).below(mutator, top);
+    let mut next = held::sender(mutator, top);
+    while let Some(sender) = next {
+        let held = known_holder(mutator, sender);
+        if held.is_some_and(|held| stepping_frame.same_frame(held))
+            || inline_code_of_step(mutator, sender)
+        {
+            return stands_at_aim(mutator, sender);
+        }
+        if was_there(mutator, depth)
+            || !is_filtered(mutator, &StackFrame::of_scope(&mutator.heap, sender))
+        {
+            return false;
+        }
+        depth = depth.below(mutator, sender);
+        next = held::sender(mutator, sender);
     }
+    false
 }
 
-/// Whether a frame of the step standing at `standing` -- its body and
-/// the slot it stands at, a sender's being its call, or `None` where its
-/// body is not known -- sends what the step stops in: any call for a step
-/// into, only the chosen send for a smart step into a send (decision 3).
-fn stands_at_aim(mutator: &Mutator<'_>, standing: Option<(Rc<CompiledCode>, usize)>) -> bool {
+/// Whether an activation at `depth` was there when the step into in progress
+/// began. So was the stepping frame, which whoever walks down to it asks for
+/// first.
+fn was_there(mutator: &Mutator<'_>, depth: Depth) -> bool {
+    (mutator.stepping.as_ref())
+        .and_then(|stepping| stepping.there)
+        .is_some_and(|there| depth <= there)
+}
+
+/// Whether `scope`, a frame of the step standing at its call, sends what
+/// the step stops in: any call for a step into, only the chosen send for a
+/// smart step into a send (decision 3).
+fn stands_at_aim<'gc>(mutator: &Mutator<'gc>, scope: ScopeCursor<'gc>) -> bool {
     match mutator
         .stepping
         .as_ref()
         .and_then(|stepping| stepping.aim.as_ref())
     {
-        Some(Aim::Send { code: aimed, index }) => {
-            standing.is_some_and(|(code, standing)| Rc::ptr_eq(aimed, &code) && *index == standing)
+        Some(Aim::Send { places }) => {
+            let code = scope.code(&mutator.heap);
+            let standing = index_of(mutator, scope);
+            places
+                .iter()
+                .any(|(aimed, index)| *index == standing && Rc::ptr_eq(aimed, &code))
         }
         Some(Aim::Block { .. }) | None => true,
     }
 }
 
-/// The frame `activation` returns to: its sender on the stack, or the
-/// one suspended into its frame object.
-fn sender_of<'gc>(mutator: &Mutator<'gc>, activation: ActivationReference) -> Option<Place<'gc>> {
-    let heap = &mutator.heap;
-    match heap.activation_suspended_sender(activation) {
-        Some(frame) => Some(Place::Suspended(frame)),
-        None => heap.activation_sender(activation).map(Place::Running),
-    }
-}
-
-/// Whether `activation` runs a block the step flooded for the stepping
-/// frame, which stands for that frame's inline code.
-fn inline_code_of_step(mutator: &Mutator<'_>, activation: ActivationReference) -> bool {
+/// Whether `running`, a scope of the stack, runs a block the step flooded for
+/// the stepping frame, which stands for that frame's inline code.
+fn inline_code_of_step<'gc>(mutator: &Mutator<'gc>, running: ScopeCursor<'gc>) -> bool {
     let Some(stepping) = &mutator.stepping else {
         return false;
     };
-    let code = mutator.heap.activation_code(activation);
-    stepping
-        .flooded
-        .iter()
-        .any(|flooded| Rc::ptr_eq(flooded, &code))
-        && takes(mutator, stepping.frame, activation)
+    let code = running.code(&mutator.heap);
+    let frame = stepping.frame;
+    stepping.flooded.contains_key(&address(&code)) && taken_by(mutator, frame, running)
 }
 
 /// Whether a one-shot for `holder` is taken in `running`: in that
@@ -2371,22 +2469,35 @@ fn inline_code_of_step(mutator: &Mutator<'_>, activation: ActivationReference) -
 /// inline copy. Ignored in any other activation of the body: a recursive
 /// call, or a block of the same home running in a callee.
 pub(crate) fn takes(mutator: &Mutator<'_>, holder: Holder, running: ActivationReference) -> bool {
-    if holder.same_frame(Holder::Running(running)) {
-        return true;
-    }
-    let heap = &mutator.heap;
-    let mut captured = heap.activation_captured(running);
-    while let Some(frame) = captured {
-        let creator = match heap.frame_activation(frame) {
-            Some(creator) => Some(Holder::Running(creator)),
-            None => suspended_key(mutator, frame).map(Holder::Suspended),
-        };
-        if creator.is_some_and(|creator| holder.same_frame(creator)) {
-            return true;
+    taken_by(mutator, holder, ScopeCursor::standing(running))
+}
+
+/// `takes` of any scope that runs.
+fn taken_by<'gc>(mutator: &Mutator<'gc>, holder: Holder, running: ScopeCursor<'gc>) -> bool {
+    let is_held =
+        |scope| known_holder(mutator, scope).is_some_and(|known| holder.same_frame(known));
+    let mut scope = running;
+    while !is_held(scope) {
+        match held::maker_of_unmade(mutator, scope) {
+            Some(maker) => scope = maker,
+            None => {
+                // From here on frame objects name them, which nothing of the
+                // stack is read for, however far down a block was made.
+                let heap = &mutator.heap;
+                let captured = scope.captured(heap);
+                return std::iter::successors(captured, |frame| heap.frame_captured(*frame)).any(
+                    |frame| {
+                        let known = match heap.running_scope(frame) {
+                            Some(running) => Some(Holder::Running(running)),
+                            None => suspended_key(mutator, frame).map(Holder::Suspended),
+                        };
+                        known.is_some_and(|known| holder.same_frame(known))
+                    },
+                );
+            }
         }
-        captured = heap.frame_captured(frame);
     }
-    false
+    true
 }
 
 /// Records the value the instruction before slot `index` of `code`
@@ -2400,7 +2511,7 @@ pub(crate) fn takes(mutator: &Mutator<'_>, holder: Holder, running: ActivationRe
 pub(crate) fn record(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
-    code: &CompiledCode,
+    code: &Rc<CompiledCode>,
     index: usize,
 ) {
     let Some(previous) = index.checked_sub(1) else {
@@ -2412,13 +2523,18 @@ pub(crate) fn record(
     let Ok(program_counter) = u32::try_from(index) else {
         return;
     };
-    if code
-        .tainted_before(program_counter)
+    if mutator
+        .heap
+        .tainted_before(code, program_counter)
         .iter()
         .any(|range| range.contains(&register))
     {
         return;
     }
+    // Dropped since, where a stress mode steps: the frame reads it no more.
+    let Some(value) = ScopeCursor::standing(activation).held(&mutator.heap, register) else {
+        return;
+    };
     // Only the call is noted here, as cheaply as the value: its name is
     // read from the body's metadata at the stop, once, rather than at
     // every call a step over a loop runs past. The declaration a body
@@ -2434,9 +2550,8 @@ pub(crate) fn record(
         .filter(|returned| Rc::ptr_eq(&returned.call.code, &code));
     let origin = match same_body {
         Some(returned) => returned.call.origin,
-        None => stack::origin(mutator, &StackFrame::Running(activation)),
+        None => stack::origin(mutator, &StackFrame::running(activation)),
     };
-    let value = mutator.heap.activation_local(activation, register);
     let root = mutator.heap.stash(value);
     if let Some(stepping) = &mut mutator.stepping {
         stepping.returned = Some(Returned {
@@ -2470,43 +2585,37 @@ pub(crate) struct RecordedCall {
     pub(crate) origin: Option<BodyOrigin>,
 }
 
-/// The suspend stress mode is about to suspend every activation of the
+/// The stress mode `SUSPEND_FRAMES` is about to suspend every activation of the
 /// run at `floor` or above into its frame: each the step names is held as
 /// that frame from here on, which suspending it makes anyway, so that the
 /// step follows it to the activation it is resumed as (`resumed`).
 #[cfg(debug_assertions)]
-pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: usize) {
+pub(crate) fn suspending(mutator: &mut Mutator<'_>, floor: crate::heap::walk::StackPosition) {
     let Some(stepping) = &mutator.stepping else {
         return;
     };
     let mut named = mutator.breakpoints.one_shot_holders();
     named.push(stepping.frame);
-    named.extend(stepping.between.iter().map(|(held, _)| *held));
     named.extend(stepping.return_point.map(|(caller, _)| caller));
-    named.extend(stepping.after_send.map(|(holder, _)| holder));
+    named.extend(stepping.after_send);
     named.extend(stepping.begun_in);
     named.extend(stepping.origin);
     // Walked over the live activations, which alone may be read: a handle
     // the step holds is compared, never read through.
     let mut next = mutator.heap.top_activation();
     while let Some(live) = next {
-        if mutator.heap.activation_position(live) < floor {
+        if !mutator.heap.lies_above(live, floor) {
             break;
         }
-        let suspended_sender = mutator.heap.activation_suspended_sender(live).is_some();
-        let sender = mutator.heap.activation_sender(live);
-        if named
+        next = held::sender(mutator, ScopeCursor::standing(live)).and_then(ScopeCursor::activation);
+        let is_named = named
             .iter()
-            .any(|held| held.same_frame(Holder::Running(live)))
-        {
+            .any(|held| held.same_frame(Holder::running(live)));
+        if is_named {
             let frame = mutator.heap.reify(live);
             let key = hold(mutator, frame);
-            rename(mutator, Holder::Running(live), Holder::Suspended(key));
+            rename(mutator, Holder::running(live), Holder::Suspended(key));
         }
-        if suspended_sender {
-            break;
-        }
-        next = sender;
     }
 }
 
@@ -2521,18 +2630,11 @@ pub(crate) fn resumed<'gc>(
     let Some(key) = suspended_key(mutator, frame) else {
         return;
     };
-    if let Some(stepping) = &mut mutator.stepping {
-        stepping.suspended.retain(|(held, _)| *held != key);
-    }
-    rename(mutator, Holder::Suspended(key), Holder::Running(activation));
-    let position = mutator.heap.activation_position(activation);
-    if let Some(stepping) = &mut mutator.stepping {
-        for (held, held_position) in &mut stepping.between {
-            if held.same_frame(Holder::Running(activation)) {
-                *held_position = Some(position);
-            }
-        }
-    }
+    let Some(stepping) = &mut mutator.stepping else {
+        return;
+    };
+    stepping.suspended.retain(|(held, _)| *held != key);
+    rename(mutator, Holder::Suspended(key), Holder::running(activation));
 }
 
 /// The key the step holds the suspended `frame` by, if it does.
@@ -2570,29 +2672,26 @@ fn hold<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) -> u32 {
     key
 }
 
-/// Every name `from` of the step's is `onto` from here on: the stepping
-/// frame's, its return point's, the frame it was begun in, its origin and
-/// its one-shots'.
-fn rename(mutator: &mut Mutator<'_>, from: Holder, onto: Holder) {
+/// Every name `from` of the step's is `onto` from here on: the stepping frame's,
+/// its return point's, the frame it was begun in, its origin and its one-shots'.
+/// So where a frame is suspended or resumed as an activation, and where a scope
+/// that optimized code inlined gets one of its own (`jit::materialize`), which
+/// begins where the scope did.
+pub(crate) fn rename(mutator: &mut Mutator<'_>, from: Holder, onto: Holder) {
     if let Some(stepping) = &mut mutator.stepping {
         if stepping.frame.same_frame(from) {
             stepping.frame = onto;
-        }
-        for (held, position) in &mut stepping.between {
-            if held.same_frame(from) {
-                *held = onto;
-                *position = None;
-            }
         }
         if let Some((caller, index)) = stepping.return_point
             && caller.same_frame(from)
         {
             stepping.return_point = Some((onto, index));
         }
-        if let Some((holder, index)) = stepping.after_send
-            && holder.same_frame(from)
+        if stepping
+            .after_send
+            .is_some_and(|holder| holder.same_frame(from))
         {
-            stepping.after_send = Some((onto, index));
+            stepping.after_send = Some(onto);
         }
         if stepping
             .begun_in
@@ -2615,14 +2714,14 @@ fn rename(mutator: &mut Mutator<'_>, from: Holder, onto: Holder) {
 /// `stepping_frame` finds, flooded unless the step goes out -- or for a
 /// step out that leaves an inlined form, `passed`, flooded but for the
 /// form's own blocks -- its return point set, and the request held for a
-/// step into; the frames from `top` down to it are there already, none of
-/// them a push of the step's. A smart step into's flood leaves out the
+/// step into, for which `top` and every frame below it are there already,
+/// none of them a push of the step's. A smart step into's flood leaves out the
 /// statement starts of its `statement`. The caller settles the table.
 fn start<'gc>(
     mutator: &mut Mutator<'gc>,
     action: StepAction,
-    top: Place<'gc>,
-    taken_in: Place<'gc>,
+    top: ScopeCursor<'gc>,
+    taken_in: ScopeCursor<'gc>,
     returned: Option<Returned>,
     passed: Option<&LeftBlocks>,
     statement: Option<&StatementRegion>,
@@ -2631,10 +2730,11 @@ fn start<'gc>(
     // a suspended frame first.
     mutator.stepping = Some(Box::new(Stepping::new(action, returned)));
     let (frame, body) = stepping_frame(mutator, taken_in);
-    let between = frames_between(mutator, top, frame);
+    // Only a step into asks what is a push of its own.
+    let there = (action == StepAction::Into).then(|| Depth::found(mutator, top));
     if let Some(stepping) = &mut mutator.stepping {
         stepping.frame = frame;
-        stepping.between = between;
+        stepping.there = there;
     }
     if action != StepAction::Out || passed.is_some() {
         flood(mutator, frame, body, passed, statement);
@@ -2643,44 +2743,6 @@ fn start<'gc>(
     if action == StepAction::Into {
         hold_request(mutator);
     }
-}
-
-/// The frames from `top` down to the stepping frame `frame`, which
-/// `top` lies above, with their positions while they run: none when the
-/// step steps in `top` itself. Below a suspended sender the walk goes on
-/// over the suspended frames, each held by the step as the stepping frame
-/// may be.
-fn frames_between<'gc>(
-    mutator: &mut Mutator<'gc>,
-    top: Place<'gc>,
-    frame: Holder,
-) -> Vec<(Holder, Option<usize>)> {
-    let mut between = Vec::new();
-    let (mut next, mut suspended) = match top {
-        Place::Running(top) => (Some(top), None),
-        Place::Suspended(top) => (None, Some(top)),
-    };
-    while let Some(live) = next {
-        if frame.same_frame(Holder::Running(live)) {
-            return between;
-        }
-        let heap = &mutator.heap;
-        between.push((Holder::Running(live), Some(heap.activation_position(live))));
-        if let Some(sender) = heap.activation_suspended_sender(live) {
-            suspended = Some(sender);
-            break;
-        }
-        next = heap.activation_sender(live);
-    }
-    while let Some(sender) = suspended {
-        let held = Holder::Suspended(hold(mutator, sender));
-        if frame.same_frame(held) {
-            break;
-        }
-        between.push((held, None));
-        suspended = mutator.heap.frame_sender(sender);
-    }
-    between
 }
 
 /// A frame's body, which declaration it belongs to, and its metadata
@@ -2698,60 +2760,43 @@ type FrameBody = (
 /// on as it would in the inline copy: over the block's end to its
 /// creator's next statement start, out of the creator. A creator that
 /// returned leaves the block a frame of its own.
-fn stepping_frame<'gc>(mutator: &mut Mutator<'gc>, top: Place<'gc>) -> (Holder, FrameBody) {
-    let (mut frame, mut body, mut captured) = match top {
-        Place::Running(top) => {
-            let captured = mutator.heap.activation_captured(top);
-            (
-                Holder::Running(top),
-                stack::running_body(mutator, top),
-                captured,
-            )
-        }
-        Place::Suspended(top) => {
-            let heap = &mutator.heap;
-            let root = heap.stash(Value::object(heap.frame_object(top)));
-            let captured = heap.frame_captured(top);
-            let key = hold(mutator, top);
-            (
-                Holder::Suspended(key),
-                stack::suspended_body(mutator, &root),
-                captured,
-            )
-        }
-    };
-    while let Some(creator_frame) = captured {
-        let heap = &mutator.heap;
-        let (creator, creator_body) = match heap.frame_activation(creator_frame) {
-            Some(creator) => (
-                Holder::Running(creator),
-                stack::running_body(mutator, creator),
-            ),
-            None if heap.frame_is_suspended(creator_frame) => {
-                let root = heap.stash(Value::object(heap.frame_object(creator_frame)));
-                let key = hold(mutator, creator_frame);
-                (
-                    Holder::Suspended(key),
-                    stack::suspended_body(mutator, &root),
-                )
-            }
-            None => break,
-        };
-        let (block, _, _) = &body;
-        let (code, _, metadata) = &creator_body;
-        let inlined = metadata.as_ref().is_some_and(|metadata| {
-            inlined_blocks(code, metadata)
-                .iter()
-                .any(|inlined| Rc::ptr_eq(inlined, block))
-        });
-        if !inlined {
+fn stepping_frame<'gc>(mutator: &mut Mutator<'gc>, top: ScopeCursor<'gc>) -> (Holder, FrameBody) {
+    let mut scope = top;
+    let mut frame = holder_of(mutator, top);
+    let mut body = body_of(mutator, top);
+    // The body of the creator is asked of the frame object the block names,
+    // so that a block's step reads no frame down to where it was made.
+    while creator_inlines(mutator, scope, &body.0)
+        && let Some(creator) = creator_of(mutator, scope)
+    {
+        let creator_body = body_of(mutator, creator);
+        if creator_body.2.is_none() {
             break;
         }
-        captured = mutator.heap.frame_captured(creator_frame);
-        frame = creator;
+        // The block's next run asks for it again.
+        held::keep_found(mutator, creator);
+        scope = creator;
+        frame = holder_of(mutator, creator);
         body = creator_body;
     }
     (frame, body)
+}
+
+/// Whether `scope` runs `block`, a block the compiler lowered inline in the
+/// body of its creator (`inlined_blocks`).
+fn creator_inlines<'gc>(
+    mutator: &Mutator<'gc>,
+    scope: ScopeCursor<'gc>,
+    block: &Rc<CompiledCode>,
+) -> bool {
+    let heap = &mutator.heap;
+    let creator = match held::maker_of_unmade(mutator, scope) {
+        Some(maker) => Some(maker.code(heap)),
+        None => (scope.captured(heap)).and_then(|frame| heap.frame_code(frame)),
+    };
+    creator.is_some_and(|creator| {
+        (inlined_blocks(&creator).iter()).any(|inlined| Rc::ptr_eq(inlined, block))
+    })
 }
 
 /// Patches every statement start of the body of `frame` and of each block
@@ -2778,12 +2823,11 @@ fn flood(
         };
         if stepping
             .flooded
-            .iter()
-            .any(|flooded| Rc::ptr_eq(flooded, &body))
+            .insert(address(&body), Rc::clone(&body))
+            .is_some()
         {
             continue;
         }
-        stepping.flooded.push(Rc::clone(&body));
         let Some(metadata) = metadata else {
             continue;
         };
@@ -2832,7 +2876,7 @@ fn flood(
             mutator.breakpoints.add_one_shots(&body, &one_shots);
             mutator.heap.code_id(&body);
         }
-        for block in inlined_blocks(&body, &metadata) {
+        for block in inlined_blocks(&body) {
             if passed.is_some_and(|passed| passed.passes_over_block(&block)) {
                 continue;
             }
@@ -2844,15 +2888,11 @@ fn flood(
 
 /// The block literals of `body` the compiler lowered inline, which run as
 /// closures only for a receiver that is no Boolean: under the optimized
-/// lowering, a fallback closure, recognized as a block literal whose
-/// source encloses one of `body`'s statements -- its inline copy's -- and
+/// lowering, a fallback closure (`CompiledCode::stands_in`), and
 /// under the reference lowering, which inlines nothing, a block literal
 /// a `SendInlinable` takes as its receiver or an argument before its
 /// register is written again: the blocks the optimized lowering inlines.
-pub(crate) fn inlined_blocks(
-    body: &CompiledCode,
-    metadata: &BodyMetadata,
-) -> Vec<Rc<CompiledCode>> {
+pub(crate) fn inlined_blocks(body: &CompiledCode) -> Vec<Rc<CompiledCode>> {
     let instructions = body.instructions();
     let mut blocks = Vec::new();
     for (index, instruction) in instructions.iter().enumerate() {
@@ -2871,12 +2911,8 @@ pub(crate) fn inlined_blocks(
         ) {
             continue;
         }
-        let source = code.source;
-        let encloses = metadata
-            .statements
-            .iter()
-            .any(|entry| source.start <= entry.span.start && entry.span.end <= source.end);
-        if encloses || taken_by_an_inlinable_send(&instructions[index + 1..], *destination) {
+        if code.stands_in() || taken_by_an_inlinable_send(&instructions[index + 1..], *destination)
+        {
             blocks.push(Rc::clone(code));
         }
     }
@@ -2938,13 +2974,13 @@ fn return_slot<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: Holder,
 ) -> Option<(Holder, Rc<CompiledCode>, usize, bool)> {
-    let heap = &mutator.heap;
     let sender = match frame {
-        Holder::Running(activation) => match heap.activation_suspended_sender(activation) {
-            Some(suspended) => Err(suspended),
-            None => Ok(heap.activation_sender(activation)?),
-        },
+        Holder::Running(running) => {
+            let running = held::running(mutator, running);
+            held::sender(mutator, running)?
+        }
         Holder::Suspended(key) => {
+            let heap = &mutator.heap;
             let own = mutator.stepping.as_ref().and_then(|stepping| {
                 stepping
                     .suspended
@@ -2954,41 +2990,23 @@ fn return_slot<'gc>(
                     .and_then(|object| heap.object_frame(object))
             })?;
             let sender = heap.frame_sender(own)?;
-            match heap.frame_activation(sender) {
-                Some(caller) => Ok(caller),
-                None => Err(sender),
-            }
+            ScopeCursor::of_running_frame(heap, sender)
+                .unwrap_or_else(|| ScopeCursor::in_object(sender))
         }
         Holder::Left => return None,
     };
-    let (caller, standing, code, place) = match sender {
-        Ok(caller) => (
-            Holder::Running(caller),
-            heap.activation_program_counter(caller),
-            heap.activation_code(caller),
-            Place::Running(caller),
-        ),
-        Err(suspended) => {
-            let code = heap.frame_code(suspended)?;
-            let standing = heap.frame_stored_program_counter(suspended);
-            (
-                Holder::Suspended(hold(mutator, suspended)),
-                standing,
-                code,
-                Place::Suspended(suspended),
-            )
-        }
-    };
+    let (code, standing) = (sender.code(&mutator.heap), index_of(mutator, sender));
+    let caller = holder_of(mutator, sender);
     let point = standing + 1;
     if point >= code.instruction_count() || call_destination(&code.instruction(standing)).is_none()
     {
         return None;
     }
-    let setter = answers_a_setter(mutator, place, &code, standing);
+    let setter = answers_a_setter(mutator, sender, &code, standing);
     Some((caller, code, point, setter))
 }
 
-/// Whether the call at `index` of `code`, a body `place` runs -- its own
+/// Whether the call at `index` of `code`, a body `scope` runs -- its own
 /// or a block lowered inline in it -- is a setter assignment's send
 /// (`SendEntry::setter`), whose answer, the receiver, is no value a step
 /// reports: a return into it records nothing, as the flood leaves the
@@ -2996,14 +3014,14 @@ fn return_slot<'gc>(
 /// metadata records every call.
 fn answers_a_setter<'gc>(
     mutator: &mut Mutator<'gc>,
-    place: Place<'gc>,
+    scope: ScopeCursor<'gc>,
     code: &Rc<CompiledCode>,
     index: usize,
 ) -> bool {
     let Ok(index) = u32::try_from(index) else {
         return false;
     };
-    let (body, origin, metadata) = place_body(mutator, place);
+    let (body, origin, metadata) = body_of(mutator, scope);
     let metadata = if Rc::ptr_eq(&body, code) {
         metadata
     } else {

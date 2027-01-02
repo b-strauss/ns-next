@@ -25,9 +25,10 @@ differential tests binding the two.
 
 Modelled and proved where the argument is the hard part:
 
-- the incremental fixed point of the represent pass
-  (`liveness::FixedPoint::after`, today held by a debug comparison with
-  a fresh one);
+- the live values of a graph, found in two walks by the nest of its
+  loops (`liveness::live_into_blocks`), today held by tests to values
+  built afresh in every round until nothing changes
+  (`the_intervals_are_the_reference_computation_s`);
 - the SSA repair and `keeps` (a register no block reaches is unchanged
   across a send);
 - the leftover analysis and the inlined lifetimes

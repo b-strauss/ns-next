@@ -1,11 +1,13 @@
 //! The stress mode: a debug build that moves every object and every reified
 //! frame at the run loop's safepoints, so that a handle the tracer does not
-//! know about panics at its first read (`docs/design/memory.md`, "The move
-//! stress mode").
+//! know about panics at its first read (`docs/design/memory.md`, "The stress
+//! mode `MOVE_OBJECTS`").
 #![cfg(debug_assertions)]
 
 use indoc::indoc;
-use ns_runtime::{HostResult, HostSignal, Interpreter, Lowering, Root, Symbol, ValueKind};
+use ns_runtime::{
+    HostResult, HostSignal, Interpreter, Lowering, Root, StressMode, Symbol, ValueKind,
+};
 
 fn load(source: &str) -> (Interpreter, Root) {
     let module = ns_syntax::parse(source).expect("parse");
@@ -83,10 +85,10 @@ fn run_sum(interpreter: &mut Interpreter, class: &Root) -> i64 {
 }
 
 /// `run`'s answer, how many times everything moved, and how many safepoints
-/// the stress mode took. The collect and the scavenge stress modes are
-/// turned off regardless of `NS_NEXT_STRESS_COLLECT` and
-/// `NS_NEXT_STRESS_SCAVENGE`: a collection and a scavenge both move objects
-/// (a collection compacts against the mark bits, a scavenge copies the
+/// the stress mode took. The stress modes `COLLECT_HEAP` and `COLLECT_NURSERY`
+/// are turned off regardless of `NS_NEXT_STRESS_COLLECT_HEAP` and
+/// `NS_NEXT_STRESS_COLLECT_NURSERY`: a collection and a scavenge both move
+/// objects (a collection compacts against the mark bits, a scavenge copies the
 /// nursery's survivors, rather than merely shifting, but a debug build bumps
 /// the same move epoch for each, since a handle into the old arrangement is
 /// exactly as stale after one as after another), so this comparison -- an
@@ -94,9 +96,9 @@ fn run_sum(interpreter: &mut Interpreter, class: &Root) -> i64 {
 /// baseline neither of the other two can also move.
 fn run_every_continuation(stress: bool) -> (i64, u32, usize) {
     let (mut interpreter, class) = load(EVERY_CONTINUATION);
-    interpreter.set_stress_moves(stress);
-    interpreter.set_stress_collect(false);
-    interpreter.set_stress_scavenge(false);
+    interpreter.set_stress(StressMode::MoveObjects, stress);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::CollectNursery, false);
     // Counted from here: the bootstrap runs shipped code of its own (the
     // platform's boot), which a stress mode set in the environment already
     // moved under before any switch above was thrown.
@@ -129,61 +131,62 @@ fn every_continuation_survives_a_move_at_every_safepoint() {
     );
 }
 
-/// The control above turns the collect stress mode off, on purpose, to
-/// isolate the move stress mode's exact move count from an ambient
-/// `NS_NEXT_STRESS_COLLECT=1` -- so it never runs this fixture, the suite's
-/// richest continuation shape, under the collect stress mode with its exact
-/// answer checked. This does: a premature reclamation that turned 31 into
-/// something else would have nowhere else to be caught, since the other
-/// collect stress coverage (`collector.rs`) uses a simpler fixture.
+/// The control above turns the stress mode `COLLECT_HEAP` off, on purpose, to
+/// isolate `MOVE_OBJECTS`'s exact move count from an ambient
+/// `NS_NEXT_STRESS_COLLECT_HEAP=1` -- so it never runs this fixture, the
+/// suite's richest continuation shape, under the stress mode `COLLECT_HEAP`
+/// with its exact answer checked. This does: a premature reclamation that
+/// turned 31 into something else would have nowhere else to be caught, since
+/// the other coverage of `COLLECT_HEAP` (`collector.rs`) uses a simpler
+/// fixture.
 // spec: vm.heap.roots-complete
 #[test]
 fn every_continuation_survives_a_collection_at_every_safepoint() {
     let (mut interpreter, class) = load(EVERY_CONTINUATION);
-    interpreter.set_stress_collect(true);
+    interpreter.set_stress(StressMode::CollectHeap, true);
     let sum = run_sum(&mut interpreter, &class);
     assert_eq!(sum, 31);
     assert!(
-        interpreter.stress_collections() > 0,
-        "the collect stress mode never collected"
+        interpreter.stress_count(StressMode::CollectHeap) > 0,
+        "the stress mode COLLECT_HEAP never collected"
     );
 }
 
-/// The scavenge stress mode verifies the remembered set and scavenges at
-/// every safepoint; the program's answer must not change.
+/// The stress mode `COLLECT_NURSERY` verifies the remembered set and scavenges
+/// at every safepoint; the program's answer must not change.
 // spec: vm.heap.roots-complete
 #[test]
 fn every_continuation_survives_a_scavenge_at_every_safepoint() {
     let (mut interpreter, class) = load(EVERY_CONTINUATION);
-    interpreter.set_stress_scavenge(true);
+    interpreter.set_stress(StressMode::CollectNursery, true);
     let sum = run_sum(&mut interpreter, &class);
     assert_eq!(sum, 31);
     assert!(
-        interpreter.stress_scavenges() > 0,
-        "the scavenge stress mode never scavenged"
+        interpreter.stress_count(StressMode::CollectNursery) > 0,
+        "the stress mode COLLECT_NURSERY never scavenged"
     );
 }
 
-/// The cache stress mode vacates every cache at every safepoint, so filling,
-/// transitions and invalidation all run under a program with every kind of
-/// continuation; its answer is the one without the mode.
+/// The stress mode `CLEAR_CACHES` vacates every cache at every safepoint, so
+/// filling, transitions and invalidation all run under a program with every
+/// kind of continuation; its answer is the one without the mode.
 // spec: vm.dispatch.cache-records-lookup
 #[test]
-fn the_cache_stress_mode_invalidates_at_every_safepoint_and_changes_no_answer() {
+fn the_stress_mode_clear_caches_invalidates_at_every_safepoint_and_changes_no_answer() {
     let (mut calm_interpreter, calm_class) = load(EVERY_CONTINUATION);
     let calm = run_sum(&mut calm_interpreter, &calm_class);
     let (mut interpreter, class) = load(EVERY_CONTINUATION);
-    interpreter.set_stress_caches(true);
+    interpreter.set_stress(StressMode::ClearCaches, true);
     let stressed = run_sum(&mut interpreter, &class);
     assert_eq!(calm, stressed);
     assert_eq!(calm, 31);
     assert!(
-        interpreter.cache_invalidations() > 10,
+        interpreter.stress_count(StressMode::ClearCaches) > 10,
         "an invalidation at every safepoint of the run"
     );
 }
 
-// ---------- The suspend stress mode ----------
+// ---------- The stress mode `SUSPEND_FRAMES` ----------
 //
 // Each program runs twice, plain and with every activation of the run
 // suspended into its frame at the safepoints the mode's schedule picks,
@@ -191,20 +194,20 @@ fn the_cache_stress_mode_invalidates_at_every_safepoint_and_changes_no_answer() 
 // "Activations").
 
 /// How a run of `source`'s `run` ended, as text -- its answer, or the
-/// error it ended in -- and how often the suspend stress mode fired.
+/// error it ended in -- and how often the stress mode `SUSPEND_FRAMES` fired.
 fn run_suspended(source: &str, lowering: Lowering, suspend: bool) -> (String, usize) {
     let (outcome, suspensions, _) = run_suspended_with(source, lowering, suspend, None);
     (outcome, suspensions)
 }
 
-/// `run_suspended`, and what the JIT did meanwhile, with the JIT stress
-/// mode -- every body compiled at its first entry -- set as `jit_stress`
-/// says, or as the environment does for `None`.
+/// `run_suspended`, and what the JIT did meanwhile, with the stress mode
+/// `COMPILE_EARLY` -- every body compiled at its first entry -- set as
+/// `stress_compile_early` says, or as the environment does for `None`.
 fn run_suspended_with(
     source: &str,
     lowering: Lowering,
     suspend: bool,
-    jit_stress: Option<bool>,
+    stress_compile_early: Option<bool>,
 ) -> (String, usize, ns_runtime::JitStatistics) {
     let module = ns_syntax::parse(source).expect("parse");
     let resolved = ns_runtime::resolve(
@@ -215,13 +218,13 @@ fn run_suspended_with(
     .expect("resolve");
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
-    if let Some(jit_stress) = jit_stress {
-        interpreter.set_jit_stress(jit_stress);
+    if let Some(stress_compile_early) = stress_compile_early {
+        interpreter.set_stress(StressMode::CompileEarly, stress_compile_early);
     }
-    interpreter.set_stress_suspend(suspend);
+    interpreter.set_stress(StressMode::SuspendFrames, suspend);
     let jit_before = interpreter.jit_statistics();
     // Counted from here, as `run_every_continuation` counts its moves.
-    let suspensions_before = interpreter.stress_suspensions();
+    let suspensions_before = interpreter.stress_count(StressMode::SuspendFrames);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let outcome = match interpreter.send(&instance, Symbol::intern("run"), &[]) {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -237,25 +240,28 @@ fn run_suspended_with(
     jit.materialized_frames = jit_after.materialized_frames - jit_before.materialized_frames;
     (
         outcome,
-        interpreter.stress_suspensions() - suspensions_before,
+        interpreter.stress_count(StressMode::SuspendFrames) - suspensions_before,
         jit,
     )
 }
 
-/// Runs `source` plain and under the suspend stress mode, and checks that
-/// both runs end in `expected` and that the mode fired.
+/// Runs `source` plain and under the stress mode `SUSPEND_FRAMES`, and checks
+/// that both runs end in `expected` and that the mode fired.
 fn assert_runs_on_from_suspended_frames(source: &str, lowering: Lowering, expected: &str) {
     let (plain, plain_suspensions) = run_suspended(source, lowering, false);
     assert_eq!(plain, expected, "the control");
     assert_eq!(plain_suspensions, 0);
     let (suspended, suspensions) = run_suspended(source, lowering, true);
     assert_eq!(suspended, plain);
-    assert!(suspensions > 0, "the suspend stress mode never suspended");
+    assert!(
+        suspensions > 0,
+        "the stress mode SUSPEND_FRAMES never suspended"
+    );
 }
 
 /// Two thousand activations deep, every one of them suspended and resumed
 /// on the way down and summing on the way back up. Each runs a short loop
-/// first, whose back edge is a safepoint, so that the suspend mode stops a
+/// first, whose back edge is a safepoint, so that `SUSPEND_FRAMES` stops a
 /// recursion machine code runs, compiled at its first entry or its second
 /// alike: machine code polls at back edges and grows the stack itself
 /// (`jit::leaves::grow_stack`), and a recursion without a loop would reach
@@ -282,9 +288,9 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// The JIT stress mode and the suspend mode together: every body
-    /// compiled at its first entry, so that every frame of the recursion is
-    /// one machine code pushed, and every one the suspend mode stops at a
+    /// The stress modes `COMPILE_EARLY` and `SUSPEND_FRAMES` together: every
+    /// body compiled at its first entry, so that every frame of the recursion
+    /// is one machine code pushed, and every one `SUSPEND_FRAMES` stops at a
     /// loop's back edge is first materialized by the exit there
     /// (`materialized_frames`), then suspended into its frame and resumed.
     fn a_deep_recursion_in_machine_code_runs_on_from_suspended_frames(lowering) {
@@ -293,7 +299,7 @@ ns_runtime::for_each_lowering! {
         let (suspended, suspensions, jit) =
             run_suspended_with(DEEP_RECURSION, lowering, true, Some(true));
         assert_eq!(suspended, plain);
-        assert!(suspensions > 0, "the suspend stress mode never suspended");
+        assert!(suspensions > 0, "the stress mode SUSPEND_FRAMES never suspended");
         // Where machine code ran at all: not without the JIT, nor in a
         // build without a JIT.
         if jit.compiled_bodies > 0 {
@@ -414,7 +420,7 @@ ns_runtime::for_each_lowering! {
 // ---------- Unwinding through suspended frames ----------
 //
 // The handler search, `return:`, `resume:`, `retry`, `ensure:` and a block's
-// `^` each reach activations the suspend stress mode moved into their
+// `^` each reach activations the stress mode `SUSPEND_FRAMES` moved into their
 // frames: a loop that passes many safepoints (`spin`) runs above them.
 
 /// An `Error` signalled fifty activations above its `on:do:`, with a loop
@@ -638,8 +644,8 @@ const DEPTH_LIMIT: &str = indoc! {"
 "};
 
 /// How each step of the depth limit's fixture ended -- its answer or its
-/// error, and each depth it recorded -- and how often the suspend stress
-/// mode fired.
+/// error, and each depth it recorded -- and how often the stress mode
+/// `SUSPEND_FRAMES` fired.
 fn depth_limit_outcomes(lowering: Lowering, suspend: bool) -> (Vec<String>, usize) {
     let module = ns_syntax::parse(DEPTH_LIMIT).expect("parse");
     let resolved = ns_runtime::resolve(
@@ -650,8 +656,8 @@ fn depth_limit_outcomes(lowering: Lowering, suspend: bool) -> (Vec<String>, usiz
     .expect("resolve");
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
-    interpreter.set_stress_suspend(suspend);
-    let suspensions_before = interpreter.stress_suspensions();
+    interpreter.set_stress(StressMode::SuspendFrames, suspend);
+    let suspensions_before = interpreter.stress_count(StressMode::SuspendFrames);
     let deep = expect_ok(interpreter.instantiate(&class, &[]), "Deep new");
     let describe = |interpreter: &mut Interpreter, result: HostResult| match result {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -697,7 +703,7 @@ fn depth_limit_outcomes(lowering: Lowering, suspend: bool) -> (Vec<String>, usiz
     }
     (
         outcomes,
-        interpreter.stress_suspensions() - suspensions_before,
+        interpreter.stress_count(StressMode::SuspendFrames) - suspensions_before,
     )
 }
 
@@ -726,14 +732,14 @@ ns_runtime::for_each_lowering! {
         }
         let (suspended, suspensions) = depth_limit_outcomes(lowering, true);
         assert_eq!(suspended, plain);
-        assert!(suspensions > 0, "the suspend stress mode never suspended");
+        assert!(suspensions > 0, "the stress mode SUSPEND_FRAMES never suspended");
     }
 }
 
-// The pause stress mode: at the safepoints its schedule picks, the run
-// stops as for a debugger's pause, its whole stack and every value one
-// level deep read, and goes on (`docs/design/debugger.md`, "The pause
-// stress mode").
+// The stress mode `PAUSE_DEBUGGER`: at the safepoints its schedule picks, the
+// run stops as for a debugger's pause, its whole stack and every value one
+// level deep read, and goes on (`docs/design/debugger.md`, "The stress mode
+// `PAUSE_DEBUGGER`").
 
 /// Closures that capture and write their method's locals, an array of
 /// them, and a recursion a thousand activations deep, each running a short
@@ -765,8 +771,8 @@ const PAUSED_PROGRAM: &str = indoc! {"
     ) : ()
 "};
 
-/// How a run of `source`'s `run` ended, and how often the pause stress
-/// mode stopped it.
+/// How a run of `source`'s `run` ended, and how often the stress mode
+/// `PAUSE_DEBUGGER` stopped it.
 fn run_paused(source: &str, lowering: Lowering, pause: bool) -> (String, usize) {
     let module = ns_syntax::parse(source).expect("parse");
     let resolved = ns_runtime::resolve(
@@ -777,7 +783,7 @@ fn run_paused(source: &str, lowering: Lowering, pause: bool) -> (String, usize) 
     .expect("resolve");
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
-    interpreter.set_stress_pause(pause);
+    interpreter.set_stress(StressMode::PauseDebugger, pause);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let outcome = match interpreter.send(&instance, Symbol::intern("run"), &[]) {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -787,18 +793,63 @@ fn run_paused(source: &str, lowering: Lowering, pause: bool) -> (String, usize) 
         Err(HostSignal::Return) => "a non-local return escaped".to_string(),
         Err(HostSignal::Error(error)) => format!("failed: {}", error.message),
     };
-    (outcome, interpreter.stress_pauses())
+    (outcome, interpreter.stress_count(StressMode::PauseDebugger))
 }
 
 ns_runtime::for_each_lowering! {
     // spec: vm.heap.stop-runs-no-code
-    fn the_pause_stress_mode_keeps_outcomes(lowering) {
+    fn the_stress_mode_pause_debugger_keeps_outcomes(lowering) {
         let (plain, plain_pauses) = run_paused(PAUSED_PROGRAM, lowering, false);
         assert_eq!(plain, "answered 552000", "the control");
         assert_eq!(plain_pauses, 0);
         let (paused, pauses) = run_paused(PAUSED_PROGRAM, lowering, true);
         assert_eq!(paused, plain);
-        assert!(pauses > 0, "the pause stress mode never stopped");
+        assert!(pauses > 0, "the stress mode PAUSE_DEBUGGER never stopped");
+    }
+}
+
+/// A loop that asks for a collection at every turn, so that one is pending
+/// at the safepoint of its back edge.
+const COLLECTING_PROGRAM: &str = indoc! {"
+    class Collecting usingPlatform: platform = Object new (
+      | kernel = platform kernel. |
+    ) (
+      public run = (
+        | turn ::= 0. |
+        [turn < 100] whileTrue: [
+          kernel garbageCollect.
+          turn:: turn + 1].
+        ^turn
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop that falls due where a collection is pending is made there:
+    /// the stack is read as at any other, and only the evaluation, which
+    /// would have the collection keep every variable, is left out.
+    // spec: vm.heap.stop-runs-no-code
+    // spec: runtime.memory.variable-lifetime
+    fn the_stress_mode_pause_debugger_stops_where_a_collection_is_pending(lowering) {
+        let module = ns_syntax::parse(COLLECTING_PROGRAM).expect("parse");
+        let resolved = ns_runtime::resolve(
+            module,
+            COLLECTING_PROGRAM.into(),
+            ns_runtime::SourceOrigin::File("test.ns".into()),
+        )
+        .expect("resolve");
+        let mut interpreter = Interpreter::bootstrap_with(lowering);
+        let class = interpreter.load_module(&resolved);
+        let platform = interpreter.platform();
+        let instance = expect_ok(
+            interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+            "usingPlatform:",
+        );
+        interpreter.set_stress(StressMode::PauseDebugger, true);
+        let before = interpreter.stress_pauses_ahead_of_a_collection();
+        expect_ok(interpreter.send(&instance, Symbol::intern("run"), &[]), "run");
+        let stopped = interpreter.stress_pauses_ahead_of_a_collection() - before;
+        assert!(stopped > 0, "no stop where a collection is pending");
     }
 }
 
@@ -842,21 +893,21 @@ const SPLIT_PAUSED_PROGRAM: &str = indoc! {"
 
 ns_runtime::for_each_lowering! {
     // spec: vm.compiler.inlined-temporaries-split
-    fn the_pause_stress_mode_reads_a_split_temporary_where_each_stop_holds_it(lowering) {
+    fn the_stress_mode_pause_debugger_reads_a_split_temporary_where_each_stop_holds_it(lowering) {
         let (plain, _) = run_paused(SPLIT_PAUSED_PROGRAM, lowering, false);
         assert_eq!(plain, "answered 900", "the control");
         // The mode's reader evaluates the top frame's variables and holds
         // each answer to the value the variables view showed.
         let (paused, pauses) = run_paused(SPLIT_PAUSED_PROGRAM, lowering, true);
         assert_eq!(paused, plain);
-        assert!(pauses > 0, "the pause stress mode never stopped");
+        assert!(pauses > 0, "the stress mode PAUSE_DEBUGGER never stopped");
     }
 }
 
-// The breakpoint stress mode: every statement start of every body found
-// running at a safepoint patched with a breakpoint that never stops, each hit gone past
-// through the run loop's arm (`docs/design/debugger.md`, "The breakpoint
-// stress mode").
+// The stress mode `PATCH_STATEMENTS`: every statement start of every body found
+// running at a safepoint patched with a breakpoint that never stops, each hit
+// gone past through the run loop's arm (`docs/design/debugger.md`, "The stress
+// mode `PATCH_STATEMENTS`").
 
 /// A loop whose blocks a callee runs, a non-local return out of a `do:`,
 /// an exception its handler returns from and a recursion, each run often
@@ -903,7 +954,7 @@ const BREAKPOINTED_PROGRAM: &str = indoc! {"
 "};
 
 /// How a run of `source`'s `run` ended under `lowering`, the JIT on or
-/// off, and how many breakpoints the breakpoint stress mode went past.
+/// off, and how many breakpoints the stress mode `PATCH_STATEMENTS` went past.
 fn run_breakpointed(
     source: &str,
     lowering: Lowering,
@@ -920,7 +971,7 @@ fn run_breakpointed(
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_breakpoints(breakpoints);
+    interpreter.set_stress(StressMode::PatchStatements, breakpoints);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let outcome = match interpreter.send(&instance, Symbol::intern("run"), &[]) {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -930,12 +981,15 @@ fn run_breakpointed(
         Err(HostSignal::Return) => "a non-local return escaped".to_string(),
         Err(HostSignal::Error(error)) => format!("failed: {}", error.message),
     };
-    (outcome, interpreter.stress_breakpoint_hits())
+    (
+        outcome,
+        interpreter.stress_count(StressMode::PatchStatements),
+    )
 }
 
 ns_runtime::for_each_lowering! {
     // spec: vm.compiler.patched-slot-runs-original-once
-    fn the_breakpoint_stress_mode_keeps_outcomes(lowering) {
+    fn the_stress_mode_patch_statements_keeps_outcomes(lowering) {
         for jit in [true, false] {
             let (plain, plain_hits) = run_breakpointed(BREAKPOINTED_PROGRAM, lowering, jit, false);
             assert_eq!(plain, "answered 29815", "the control, the JIT on: {jit}");
@@ -947,21 +1001,21 @@ ns_runtime::for_each_lowering! {
             // statements and the one of each of its two `add:`s at least.
             assert!(
                 hits >= 800,
-                "the breakpoint stress mode went past {hits} breakpoints, the JIT on: {jit}"
+                "the stress mode PATCH_STATEMENTS went past {hits} breakpoints, the JIT on: {jit}"
             );
         }
     }
 }
 
-// The step stress mode: at the safepoints its schedule picks, the run
-// stops as for a debugger's pause and takes a burst of steps -- into,
-// over and out in turn, the shipped filter switched every third --
-// reading the stack and its values at every stop
-// (`docs/design/debugger.md`, "The step stress mode").
+// The stress mode `STEP_DEBUGGER`: at the safepoints its schedule picks, the
+// run stops as for a debugger's pause and takes a burst of steps -- into, over
+// and out in turn, the shipped filter switched every third -- reading the stack
+// and its values at every stop (`docs/design/debugger.md`, "The stress mode
+// `STEP_DEBUGGER`").
 
 /// `BREAKPOINTED_PROGRAM`'s work and answer, its 200 rounds a recursion
 /// rather than a loop's block: a step out of a block leaves the whole send
-/// that took it (decision 17), so that the step stress mode's steps out
+/// that took it (decision 17), so that `STEP_DEBUGGER`'s steps out
 /// of a loop's block run the rest of the loop, while those out of a round
 /// here leave one frame.
 const STEPPED_PROGRAM: &str = indoc! {"
@@ -1009,7 +1063,7 @@ const STEPPED_PROGRAM: &str = indoc! {"
 "};
 
 /// How a run of `source`'s `run` ended under `lowering`, the JIT on or
-/// off, and how many of the step stress mode's steps stopped and how many
+/// off, and how many of `STEP_DEBUGGER`'s steps stopped and how many
 /// it ended itself.
 fn run_stepped(source: &str, lowering: Lowering, jit: bool, step: bool) -> (String, usize, usize) {
     let module = ns_syntax::parse(source).expect("parse");
@@ -1022,7 +1076,7 @@ fn run_stepped(source: &str, lowering: Lowering, jit: bool, step: bool) -> (Stri
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     let class = interpreter.load_module(&resolved);
     interpreter.set_jit_enabled(jit);
-    interpreter.set_stress_step(step);
+    interpreter.set_stress(StressMode::StepDebugger, step);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let outcome = match interpreter.send(&instance, Symbol::intern("run"), &[]) {
         Ok(answer) => interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
@@ -1034,14 +1088,14 @@ fn run_stepped(source: &str, lowering: Lowering, jit: bool, step: bool) -> (Stri
     };
     (
         outcome,
-        interpreter.stress_steps(),
+        interpreter.stress_count(StressMode::StepDebugger),
         interpreter.stress_steps_ended(),
     )
 }
 
 ns_runtime::for_each_lowering! {
     // spec: vm.compiler.patched-slot-runs-original-once
-    fn the_step_stress_mode_keeps_outcomes(lowering) {
+    fn the_stress_mode_step_debugger_keeps_outcomes(lowering) {
         for jit in [true, false] {
             let (plain, plain_steps, plain_ended) =
                 run_stepped(STEPPED_PROGRAM, lowering, jit, false);
@@ -1054,16 +1108,16 @@ ns_runtime::for_each_lowering! {
             // which returns to the host -- that the schedule's period
             // outlasts. The test runs under every mode of the `stress`
             // gate: measured under each of the fifteen and with the JIT
-            // off, the steps that stopped were at least 475 (the JIT
-            // stress mode's optimized run with the JIT) and at least 11
-            // times those ended (the suspend stress mode's reference run),
-            // since the grace's floor of safepoints keeps it from
-            // shrinking with a heap the collect and scavenge stress modes
-            // keep small. The bounds lie far below both.
+            // off, the steps that stopped were at least 475 (`COMPILE_EARLY`'s
+            // optimized run with the JIT) and at least 11 times those ended
+            // (`SUSPEND_FRAMES`'s reference run), since the grace's floor of
+            // safepoints keeps it from shrinking with a heap the stress modes
+            // `COLLECT_HEAP` and `COLLECT_NURSERY` keep small. The bounds lie
+            // far below both.
             let burst = Interpreter::stress_step_burst();
             assert!(
                 steps >= 6 * burst,
-                "the step stress mode's steps stopped {steps} times, the JIT on: {jit}"
+                "STEP_DEBUGGER's steps stopped {steps} times, the JIT on: {jit}"
             );
             assert!(
                 steps >= 4 * ended,

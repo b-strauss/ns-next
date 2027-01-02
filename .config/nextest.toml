@@ -1,4 +1,5 @@
-# The default profile is the per-commit gate: what every change can break.
+# The default profile is the commit gate's suite, whole in the CI; which of
+# it a commit runs locally `xtask/src/commit_choice.rs` chooses.
 # The rest of the suite runs in profiles of its own, each when its gate
 # runs (`CLAUDE.md`, "The gates"):
 #
@@ -43,16 +44,61 @@
 # comments beside code, held to the whole module's attachment, a few seconds
 # a module, which only an analyzer change can make fail.
 
+# Every test runs through `xtask/test-guard`, which ends it, with all it
+# started, once nextest itself is gone: nextest ends a test that takes too
+# long, but nothing else would end one whose nextest was killed. A run builds
+# it first, up to date in a fraction of a second, natively and in a directory
+# of its own, so that a run for another target, one from an archive and a bare
+# `cargo nextest run` have it alike. The guard is a workspace of its own and
+# depends on nothing, so that its build asks the network for nothing.
+#
+# nextest calls both kinds of script experimental, so a later version may take
+# them otherwise and refuse this file: the CI and the gates' image install one
+# version, the same (`xtask/docker/Dockerfile`, `NEXTEST_VERSION`), and an older
+# one than the least that was tried with them is refused by name.
+nextest-version = "0.9.146"
+experimental = ["setup-scripts", "wrapper-scripts"]
+
+[scripts.setup.build-test-guard]
+command = "cargo build --quiet --offline --manifest-path xtask/test-guard/Cargo.toml --target-dir target/test-guard"
+
+[scripts.wrapper.test-guard]
+command = { command-line = "target/test-guard/debug/test-guard", relative-to = "workspace-root" }
+target-runner = "within-wrapper"
+
+[[profile.default.scripts]]
+filter = "all()"
+setup = "build-test-guard"
+run-wrapper = "test-guard"
+
 [profile.default]
 # Eighteen of this machine's 24 cores, so that a run leaves the rest to the
 # rest of the machine; every other profile inherits it.
 test-threads = 18
+# A test that hangs is ended after half an hour, with the processes it started
+# (a job object on Windows, a process group elsewhere): locally nothing else
+# ends it, and one once ran for a day. Every other profile inherits it, the
+# generated ones too, so it stands well above the longest test of any on the
+# slowest platform (2026-12-30): nine and a half minutes, the number differential
+# under dense collections, then four, a benchmark under the reference lowering;
+# under QEMU the whole suite takes eleven. The two that take longer have their own
+# limits below.
+slow-timeout = { period = "60s", terminate-after = 30 }
 default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(incremental_shapes) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/) | test(=parser::repair::tests::editor_work_per_token_stays_below_the_bound_on_every_damage) | test(=parser::repair::tests::a_nested_class_is_placed_as_the_modules_class_on_every_text))"
+
+# A check of generated programs runs as many as it is asked for and ends itself
+# where one of them does not end (`crates/ns-runtime/tests/support/generated_runs.rs`),
+# so this is above a whole run's length, a job's timeout at night: three times
+# an hour (`xtask/src/runtime_programs.rs`). A run by hand of more than that is
+# ended here and goes on with the programs left.
+[[profile.default.overrides]]
+filter = "test(/(^|::)a_generated_program_/)"
+slow-timeout = { period = "60s", terminate-after = 180 }
 
 # The default profile and two sweeps of which the default profile runs a
 # fixed sample: the editor's work per token over every single deletion of
-# a closer or a `.` in the goldens and the corpus, a minute without debug
-# assertions, and the check that a nested class is placed as the module's
+# a closer or a `.` in the goldens and the corpus, eight minutes on GitHub's
+# runner of four cores (2026-12-28), and the check that a nested class is placed as the module's
 # class over every text, half a minute. It is what `cargo xtask gates
 # release-checks` runs, built in the cargo profile `release-checks`, in the
 # CI on every pull request that changes the runtime and on every push to
@@ -60,11 +106,29 @@ default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(
 [profile.release-checks]
 default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(incremental_shapes) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/))"
 
-# The default profile as the CI workflow runs it (`.github/workflows/tests.yml`,
+# The sweep is one test and about half of the suite's work. Started where its
+# name stands, it ran alone for minutes after every other test had ended.
+[[profile.release-checks.overrides]]
+filter = "test(=parser::repair::tests::editor_work_per_token_stays_below_the_bound_on_every_damage)"
+priority = 100
+# Eleven and a half minutes on GitHub's macOS, fifteen here beside the other tests.
+slow-timeout = { period = "60s", terminate-after = 60 }
+
+# The default profile as the CI workflow runs it (`.github/workflows/commit-gate.yml`,
 # through `NEXTEST_PROFILE`): every test run past a failure, so that a run
 # reports them all.
 [profile.ci]
 fail-fast = false
+
+# How far below the stack pointer a signal's frame reaches is a figure of
+# the runner's processor and kernel, which the design records for Linux
+# (`docs/design/execution.md`, "Standing optimized frames", "Conditions"):
+# a passing run shows it only where the test's output is asked for. The two
+# tests of a real shadow stack pass where the runner has none, so their
+# output says whether one was there.
+[[profile.ci.overrides]]
+filter = "test(=posix::a_signal_on_the_own_stack_returns_to_the_code) | test(=under_a_strict_shadow_stack_a_program_runs_interpreted) | test(=shadow_stack::tests::the_answer_is_the_one_the_kernel_shows)"
+success-output = "immediate"
 
 [profile.benchmarks-verify]
 default-filter = "binary(run_benchmarks) | (binary(hinted_goldens) and test(/^hinted::[a-z]+::benchmarks\\//))"
@@ -84,29 +148,20 @@ default-filter = "test(/^golden_with_a_two_entry_global_cache::/)"
 [profile.hints]
 default-filter = "(binary(hinted_goldens) and not test(/^hinted::[a-z]+::benchmarks\\//)) | binary(incremental_shapes)"
 
-# The suite under a stress mode or without the JIT (`cargo xtask gates
-# stress`, which runs eighteen of them at once, so the gate's time is the
-# work of all of them, plus the tail of the slowest tests where a mode makes
-# a few of them run for minutes;
-# `docs/issues/0131-stress-gate-takes-about-561-s-on-development.md`). It
-# leaves out the crates that cannot reach the runtime --
-# `ns-syntax` and `ns-assembler`, which depend on no crate of the
-# workspace -- so that no new test there runs eighteen times at once, and
-# `ns-memory`, the platform layer, which reads no switch; `xtask`, which
-# depends on `ns-runtime`, is left to the list below. It starts the tests
-# that ended alone in a measured run (2026-11-13) first, so that they
-# overlap the rest, and the generated number differentials, which ran
-# for over ten minutes under the collect and the zone stress modes at the
-# end of a pull request's 30-minute job (2026-12-09). The gate runs it through the profiles `cargo xtask
-# nextest-config` appends to this file in `target/xtask/nextest.toml`
-# (`xtask/src/unreached.rs`): every mode but WIDE without the tests
-# `xtask/unreached-tests.txt` lists, measured to make no interpreter and
-# read no runtime switch, and WIDE, which changes what the compiler
-# builds, without those of them that compile nothing; every mode but WIDE
-# also without `ns-cli`'s `debug_metadata`, which boots an interpreter but
-# runs no program. The Docker groups run the profile `platform` it
-# generates from `default` the same way, without the listed tests that
-# reach no platform-dependent code.
+# What the stress runs run the suite from (`cargo xtask gates stress` and
+# `stress-nightly`, `xtask/src/stress.rs`): each run a profile
+# `cargo xtask nextest-config` appends to this file in
+# `target/xtask/nextest.toml` (`xtask/src/unreached.rs`), which narrows this
+# one by the tests the run need not run. This one leaves out the crates that
+# cannot reach the runtime -- `ns-syntax` and `ns-assembler`, which depend on
+# no crate of the workspace, and `ns-memory`, the platform layer, which reads
+# no switch -- so that no new test there runs in every one of them; `xtask`,
+# which depends on `ns-runtime`, is left to the list of unreached tests. It
+# starts the tests that end alone in a measured run first, so that they
+# overlap the rest, and the generated number differentials, which run for
+# minutes under the modes that collect and compact.
+# The Docker groups run the profile `platform` it generates from `default`,
+# without the listed tests that reach no platform-dependent code.
 [profile.stress]
 default-filter = "not (binary(run_benchmarks) | binary(hinted_goldens) | binary(incremental_shapes) | binary(golden_round_trips) | test(/^golden_with_a_two_entry_global_cache::/)) and not (package(ns-syntax) | package(ns-assembler) | package(ns-memory))"
 

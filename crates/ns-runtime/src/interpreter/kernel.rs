@@ -1330,9 +1330,6 @@ mod tests {
         ("WeakArray", "do:"),
         ("WeakArray", "keysAndValuesDo:"),
         ("WeakArray", "copyWith:"),
-        // `Ephemeron>>key:` asks the value leaf and signals its refusal
-        // before it sends the store on: no leaf answers for it.
-        ("Ephemeron", "key:"),
         // `WeakMap` is Newspeak over an `Array` of `Ephemeron`s: each
         // member probes its table by sends, and `at:put:` asks the value
         // leaf before it searches. No leaf answers for any of them.
@@ -2310,21 +2307,21 @@ mod tests {
             UnwindMarker::Handler {
                 class_register: 0,
                 block_register: 1,
-                active_register: 15,
+                active_register: 16,
             },
         ),
         (
             "ensure:",
             UnwindMarker::Ensure {
                 block_register: 0,
-                complete_register: 14,
+                complete_register: 15,
             },
         ),
         (
             "ifCurtailed:",
             UnwindMarker::IfCurtailed {
                 block_register: 0,
-                complete_register: 14,
+                complete_register: 15,
             },
         ),
     ];
@@ -2377,6 +2374,42 @@ mod tests {
                         "Closure declares no {selector}"
                     );
                 }
+            });
+        }
+    }
+
+    crate::for_each_lowering! {
+        /// The kernel's `Object>>doesNotUnderstand:` is marked, whose argument
+        /// an overrun of the depth limit's reserve reads, and no other
+        /// kernel method is, a `doesNotUnderstand:` of another class
+        /// included, under both lowerings and from the embedded code.
+        fn only_objects_does_not_understand_is_marked(lowering) {
+            let mut interpreter = Interpreter::bootstrap_with(lowering);
+            interpreter.enter(|mutator| {
+                let mut marked = Vec::new();
+                for kind in BuiltinClass::ALL {
+                    let class = mutator.builtin_class(kind);
+                    let application = mutator
+                        .heap()
+                        .class_application(class)
+                        .expect("a builtin class has an application");
+                    let mixin = &application.mixin;
+                    let class_side = mixin
+                        .class_side
+                        .iter()
+                        .flat_map(|side| side.compiled_methods());
+                    for method in mixin.compiled_methods().chain(class_side) {
+                        if method.code.is_kernel_does_not_understand {
+                            marked.push((kind, method.selector));
+                            assert_eq!(method.code.argument_count, 1);
+                        }
+                    }
+                }
+                assert_eq!(
+                    marked,
+                    [(BuiltinClass::Object, crate::Symbol::DOES_NOT_UNDERSTAND)],
+                    "{lowering:?}"
+                );
             });
         }
     }

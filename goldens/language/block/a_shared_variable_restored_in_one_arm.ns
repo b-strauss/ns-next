@@ -1,0 +1,53 @@
+/// `run:inner:` keeps `x` in a variable its fallback block shares by
+/// reference, saves it, changes it in an inner arm and restores it, with a
+/// send to a block on one way only: past the merges `x` is what was saved,
+/// however the arms were taken, from the interpreter and from optimized code.
+class ASharedVariableRestoredInOneArm = Object new (
+  |
+    keeper = Keeper new.
+  |
+) (
+  class Keeper = Object new (
+    |
+      held ::= nil.
+    |
+  ) (
+    public ifTrue: block = (
+      held:: block.
+    )
+  )
+
+  run: flag inner: inner = (
+    |
+      x ::= 7.
+      t
+    |
+    keeper ifTrue: [x:: x + 100].
+    t:: x.
+    flag ifTrue: [
+      inner ifTrue: [x:: 5].
+      x:: t.
+    ].
+    ^x + 0.
+  )
+
+  public main: platform args: arguments = (
+    |
+      sum ::= 0.
+      wrong ::= 0.
+    |
+    1 to: 20000 do: [:index |
+      |
+        answer
+      |
+      answer:: self run: index \\ 3 < 2 inner: index \\ 2 = 0.
+      answer = 7 ifFalse: [wrong:: wrong + 1].
+      sum:: sum + answer.
+    ].
+    platform transcript
+        show: sum printString;
+        show: ' ';
+        show: wrong printString;
+        newLine.
+  )
+)

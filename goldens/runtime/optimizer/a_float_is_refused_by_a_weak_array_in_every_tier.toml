@@ -1,0 +1,11 @@
+rules = ["runtime.memory.weak", "semantics.value.identity"]
+stress_modes = ["OPTIMIZE_EARLY", "REENTER_LOOPS"]
+stdout = '''
+2.001499500000168e+300 refused 3000 cleared 0
+3001.0 refused 3000 cleared 0
+2.001499500000168e+300 refused 3000 cleared 0
+3001.0 refused 3000 cleared 0
+2.001499500000168e+300 refused 3000 cleared 0
+3001.0 refused 3000 cleared 0
+60 true
+'''

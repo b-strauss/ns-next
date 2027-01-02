@@ -1,0 +1,35 @@
+/// A `retry` runs the protected block again with the receiver and the
+/// arguments `on:do:` was sent, whatever a collection between took: they
+/// are kept although `on:do:` itself reads them no more once the block
+/// runs. The block, the exception class and the handler of each question
+/// are held by nothing but `on:do:`'s own frame, and the handler collects
+/// before it retries. Asked fifty times, so that a method the tiers
+/// compile answers it as well.
+class RetryAfterACollectionFindsItsArguments = Object new () (
+  /// How often the protected block ran before it answered, each run but
+  /// the last one ended by an error whose handler collects and retries.
+  attemptsWith: kernel = (
+    |
+      attempts ::= 0.
+    |
+    ^[
+      attempts:: attempts + 1.
+      attempts < 4 ifTrue: [Error signal: attempts printString].
+      attempts.
+    ] on: Error do: [:error |
+      kernel garbageCollect.
+      error retry.
+    ].
+  )
+
+  public main: platform args: arguments = (
+    |
+      kernel = platform kernel.
+      attempts ::= 0.
+    |
+    1 to: 50 do: [:round | attempts:: attempts + (self attemptsWith: kernel)].
+    platform transcript
+        show: 'attempts: ' , attempts printString;
+        newLine.
+  )
+)

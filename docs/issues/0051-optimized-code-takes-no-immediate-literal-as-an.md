@@ -15,7 +15,7 @@ related: [52, 105]
 frame register's value kept in a machine register across instructions and merges
 is built in the first stage, a linear scan between interrupt points
 ([execution.md](../design/execution.md), "The optimizing tier's foundation",
-"The allocation and the write-back"), its registers `Roles::allocatable`, `r13`
+"The allocation and the slots"), its registers `Roles::allocatable`, `r13`
 and `x22` among them. Open: an immediate literal taken as an operand
 ([execution.md](../design/execution.md), "The register cache", "What a register
 cache would move"). The interpreter's `IntegerBinary` takes none either ([issue
@@ -26,5 +26,5 @@ comparison fused with its branch is [issue
 ### Where
 
 - `crates/ns-runtime/src/jit/optimizing/emit.rs`, `allocate.rs`
-- [execution.md](../design/execution.md), "The allocation and the write-back",
+- [execution.md](../design/execution.md), "The allocation and the slots",
   "The register cache", "What a register cache would move"

@@ -27,6 +27,9 @@ pub(crate) mod safepoint;
 pub(crate) mod sends;
 pub(crate) mod shipped_world;
 mod slots;
+mod stress;
+#[cfg(all(test, debug_assertions))]
+mod stress_hold_tests;
 pub(crate) mod unwind;
 pub(crate) mod value_class;
 
@@ -35,16 +38,19 @@ use std::rc::Rc;
 use crate::Symbol;
 use crate::compiler::Lowering;
 use crate::hash::IdentityMap;
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{
     ActivationHeader, ActivationReference, ArgumentSlots, Heap, PushRefused, Root, register_number,
 };
+use crate::jit::{ArrivedAbove, Passes};
 use crate::shipped_code::ShippedCodePath;
 use crate::trace_events::SendOutcome;
 use crate::types::*;
 use crate::vm::{Checked, Plain, RunMode};
 pub(crate) use metaclass::MetaclassMixins;
 pub(crate) use reclaim::{MixinReclaimMemo, ReclaimBuffers};
-use unwind::WalkedActivation;
+#[cfg(all(test, ns_jit, debug_assertions))]
+pub(crate) use stress_hold_tests::child_running;
 
 // `inline_cache` is `pub(crate)`, so `FeedbackBase` on its own would be
 // visible only inside this crate; re-exporting it through `interpreter`
@@ -366,6 +372,43 @@ pub enum Arguments<'values, 'gc> {
     Values(&'values &'values [Value<'gc>]),
 }
 
+/// Where a push lays its activation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Above every live frame's whole window.
+    AboveTheWindow,
+    /// On the argument slots of the run loop's send whose callee it is and whose
+    /// own arguments it takes, from this register of the sender's window.
+    OnSlots(u16),
+    /// Above a compiled frame that stands, whose call it is of
+    /// (`jit::interpreted_calls`), its register 0 here; `placed` where the call
+    /// laid the arguments it takes there.
+    #[cfg(ns_jit)]
+    AboveStanding {
+        registers: crate::heap::walk::StackPosition,
+        placed: bool,
+    },
+}
+
+impl Place {
+    /// The place, for a send given this one, of an activation that takes
+    /// `arguments`: one that takes others than the send's is not the send's own
+    /// callee, and lands above the sender's window.
+    #[inline(always)]
+    fn of_arguments(self, arguments: &StepArguments<'_>) -> Place {
+        let own = matches!(arguments, StepArguments::Send);
+        match self {
+            Place::OnSlots(_) if !own => Place::AboveTheWindow,
+            #[cfg(ns_jit)]
+            Place::AboveStanding { registers, .. } => Place::AboveStanding {
+                registers,
+                placed: own,
+            },
+            place => place,
+        }
+    }
+}
+
 /// Why a push refused before it pushed anything, for its cold path
 /// (`Mutator::push_refused`), with the arguments that path pushes from.
 enum Refusal<'values, 'gc> {
@@ -617,6 +660,9 @@ pub struct Mutator<'gc> {
     /// The live activations when the last unhandled exception ended a run,
     /// innermost first (`Interpreter::stack_trace`).
     pub(crate) last_unhandled_stack: Vec<String>,
+    /// Those of them that stood in machine code
+    /// (`Interpreter::compiled_frames_of_the_stack_trace`).
+    pub(crate) last_unhandled_compiled: Vec<String>,
     /// The depth limit's reserve (`DEPTH_RESERVE`), while it is held: the
     /// frame of the activation a VM error arose in, whose `signal` -- or,
     /// for a message nothing understood, whose `Object>>doesNotUnderstand:`
@@ -636,9 +682,11 @@ pub struct Mutator<'gc> {
     /// so nothing traces it.
     pub(crate) futures_made: bool,
     /// The debugger metadata of every body asked about, compiled again
-    /// (`debugger::metadata::Cache`): on the mutator, so that the pause
-    /// stress mode, which runs with no debugger attached, reads through it
-    /// too. Holds no handle, so nothing traces it.
+    /// (`debugger::metadata::Cache`), and the index of each mixin version's
+    /// members that names a frame: on the mutator, since the stress mode
+    /// `PAUSE_DEBUGGER`, an activation's text and an unhandled Error's stack
+    /// read through it with no debugger attached. Holds no handle, so nothing
+    /// traces it.
     pub(crate) debug_metadata: crate::debugger::metadata::Cache,
     /// The attached debugger's breakpoints (`debugger::breakpoints`): on
     /// the mutator, since the run loop's `Breakpoint` arm, a module's
@@ -670,110 +718,34 @@ pub struct Mutator<'gc> {
     /// same entries at the same epoch (`install::prepared`): ids, texts
     /// and mixins, no handle, so nothing traces it.
     pub(crate) prepared_install: install::prepared::PreparedInstallCache,
-    /// Whether the install stress mode is on (`NS_NEXT_STRESS_INSTALL`, or
-    /// `Interpreter::set_stress_install`): after every install's commit,
-    /// every cache entry is checked against a fresh lookup
-    /// (`Mutator::verify_caches_against_lookups`). On the mutator, since
-    /// the commit runs inside a mirror leaf and reaches nothing else.
-    /// Debug builds only.
+    /// The stress modes: which are on, when each acts and how often it has.
+    pub(crate) stress: crate::stress::Stress,
+    /// Whether the core library's boot is in progress, whose runs are no
+    /// program to the reach record (`record_program`).
     #[cfg(debug_assertions)]
-    pub(crate) stress_install: bool,
+    pub(crate) booting: bool,
 }
 
-/// A host's interpreter: the step state at rest (`World`), and what only
-/// the run loop between steps needs -- whether a run is in progress, and
-/// the stress modes' schedules. Its methods are the host's entries: `enter`
-/// for a step's worth of reading and allocating, and `send`,
-/// `instantiate`, `load_module` and `platform`, which take and answer
-/// roots.
+/// A host's interpreter: the step state at rest (`World`), and what only the
+/// run loop between steps needs, whether a run is in progress first among it.
+/// Its methods are the host's entries: `enter` for a step's worth of reading
+/// and allocating, and `send`, `instantiate`, `load_module` and `platform`,
+/// which take and answer roots.
 pub struct Interpreter {
     world: crate::heap::World,
     /// Whether a host's run of the loop is in progress (`run_from_host`).
     /// Nothing the loop calls can start another -- no decision, native or
     /// continuation runs code from Rust -- and a debug build checks that.
     running: bool,
-    /// The stress mode's schedule, when it is on (`NS_NEXT_STRESS_MOVES`, or
-    /// `set_stress_moves`). Debug builds only.
+    /// Where the remote of the debugger the next collection a safepoint
+    /// serves attaches goes, and whether a scavenge is one
+    /// (`attach_debugger_after_a_collection`,
+    /// `attach_debugger_after_a_scavenge`). Debug builds only.
     #[cfg(debug_assertions)]
-    stress: Option<safepoint::StressMoves>,
-    /// Whether the cache stress mode is on (`NS_NEXT_STRESS_CACHES`, or
-    /// `set_stress_caches`): every safepoint invalidates every inline cache.
-    /// Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_caches: bool,
-    /// The collect stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_COLLECT`, or `set_stress_collect`): a full
-    /// collection at the safepoints its schedule picks, paced like the move
-    /// stress mode since a collection's cost is proportional to the traced
-    /// size too (`docs/design/memory.md`, "The gates the collector needs").
-    /// Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_collect: Option<safepoint::StressSchedule>,
-    /// The scavenge stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_SCAVENGE`, or `set_stress_scavenge`): a check of the
-    /// remembered set and a scavenge at the safepoints its schedule picks,
-    /// paced like the collect stress mode since the check walks the old
-    /// space. Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_scavenge: Option<safepoint::StressSchedule>,
-    /// The suspend stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_SUSPEND`, or `set_stress_suspend`): every
-    /// activation of the run suspended into its frame and the top one
-    /// resumed at the safepoints its schedule picks, so that every program
-    /// runs on from frames as a deoptimized one will. Paced like the
-    /// collect stress mode, since suspending walks the whole run's stack.
-    /// Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_suspend: Option<safepoint::StressSchedule>,
-    /// The zone stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_ZONE`, or `set_stress_zone`): the code zone
-    /// compacted at the safepoints its schedule picks, every body no
-    /// activation runs freed, so that every program runs with its bodies
-    /// freed, compiled again and moved (`jit::zone`). Paced like the
-    /// collect stress mode, since a compaction walks the stack and every
-    /// cell. Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_zone: Option<safepoint::StressSchedule>,
-    /// The pause stress mode's schedule, when it is on
-    /// (`NS_NEXT_STRESS_PAUSE`, or `set_stress_pause`): the run stopped as
-    /// for a debugger's pause at the safepoints its schedule picks, its
-    /// whole stack and every value one level deep read, and continued
-    /// (`debugger::StressReader`). Paced like the collect stress mode,
-    /// since a stop reads the whole run's stack. Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_pause: Option<safepoint::StressSchedule>,
-    /// The pause stress mode's stop an evaluation its reader began left to
-    /// run, kept, as the attached debugger keeps its own
-    /// (`Debugger::stop`), until the safepoint the evaluation's end asks
-    /// for re-enters it (`debugger::StressReader`). Debug builds only.
-    #[cfg(debug_assertions)]
-    pub(crate) stress_stop: Option<crate::debugger::Stop>,
-    /// The evaluations the pause stress mode's reader compiled, kept for
-    /// its later stops in the same bodies
-    /// (`debugger::evaluation::StressCompilations`). Debug builds only.
-    #[cfg(debug_assertions)]
-    pub(crate) stress_compilations: crate::debugger::evaluation::StressCompilations,
-    /// Whether the breakpoint stress mode is on
-    /// (`NS_NEXT_STRESS_BREAKPOINTS`, or `set_stress_breakpoints`): at
-    /// every safepoint, every statement start of each running body not
-    /// patched yet is patched with a breakpoint that never stops
-    /// (`debugger::breakpoints::patch_running_for_stress`). Not paced: a
-    /// body is resolved once, and the walk stops at the first resolved
-    /// before. Debug builds only.
-    #[cfg(debug_assertions)]
-    stress_breakpoints: bool,
-    /// The step stress mode's state, when it is on
-    /// (`NS_NEXT_STRESS_STEP`, or `set_stress_step`): at the safepoints
-    /// its schedule picks, the run stopped and a burst of steps taken from
-    /// there, the stack read at every stop (`debugger::StepStress`).
-    /// Debug builds only.
-    #[cfg(debug_assertions)]
-    pub(crate) stress_step: Option<crate::debugger::StepStress>,
-    /// How many times the cache stress mode has invalidated the caches since
-    /// it was turned on, for a test to pin that it actually ran
-    /// (`cache_invalidations`). Debug builds only.
-    #[cfg(debug_assertions)]
-    cache_invalidations: usize,
+    attach_after_collection: Option<(std::sync::mpsc::Sender<crate::debugger::DebugRemote>, bool)>,
+    /// Whether a test has every safepoint take the full exit of compiled
+    /// frames (`set_every_safepoint_exits`).
+    every_safepoint_exits: bool,
     /// The attached debugger, which the run loop's safepoint serves
     /// (`attach_debugger`, `serve_debugger`); `None` until a host attaches
     /// one, and again once its remote is gone.
@@ -809,11 +781,15 @@ impl Interpreter {
     /// `path`.
     pub(crate) fn bootstrap_on(lowering: Lowering, path: ShippedCodePath) -> Interpreter {
         let mut interpreter = Interpreter::with_kernel(lowering, path);
+        #[cfg(debug_assertions)]
+        interpreter.enter(|mutator| mutator.booting = true);
         interpreter.install_shipped_modules();
+        #[cfg(debug_assertions)]
+        interpreter.enter(|mutator| mutator.booting = false);
         // The boot ends here: a program's run, whose stress schedules
         // count from its own first safepoint, begins.
         #[cfg(debug_assertions)]
-        interpreter.restart_stress_schedules();
+        interpreter.restart_stress();
         interpreter
     }
 
@@ -822,53 +798,26 @@ impl Interpreter {
     /// a test stops here to see what the kernel phase alone built.
     pub(crate) fn with_kernel(lowering: Lowering, path: ShippedCodePath) -> Interpreter {
         crate::reach::record(crate::reach::Reach::Runtime);
-        // Only the debug build's stress modes write to these fields below.
-        #[cfg_attr(
-            not(debug_assertions),
-            allow(
-                unused_mut,
-                reason = "only the debug build's stress modes write to these fields"
-            )
-        )]
+        // A host that means to report it asks first, as `ns-next` does.
+        if let Some(refusal) = crate::stress::stress_variables_refusal() {
+            panic!("{refusal}");
+        }
         let mut interpreter = Interpreter {
             world: crate::heap::World::new(lowering, path),
             running: false,
             #[cfg(debug_assertions)]
-            stress: safepoint::StressMoves::from_env(),
-            #[cfg(debug_assertions)]
-            stress_caches: safepoint::stress_caches_from_env(),
-            #[cfg(debug_assertions)]
-            stress_collect: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_COLLECT"),
-            #[cfg(debug_assertions)]
-            stress_scavenge: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SCAVENGE")
-                .map(|schedule| schedule.with_pacing(safepoint::Pacing::HEAP_WALK)),
-            #[cfg(debug_assertions)]
-            stress_suspend: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SUSPEND"),
-            #[cfg(debug_assertions)]
-            stress_zone: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_ZONE"),
-            #[cfg(debug_assertions)]
-            stress_pause: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_PAUSE"),
-            #[cfg(debug_assertions)]
-            stress_stop: None,
-            #[cfg(debug_assertions)]
-            stress_compilations: crate::debugger::evaluation::StressCompilations::default(),
-            #[cfg(debug_assertions)]
-            stress_breakpoints: safepoint::stress_breakpoints_from_env(),
-            #[cfg(debug_assertions)]
-            stress_step: crate::debugger::StepStress::from_env(),
-            #[cfg(debug_assertions)]
-            cache_invalidations: 0,
+            attach_after_collection: None,
+            every_safepoint_exits: false,
             debugger: None,
             debugger_arming: crate::debugger::Arming::default(),
         };
         #[cfg(debug_assertions)]
         {
             interpreter.hold_safepoints_for_stress();
-            interpreter.set_stress_install(safepoint::stress_install_from_env());
-            // The collect stress mode slides the site ranges at every
+            // The stress mode `COLLECT_HEAP` slides the site ranges at every
             // collection that finds one free, so that its collections
             // exercise every slide (`InlineCaches::plan_slide`).
-            let eager_slides = interpreter.stress_collect.is_some();
+            let eager_slides = interpreter.world.stress().heap.collect_heap.is_some();
             interpreter.world.set_eager_slides(eager_slides);
             interpreter.shrink_pairs_for_stress();
             // A fixture run small enough that every insert contends for the
@@ -887,6 +836,10 @@ impl Interpreter {
         // harmless: the kernel phase runs the same code through the same
         // safepoints on either boot path, so its schedules stand alike.
         interpreter.install_kernel();
+        // Until `bootstrap_on` goes on with the boot: what a test runs on the
+        // kernel alone is a program of its own.
+        #[cfg(debug_assertions)]
+        interpreter.enter(|mutator| mutator.booting = false);
         // Every class object has its metaclass from here on, and each one
         // made later is judged as it is made (`Mutator::new_class_object`).
         interpreter.enter(|mutator| mutator.judge_every_class_object());
@@ -1114,11 +1067,16 @@ impl Interpreter {
     /// the run's activations held stays in the heap's table, where it
     /// would keep what it names alive. And no nested class's creation
     /// outlives the run that began it.
-    fn run_from_host(&mut self, start: HostStart, depth: usize) -> HostResult {
+    pub(crate) fn run_from_host(&mut self, start: HostStart, depth: usize) -> HostResult {
         debug_assert!(
             !self.running,
             "internal: the run loop was re-entered from Rust"
         );
+        // Whatever was started, one a decision alone finished included: a
+        // test whose record misses a program is lost from the gates' stress
+        // runs, and one recorded in doubt only runs there.
+        #[cfg(debug_assertions)]
+        self.enter_in_run(|mutator| mutator.record_program());
         let result = match start {
             HostStart::Finished(result) => result,
             HostStart::Run(activation) => {
@@ -1130,7 +1088,7 @@ impl Interpreter {
                 // activation at its first statement start
                 // (`Interpreter::serve_before_run`), as a step the run
                 // before left in progress goes on from it, for a debugger
-                // or the step stress mode.
+                // or the stress mode `STEP_DEBUGGER`.
                 if self.has_agent() {
                     self.serve_before_run();
                 }
@@ -1139,14 +1097,15 @@ impl Interpreter {
                 self.running = false;
                 // An evaluation's end asks for the safepoint that re-enters
                 // the stop kept for it before the frame below runs again, so
-                // no run ends with the pause stress mode's stop still kept.
+                // no run ends with `PAUSE_DEBUGGER`'s stop still kept.
                 #[cfg(debug_assertions)]
                 debug_assert!(
-                    self.stress_stop.is_none(),
-                    "internal: the pause stress mode's stop outlived its run"
+                    self.stress().kept_stop.is_none(),
+                    "internal: PAUSE_DEBUGGER's stop outlived its run"
                 );
                 self.drop_kept_at_run_end();
                 self.serve_between_runs();
+                self.end_keeping_every_variable();
                 // Every activation of the run has been popped, so whatever
                 // held the reserve is gone: released here rather than left
                 // to the next check to find so. So is the activation a
@@ -1375,8 +1334,9 @@ impl Interpreter {
 
     /// Why the JIT is off though it was wanted, `None` while it runs or
     /// when nothing asked for it (`NS_NEXT_NO_JIT=1`, or a build without a
-    /// JIT): its code zone could not be reserved -- on a Windows before
-    /// 10 version 1803 among others, which the reason names. A host reports
+    /// JIT): a strict shadow stack is in force in this process, or its code
+    /// zone could not be reserved -- on a Windows before 10 version 1803
+    /// among others --, which the reason names. A host reports
     /// it, since the program then runs interpreted, several times slower,
     /// and a measurement must refuse it rather than time the interpreter.
     pub fn jit_unavailable(&self) -> Option<String> {
@@ -1555,13 +1515,13 @@ impl Interpreter {
         }
     }
 
-    /// Compacts the code zone now, between runs, as the zone stress mode
-    /// does at a safepoint where it spares optimized code: every body no
-    /// activation runs freed but those with optimized code, which slide
-    /// into the room the others left. Unlike `compact_jit_zone`, which
-    /// frees nothing while a quarter of the zone is free, it moves what
-    /// it spares whenever a freed body lay below it. A test hook, in
-    /// debug builds, where the zone stress mode exists.
+    /// Compacts the code zone now, between runs, as the stress mode
+    /// `COMPACT_CODE` does at a safepoint where it spares optimized code: every
+    /// body no activation runs freed but those with optimized code, which slide
+    /// into the room the others left. Unlike `compact_jit_zone`, which frees
+    /// nothing while a quarter of the zone is free, it moves what it spares
+    /// whenever a freed body lay below it. A test hook, in debug builds, where
+    /// the stress mode `COMPACT_CODE` exists.
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn compact_jit_zone_sparing_optimized(&mut self) {
@@ -1732,87 +1692,6 @@ impl Interpreter {
         })
     }
 
-    /// Turns the JIT stress mode (`NS_NEXT_STRESS_JIT`) on or off for this
-    /// interpreter: every body compiled at its first entry, installed and
-    /// entered at every send, push and frame returned to -- one that exits
-    /// at once among them -- and never abandoned. A test hook, set before the code it is meant
-    /// for runs.
-    #[doc(hidden)]
-    pub fn set_jit_stress(&mut self, stress: bool) {
-        self.enter(|mutator| mutator.jit.set_stress(stress));
-    }
-
-    /// Turns the optimize stress mode (`NS_NEXT_STRESS_OPTIMIZE`) on or
-    /// off for this interpreter: every body compiled at its first entry or
-    /// interpreted backward jump, and every budget armed at 0 -- the ones
-    /// armed already, whatever `set_optimization_budget` set, among them
-    /// -- so that a body's first spend requests its optimization; off,
-    /// the budget set before, and the deopt stress mode off with it. A
-    /// test hook, set before the code it is meant for runs.
-    #[doc(hidden)]
-    pub fn set_optimize_stress(&mut self, stress: bool) {
-        self.enter(|mutator| {
-            let budget = mutator.jit.set_optimize_stress(stress);
-            #[cfg(ns_jit)]
-            crate::jit::rearm_all_budgets(mutator, budget);
-            #[cfg(not(ns_jit))]
-            let _ = budget;
-        });
-    }
-
-    /// Turns the deopt stress mode (`NS_NEXT_STRESS_DEOPT`) on or off for
-    /// this interpreter: on, with the optimize stress mode, the optimized
-    /// code compiled from now on leaving at every n-th interrupt point it
-    /// passes, n set afresh at every safepoint, rotating over the
-    /// Fibonacci numbers from 1 to 987; off, the optimize stress mode left
-    /// on. A test hook, set
-    /// before the code it is meant for runs.
-    #[doc(hidden)]
-    pub fn set_deopt_stress(&mut self, stress: bool) {
-        self.enter(|mutator| {
-            let budget = mutator.jit.set_deopt_stress(stress);
-            #[cfg(ns_jit)]
-            crate::jit::rearm_all_budgets(mutator, budget);
-            #[cfg(not(ns_jit))]
-            let _ = budget;
-        });
-    }
-
-    /// Turns the invalidate stress mode (`NS_NEXT_STRESS_INVALIDATE`) on
-    /// or off for this interpreter: on, with the optimize stress mode, the
-    /// optimized code compiled from now on leaves for a safepoint at every
-    /// tenth interrupt point it passes, which frees the copies of every
-    /// body but those backing off before it installs what was requested
-    /// since; off, the optimize stress mode left on. A test hook, set
-    /// before the code it is meant for runs.
-    #[doc(hidden)]
-    pub fn set_invalidate_stress(&mut self, stress: bool) {
-        self.enter(|mutator| {
-            let budget = mutator.jit.set_invalidate_stress(stress);
-            #[cfg(ns_jit)]
-            crate::jit::rearm_all_budgets(mutator, budget);
-            #[cfg(not(ns_jit))]
-            let _ = budget;
-        });
-    }
-
-    /// Turns the switch stress mode (`NS_NEXT_STRESS_SWITCH`) on or off for
-    /// this interpreter: on, with the optimize stress mode, the budget of
-    /// every body with an optimized copy installed is kept armed at 0, so
-    /// that every frame of its baseline code leaves at its next backward
-    /// jump for a switch into the copy; off, the optimize stress mode left
-    /// on. A test hook, set before the code it is meant for runs.
-    #[doc(hidden)]
-    pub fn set_switch_stress(&mut self, stress: bool) {
-        self.enter(|mutator| {
-            let budget = mutator.jit.set_switch_stress(stress);
-            #[cfg(ns_jit)]
-            crate::jit::rearm_all_budgets(mutator, budget);
-            #[cfg(not(ns_jit))]
-            let _ = budget;
-        });
-    }
-
     /// Lets a frame interpreted at a loop's backward jump switch into an
     /// optimized copy there (on by default), or never: off, a frame of a
     /// body whose copy is installed goes on in its baseline code until its
@@ -1854,11 +1733,8 @@ impl Interpreter {
     #[doc(hidden)]
     pub fn set_optimization_budget(&mut self, budget: i64) {
         self.enter(|mutator| {
-            let armed = mutator.jit.set_optimization_budget(budget);
-            #[cfg(ns_jit)]
+            let armed = mutator.jit.set_optimization_budget(budget, &mutator.stress);
             crate::jit::rearm_all_budgets(mutator, armed);
-            #[cfg(not(ns_jit))]
-            let _ = armed;
         });
     }
 
@@ -1885,6 +1761,14 @@ impl Interpreter {
     /// measurement and a retention test both read.
     pub fn heap_statistics(&self) -> crate::HeapStatistics {
         self.world.heap_statistics()
+    }
+
+    /// Whether every variable is kept to its method's end rather than to
+    /// its last read (`r[runtime.memory.variable-lifetime]`): from
+    /// `attach_debugger` to the end of the run in which the debugger went.
+    /// No stress mode sets it.
+    pub fn keeps_every_variable(&self) -> bool {
+        self.world.keeps_every_variable()
     }
 
     /// The collector's counts and pauses since the process started, plus the
@@ -1966,6 +1850,13 @@ impl Interpreter {
         self.enter(|mutator| mutator.last_unhandled_stack.clone())
     }
 
+    /// The lines of `stack_trace` whose activations waited in machine code for
+    /// their callees, innermost first. A test hook, as that one is.
+    #[doc(hidden)]
+    pub fn compiled_frames_of_the_stack_trace(&mut self) -> Vec<String> {
+        self.enter(|mutator| mutator.last_unhandled_compiled.clone())
+    }
+
     /// How many of the exceptions `resume_unhandled_exceptions` asked for
     /// are still to be resumed. A test hook, as that one is.
     #[doc(hidden)]
@@ -1975,28 +1866,19 @@ impl Interpreter {
 }
 
 #[cfg(debug_assertions)]
-impl Interpreter {
-    /// Turns the cache stress mode on or off for this interpreter, whatever
-    /// `NS_NEXT_STRESS_CACHES` says. For tests. Keeps the safepoint request
-    /// set while any other stress mode is on (`hold_safepoints_for_stress`).
-    pub fn set_stress_caches(&mut self, enabled: bool) {
-        self.stress_caches = enabled;
-        self.hold_safepoints_for_stress();
-    }
-
-    /// Turns the install stress mode on or off for this interpreter,
-    /// whatever `NS_NEXT_STRESS_INSTALL` says: after every install's
-    /// commit, every cache entry checked against a fresh lookup and a
-    /// difference a panic. For tests. It holds no safepoint: the check
-    /// runs inside the install's leaf.
-    pub fn set_stress_install(&mut self, enabled: bool) {
-        self.enter(|mutator| mutator.stress_install = enabled);
-    }
-
-    /// How many times the cache stress mode has invalidated the caches since
-    /// it was turned on or the boot ended; 0 while it is off.
-    pub fn cache_invalidations(&self) -> usize {
-        self.cache_invalidations
+impl Mutator<'_> {
+    /// Tells the reach record that a program runs, unless the core library's
+    /// boot does (`crate::reach`): at every host run, and in this crate's
+    /// unit tests also at every entry into machine code through
+    /// `jit::enter_block` and every safepoint, where the stress modes act and
+    /// which only those tests reach without a run. Machine code a test runs on
+    /// a frame of its own making, with no interpreter behind it
+    /// (`jit::stubs::testing`), records nothing: of the modes only
+    /// `EXIT_LOOPS` reaches it, through what the macro assembler emits.
+    pub(crate) fn record_program(&self) {
+        if !self.booting {
+            crate::reach::record(crate::reach::Reach::Program);
+        }
     }
 }
 
@@ -2258,14 +2140,12 @@ impl<'gc> Mutator<'gc> {
         arguments: Arguments<'_, 'gc>,
         temporaries: usize,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        self.push_placed(header, arguments, None, temporaries)
+        self.push_placed(header, arguments, Place::AboveTheWindow, temporaries)
     }
 
-    /// `push`, or for a send's own callee `push_on_slots`: `slots` is the
-    /// first of the send's argument slots in its sender's window when the
-    /// activation takes the run loop's send's own arguments, `arguments`
-    /// then its window, and `None` for every other push, which lands above
-    /// the sender's whole window.
+    /// `push`, or for a send's own callee `push_on_slots`, or for a callee of
+    /// a compiled frame that stands `Heap::push_above_standing`, as `place`
+    /// says.
     ///
     /// The header is lent to the push, never moved, and handed on whole
     /// only to a refusal's cold path (`push_refused`): moved through the
@@ -2277,16 +2157,24 @@ impl<'gc> Mutator<'gc> {
         &mut self,
         mut header: ActivationHeader<'gc>,
         arguments: Arguments<'_, 'gc>,
-        slots: Option<u16>,
+        place: Place,
         temporaries: usize,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        let pushed = match (arguments, slots) {
-            (Arguments::Slots(window), Some(argument_base)) => {
+        let pushed = match (arguments, place) {
+            (Arguments::Slots(window), Place::OnSlots(argument_base)) => {
                 self.push_on_slots(&mut header, window, argument_base, temporaries)
+            }
+            #[cfg(ns_jit)]
+            (_, Place::AboveStanding { registers, placed }) => {
+                let values = match arguments {
+                    Arguments::Values(values) if !placed => Some(*values),
+                    _ => None,
+                };
+                return self.push_above_standing(&header, registers, values, temporaries);
             }
             _ => {
                 debug_assert!(
-                    slots.is_none(),
+                    place == Place::AboveTheWindow,
                     "internal: a send's own callee is handed the send's window"
                 );
                 self.push_above(&mut header, arguments, temporaries)
@@ -2460,6 +2348,7 @@ impl<'gc> Mutator<'gc> {
     #[inline(never)]
     fn refuse_exhausted_push(&mut self, header: Box<ActivationHeader<'gc>>) -> Signal<'gc> {
         if self.depth_reserve_held() {
+            crate::jit::held::read_all(self);
             Signal::Terminate(Box::new(self.overrun_of_the_reserve(&header)))
         } else {
             recursion_too_deep(&header)
@@ -2503,6 +2392,7 @@ impl<'gc> Mutator<'gc> {
                     self.push_into_the_stack_reserve(exhausted.header, arguments, temporaries)
                 });
         } else {
+            crate::jit::held::read_all(self);
             Signal::Terminate(Box::new(self.overrun_of_the_reserve(&header)))
         };
         // A refused activation never runs, and no continuation begins
@@ -2544,18 +2434,16 @@ impl<'gc> Mutator<'gc> {
     /// The activation directly above the running activation of `frame`,
     /// the one it sent to: the next stack frame while the frame is married;
     /// while it is suspended, the one a walk from the top of the stack meets
-    /// just before it (`WalkedActivation::sender`), which reifies nothing.
-    fn activation_above_frame(&self, frame: FrameReference<'gc>) -> Option<WalkedActivation<'gc>> {
-        if let Some(activation) = self.heap.frame_activation(frame) {
-            return self
-                .heap
-                .activation_above(activation)
-                .map(WalkedActivation::Live);
+    /// just before it (`ScopeCursor::sender`), which reifies nothing.
+    fn activation_above_frame(&mut self, frame: FrameReference<'gc>) -> Option<ScopeCursor<'gc>> {
+        if self.heap.physical_frame_of_frame(frame).is_some() {
+            return crate::jit::held::scope_above(self, frame);
         }
+        crate::jit::held::read_all(self);
         let mut above = None;
-        let mut current = self.heap.top_activation().map(WalkedActivation::Live);
+        let mut current = ScopeCursor::innermost(&self.heap);
         while let Some(walked) = current {
-            if walked.is_activation_of(&self.heap, frame) {
+            if walked.is_scope_of(&self.heap, frame) {
                 return above;
             }
             above = Some(walked);
@@ -2568,24 +2456,19 @@ impl<'gc> Mutator<'gc> {
     /// the unwinder pushed for a VM error (`Continuation::VmErrorSignalled`),
     /// or the kernel's own `Object>>doesNotUnderstand:` -- §5.5's error, the
     /// VM's as much as any other, though `Kernel.ns` signals it.
-    pub(crate) fn holds_the_depth_reserve(&self, activation: WalkedActivation<'gc>) -> bool {
+    pub(crate) fn holds_the_depth_reserve(&self, activation: ScopeCursor<'gc>) -> bool {
         activation.signals_a_vm_error(&self.heap) || self.is_kernel_does_not_understand(activation)
     }
 
     /// Whether `activation` runs the kernel's `Object>>doesNotUnderstand:`,
     /// not an override of it: the one method of that selector whose current
     /// class is `Object` itself.
-    pub(crate) fn is_kernel_does_not_understand(&self, activation: WalkedActivation<'gc>) -> bool {
+    pub(crate) fn is_kernel_does_not_understand(&self, activation: ScopeCursor<'gc>) -> bool {
         let object = self.builtin_class(BuiltinClass::Object);
-        match activation.kind(&self.heap) {
-            ActivationKind::Method(selector) => {
-                selector == Symbol::DOES_NOT_UNDERSTAND
-                    && activation
-                        .current_class(&self.heap)
-                        .is_some_and(|class| class.same(object))
-            }
-            _ => false,
-        }
+        activation.sent_selector(&self.heap) == Some(Symbol::DOES_NOT_UNDERSTAND)
+            && activation
+                .current_class(&self.heap)
+                .is_some_and(|class| class.same(object))
     }
 
     /// Whether `header` is the kernel's `Object>>doesNotUnderstand:`, about
@@ -2594,11 +2477,17 @@ impl<'gc> Mutator<'gc> {
     /// that makes it held. That activation is the top of the stack, never
     /// suspended, since the push follows the decision with no safepoint
     /// between them: a reserve whose frame is suspended was taken earlier.
+    ///
+    /// Asked for by the pushes past the depth limit or the stack's ordinary
+    /// room alone, which a leaf of machine code never makes: it leaves both to
+    /// the interpreter (`jit::interpreted_calls::call`), once the exit has
+    /// written its frames. So no optimized code runs on the top activation,
+    /// which `Heap::top_activation` would refuse in a debug build.
     fn pushes_the_reserves_does_not_understand(&self, header: &ActivationHeader<'gc>) -> bool {
         let Some(frame) = self.depth_reserve else {
             return false;
         };
-        let Some(sender) = self.heap.frame_activation(frame) else {
+        let Some(sender) = self.heap.physical_frame_of_frame(frame) else {
             return false;
         };
         let object = self.builtin_class(BuiltinClass::Object);
@@ -2609,7 +2498,7 @@ impl<'gc> Mutator<'gc> {
             && self
                 .heap
                 .top_activation()
-                .is_some_and(|top| top.same(sender))
+                .is_some_and(|top| Heap::physical_frame_of(top) == sender)
     }
 
     /// Takes the depth limit's reserve for a `doesNotUnderstand:` about to
@@ -2618,6 +2507,11 @@ impl<'gc> Mutator<'gc> {
     /// the reserve is not held, and the counted depth is within
     /// `DEPTH_RESERVE` of the limit. Called by the decision, which pushes
     /// nothing; the push follows it at once.
+    ///
+    /// A leaf of machine code decides a `doesNotUnderstand:` too, for a callee
+    /// the interpreter runs, but none within the reserve of either limit
+    /// (`jit::interpreted_calls::call`), so that it returns here before the top
+    /// activation is asked for, on which optimized code may run then.
     pub(crate) fn take_depth_reserve_for_does_not_understand(
         &mut self,
         defining_class: ClassReference<'gc>,
@@ -2645,7 +2539,7 @@ impl<'gc> Mutator<'gc> {
     /// together, so that the limit machine code compares a push against is
     /// the one the reserve implies. A `signal` never returns -- it leaves
     /// by an unwind, which pops through `pop_for_unwind`, and that gives the
-    /// reserve back (`release_depth_reserve_if_ended`) the moment it is no
+    /// reserve back (`release_depth_reserve_after`) the moment it is no
     /// longer held -- so the word is the higher limit exactly while the
     /// reserve is held.
     pub(crate) fn set_depth_reserve(&mut self, frame: Option<FrameReference<'gc>>) {
@@ -2661,9 +2555,15 @@ impl<'gc> Mutator<'gc> {
     /// Gives the reserve back as soon as an unwind's pop has ended it, so
     /// that the `DepthLimit` word does not wait for the next slow-path
     /// question (`depth_reserve_held` forgets a reserve it finds ended).
+    /// `arrived` says what the unwind left on top, if it ended with the pop.
     #[inline]
-    fn release_depth_reserve_if_ended(&mut self) {
-        if self.depth_reserve.is_some() {
+    fn release_depth_reserve_after(&mut self, arrived: Option<ArrivedAbove>) {
+        if self.depth_reserve.is_none() {
+            return;
+        }
+        if matches!(arrived, Some(ArrivedAbove::Standing)) {
+            crate::jit::held::with_those_on_top(self, Mutator::depth_reserve_held);
+        } else {
             self.depth_reserve_held();
         }
     }
@@ -2756,7 +2656,13 @@ impl<'gc> Mutator<'gc> {
         sender: Option<ActivationReference>,
         inlinable: bool,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        self.push_step_placed(step, send_arguments, sender, inlinable, None)
+        self.push_step_placed(
+            step,
+            send_arguments,
+            sender,
+            inlinable,
+            Place::AboveTheWindow,
+        )
     }
 
     /// The activation of the superclass clause body `code` on `enclosing`,
@@ -2791,24 +2697,36 @@ impl<'gc> Mutator<'gc> {
         )
     }
 
-    /// `push_step`, an activation that takes the send's own arguments laid
-    /// on the send's slots from register `slots` of the sender's window
-    /// when it is given (`push_placed`): the run loop's sends give it.
+    /// `push_placed` above a compiled frame that stands. Out of line, so that
+    /// no push of the run loop's carries it.
+    #[cfg(ns_jit)]
+    #[inline(never)]
+    fn push_above_standing(
+        &mut self,
+        header: &ActivationHeader<'gc>,
+        registers: crate::heap::walk::StackPosition,
+        values: Option<&[Value<'gc>]>,
+        temporaries: usize,
+    ) -> Result<ActivationReference, Signal<'gc>> {
+        // The caller made sure of the depth, and a push without room is refused:
+        // no cold path may push elsewhere, over the frames that stand.
+        (self.heap)
+            .push_above_standing(header.lent_for_a_call(), registers, values, temporaries)
+            .map_err(|PushRefused| recursion_too_deep(header))
+    }
+
+    /// `push_step`, the activation laid where `place` says
+    /// (`Place::of_arguments`): the run loop's sends give the slots of their
+    /// arguments.
     #[inline(always)]
-    fn push_step_placed(
+    pub(crate) fn push_step_placed(
         &mut self,
         step: Step<'gc>,
         send_arguments: Arguments<'_, 'gc>,
         sender: Option<ActivationReference>,
         inlinable: bool,
-        slots: Option<u16>,
+        place: Place,
     ) -> Result<ActivationReference, Signal<'gc>> {
-        // Only an activation that takes the send's own arguments is the
-        // send's own callee; any other lands above the sender's window.
-        let on_slots = |arguments: &StepArguments<'gc>| match arguments {
-            StepArguments::Send => slots,
-            StepArguments::ControlFlow | StepArguments::Owned(_) => None,
-        };
         match step {
             Step::Value(_) => unreachable!("internal: a value needs no activation"),
             Step::Method {
@@ -2818,7 +2736,7 @@ impl<'gc> Mutator<'gc> {
                 arguments,
                 feedback_base,
             } => {
-                let slots = on_slots(&arguments);
+                let place = place.of_arguments(&arguments);
                 let owned = arguments.owned();
                 let arguments = arguments.window(send_arguments, &owned);
                 check_method_arity(&method, receiver, arguments.len())?;
@@ -2845,7 +2763,7 @@ impl<'gc> Mutator<'gc> {
                         feedback_base,
                     },
                     arguments,
-                    slots,
+                    place,
                     temporaries,
                 )
             }
@@ -2865,7 +2783,7 @@ impl<'gc> Mutator<'gc> {
                     StepArguments::Send => inlinable,
                     StepArguments::Owned(_) => false,
                 };
-                let slots = on_slots(&arguments);
+                let place = place.of_arguments(&arguments);
                 let owned = arguments.owned();
                 let arguments = arguments.window(send_arguments, &owned);
                 let (code, captured_frame, closure_feedback_base) = self
@@ -2911,9 +2829,13 @@ impl<'gc> Mutator<'gc> {
                         .is_some_and(|frame| frame.same(captured_frame))
                 };
                 let counted = !(inlinable && control_flow && created_by_sender(&self.heap));
+                if !counted {
+                    self.heap.note_uncounted();
+                }
                 let receiver = self.heap.frame_receiver(captured_frame);
                 let current_class = self.heap.frame_current_class(captured_frame);
                 let temporaries = code.registers_above_header();
+                let copied_count = code.copied_count;
                 let activation = self.push_placed(
                     ActivationHeader {
                         receiver,
@@ -2926,14 +2848,15 @@ impl<'gc> Mutator<'gc> {
                         feedback_base,
                     },
                     arguments,
-                    slots,
+                    place,
                     temporaries,
                 )?;
                 // The copied values sit between the block's parameters and
                 // its temporaries, so they are written once the register
                 // file exists and before the body runs an instruction
                 // (`docs/design/execution.md`, "Converted representation").
-                self.heap.fill_copied_values(activation, closure);
+                self.heap
+                    .fill_copied_values(activation, closure, copied_count);
                 Ok(activation)
             }
             // A factory, an initializer or a superclass clause is never an
@@ -2944,7 +2867,7 @@ impl<'gc> Mutator<'gc> {
                 code,
                 arguments,
             } => {
-                let slots = on_slots(&arguments);
+                let place = place.of_arguments(&arguments);
                 let owned = arguments.owned();
                 let arguments = arguments.window(send_arguments, &owned);
                 // The entry's arity is its selector's, which the send
@@ -2974,7 +2897,7 @@ impl<'gc> Mutator<'gc> {
                         feedback_base,
                     },
                     arguments,
-                    slots,
+                    place,
                     temporaries,
                 )
             }
@@ -2985,16 +2908,22 @@ impl<'gc> Mutator<'gc> {
                 body,
                 code,
             } => {
-                let slots = on_slots(&arguments);
+                let place = place.of_arguments(&arguments);
                 let owned = arguments.owned();
-                self.push_initializer_placed(
-                    receiver,
-                    level,
-                    arguments.window(send_arguments, &owned),
-                    slots,
-                    body,
-                    code,
-                )
+                let arguments = arguments.window(send_arguments, &owned);
+                match place {
+                    Place::AboveTheWindow => {
+                        self.push_initializer(receiver, level, arguments, body, code)
+                    }
+                    Place::OnSlots(slots) => {
+                        let slots = Some(slots);
+                        self.push_initializer_placed(receiver, level, arguments, slots, body, code)
+                    }
+                    #[cfg(ns_jit)]
+                    Place::AboveStanding { .. } => self.push_initializer_above_standing(
+                        receiver, level, arguments, place, body, code,
+                    ),
+                }
             }
             Step::SuperclassClause(creation) => {
                 let code = nested::clause_code(&creation.nested, creation.clause);
@@ -3111,7 +3040,8 @@ impl<'gc> Mutator<'gc> {
             } => instantiate::factory_registers(code).map(|registers| (*class, registers)),
             _ => None,
         };
-        let pushed = self.push_step_placed(step, send_arguments, sender, inlinable, slots)?;
+        let place = slots.map_or(Place::AboveTheWindow, Place::OnSlots);
+        let pushed = self.push_step_placed(step, send_arguments, sender, inlinable, place)?;
         match factory {
             Some((class, registers)) => {
                 // The factory's own arguments, where its initializer reads
@@ -3228,7 +3158,8 @@ impl<'gc> Mutator<'gc> {
     /// feedback base resolved as the push places and resolves them, and
     /// the body called (`jit::called`). A call the JIT refuses -- the body
     /// compiled into another zone or against another feedback base, too
-    /// little native stack, its prologue's refusal -- is the push's, which
+    /// little room on the thread's stack or on the activation stack, its
+    /// prologue's refusal -- is the push's, which
     /// raises the overflow or grows the stack as for any push; so is every
     /// send that does not name the slots and arguments a call needs.
     /// `Call::Push` names where the push takes the arguments from. A
@@ -3339,6 +3270,9 @@ impl<'gc> Mutator<'gc> {
                 .heap
                 .activation_reified(sender_activation)
                 .is_some_and(|frame| frame.same(captured_frame)));
+        if !counted {
+            self.heap.note_uncounted();
+        }
         let register_base = window.register_base();
         if window.start() != argument_base {
             self.heap.place_in_slots(window, argument_base);
@@ -3380,14 +3314,45 @@ impl<'gc> Mutator<'gc> {
         self.push_initializer_placed(receiver, level, arguments, None, body, code)
     }
 
-    /// `push_initializer`, laid on the send's slots from register `slots`
-    /// when it is given (`push_placed`).
+    /// `push_initializer`, laid on the send's slots from register `slots` when it
+    /// is given (`push_placed`).
     fn push_initializer_placed(
         &mut self,
         receiver: Value<'gc>,
         level: ClassReference<'gc>,
         arguments: Arguments<'_, 'gc>,
         slots: Option<u16>,
+        body: instantiate::InitializerBody,
+        code: Rc<crate::bytecode::CompiledCode>,
+    ) -> Result<ActivationReference, Signal<'gc>> {
+        let place = slots.map_or(Place::AboveTheWindow, Place::OnSlots);
+        self.push_initializer_at(receiver, level, arguments, place, body, code)
+    }
+
+    /// `push_initializer` above a compiled frame that stands, apart from the
+    /// run loop's, which carries nothing of it.
+    #[cfg(ns_jit)]
+    #[inline(never)]
+    fn push_initializer_above_standing(
+        &mut self,
+        receiver: Value<'gc>,
+        level: ClassReference<'gc>,
+        arguments: Arguments<'_, 'gc>,
+        place: Place,
+        body: instantiate::InitializerBody,
+        code: Rc<crate::bytecode::CompiledCode>,
+    ) -> Result<ActivationReference, Signal<'gc>> {
+        self.push_initializer_at(receiver, level, arguments, place, body, code)
+    }
+
+    /// `push_initializer`, laid where `place` says (`push_placed`).
+    #[inline(always)]
+    fn push_initializer_at(
+        &mut self,
+        receiver: Value<'gc>,
+        level: ClassReference<'gc>,
+        arguments: Arguments<'_, 'gc>,
+        place: Place,
         body: instantiate::InitializerBody,
         code: Rc<crate::bytecode::CompiledCode>,
     ) -> Result<ActivationReference, Signal<'gc>> {
@@ -3412,7 +3377,7 @@ impl<'gc> Mutator<'gc> {
                 feedback_base,
             },
             arguments,
-            slots,
+            place,
             temporaries,
         )
     }
@@ -3465,6 +3430,9 @@ impl<'gc> Mutator<'gc> {
             Continuation::ArmingWithheld(_) => {
                 unreachable!("internal: vm::finish makes a withheld arming again itself")
             }
+            Continuation::IntoStanding => {
+                unreachable!("internal: vm::finish enters the frames that stand itself")
+            }
             // A method breakpoint's condition at an exit by an unwind
             // answered: the exit is decided, and the unwind goes on.
             Continuation::ExitEvaluated(pending) => Err(self.exit_evaluated(*pending, value)),
@@ -3510,25 +3478,33 @@ impl<'gc> Mutator<'gc> {
     /// first, as `vm::finish` resumes it for a return, so that the next top
     /// is the activation the unwind goes on with -- whose `ensure:` block it
     /// runs, or which it arrives at -- as if it had been on the stack all
-    /// along. A step in progress learns of the pop (`stepping::popped`),
+    /// along. A step in progress learns of the pop (`stepping::popping`),
     /// told before a resumed sender can take the popped frame's offset;
     /// where a step whose frame the unwind popped goes on is decided once
     /// the unwind stops popping (`breakpoint::unwind_stopped`), so that no
     /// frame it passes is flooded.
     pub(crate) fn pop_for_unwind(&mut self, top: ActivationReference) {
-        self.pop_for_unwind_as::<true>(top);
+        self.pop_for_unwind_as::<true>(top, Passes::None);
     }
 
     /// `pop_for_unwind`, a step in progress told of the pop only when
     /// `FOLLOWED`: an unwind that began with no step in progress and no
     /// method breakpoint set, which nothing it pops can start, leaves the
-    /// test out of every pop (`unwind::unwind`).
-    pub(crate) fn pop_for_unwind_as<const FOLLOWED: bool>(&mut self, top: ActivationReference) {
-        let popped = self.heap.pop_activation(top);
+    /// test out of every pop (`unwind::unwind`). Of compiled frames that stand
+    /// below `top` it takes off those `passes` says, and makes the next, in which
+    /// the unwind goes on, the interpreter's; answers what takes the unwind's
+    /// value where it popped the frame that one ends in too.
+    pub(crate) fn pop_for_unwind_as<const FOLLOWED: bool>(
+        &mut self,
+        top: ActivationReference,
+        passes: Passes,
+    ) -> Option<ArrivedAbove> {
+        let into_standing = self.heap.returns_into_standing(top);
         let stepping = FOLLOWED && self.stepping.is_some();
         if stepping {
-            crate::debugger::stepping::popped(self);
+            crate::debugger::stepping::popping(self, Heap::physical_frame_of(top));
         }
+        let popped = self.heap.pop_activation(top);
         match popped.then {
             Continuation::ReturnToSuspended(suspended) => {
                 let ReturnToSuspended { sender, then } = *suspended;
@@ -3537,7 +3513,48 @@ impl<'gc> Mutator<'gc> {
             }
             then => self.abandon(then),
         }
-        self.release_depth_reserve_if_ended();
+        let arrived = if into_standing {
+            crate::jit::held::uncover(self, passes)
+        } else {
+            None
+        };
+        self.release_depth_reserve_after(arrived);
+        arrived
+    }
+
+    /// Which of the compiled frames that stand an unwind to `target` pops where
+    /// they are: the one place that decides how it ends there. One that
+    /// `returns` a value pops the frame whose own body is the target with the
+    /// others. A target that frame's code inlined needs it rebuilt, since its
+    /// value goes into the middle of that code.
+    pub(crate) fn passes_to(&self, target: Option<FrameReference<'gc>>, returns: bool) -> Passes {
+        let Some(target) = target else {
+            return Passes::DownTo(None);
+        };
+        match self.heap.physical_frame_of_frame(target) {
+            Some(frame) if returns && !self.heap.is_inlined(target) => Passes::Through(frame),
+            frame => Passes::DownTo(frame),
+        }
+    }
+
+    /// Takes up an unwind to `target`, or out of the run without one, which a
+    /// row machine code called ended in, whose compiled frames stand on top of
+    /// the stack: as `pop_for_unwind_as` leaves them that popped a frame above
+    /// them, its answer included, which only one that `returns` a value has.
+    #[cfg(ns_jit)]
+    pub(crate) fn uncover_for_unwind(
+        &mut self,
+        target: Option<FrameReference<'gc>>,
+        returns: bool,
+    ) -> Option<ArrivedAbove> {
+        let passes = if breakpoint::follows_unwinds(self) {
+            Passes::None
+        } else {
+            self.passes_to(target, returns)
+        };
+        let arrived = crate::jit::held::uncover(self, passes);
+        self.release_depth_reserve_after(arrived);
+        arrived
     }
 
     /// Pushes the activation a continuation decided (`resume`), in place of
@@ -3567,14 +3584,14 @@ impl<'gc> Mutator<'gc> {
         self.push_step(step, Arguments::NONE, sender, !replaced_counted)
     }
 
-    /// Whether a `^` aimed at `activation` ends at `activation`: a method's
+    /// Whether a `^` aimed at what `frame` runs ends there: a method's
     /// does, and a superclass clause's or its message's, a `<:` clause's
     /// message included. An initializer catches
     /// none -- a `^` into a running one escapes, the known gap in
     /// `docs/design/execution.md`, "Unwinding" -- and a block's `^`
     /// always targets its home, never the block.
-    pub(crate) fn catches_return(&self, activation: ActivationReference) -> bool {
-        self.heap.activation_runs_method_or_clause(activation)
+    pub(crate) fn catches_return(&self, frame: crate::heap::walk::PhysicalFrame) -> bool {
+        self.heap.runs_method_or_clause(frame)
     }
 
     /// Where a `^` in `activation` returns to. A block returns from its home --
@@ -3618,15 +3635,7 @@ impl<'gc> Mutator<'gc> {
     }
 
     fn builtin_class_for_primitive(&self, value: Value<'gc>) -> ClassReference<'gc> {
-        let kind = match value.kind() {
-            ValueKind::Nil => BuiltinClass::UndefinedObject,
-            ValueKind::Boolean(true) => BuiltinClass::True,
-            ValueKind::Boolean(false) => BuiltinClass::False,
-            ValueKind::SmallInteger(_) => BuiltinClass::Integer,
-            ValueKind::SmallFloat(_) => BuiltinClass::Float,
-            ValueKind::Object(_) => unreachable!("an object carries its own class"),
-        };
-        self.builtin_class(kind)
+        self.builtin_class(BuiltinClass::of_immediate(value))
     }
 
     pub fn new_array(&mut self, elements: Vec<Value<'gc>>) -> ObjectReference<'gc> {
@@ -5182,6 +5191,18 @@ mod tests {
         assert_eq!(std::mem::size_of::<Result<Step, Signal>>(), 56);
     }
 
+    /// Where an entry into machine code left the run loop travels in every
+    /// interpreted send's outcome (`Sent`), so a variant that grows it costs
+    /// each of them a copy: the words of a returned frame, once carried
+    /// here, made a call of a compiled callee 9% slower
+    /// (`Heap::pop_returned`).
+    #[cfg(all(target_pointer_width = "64", not(debug_assertions)))]
+    #[test]
+    fn a_resumption_stays_two_words() {
+        assert_eq!(std::mem::size_of::<crate::jit::Resumption>(), 16);
+        assert_eq!(std::mem::size_of::<super::Sent>(), 24);
+    }
+
     /// The debug-build twin of the pin above, so that a variant that grows a
     /// decision is noticed by the ordinary suite and not only by the release
     /// run the measurement protocol makes. It only notices growth: the
@@ -5242,7 +5263,7 @@ mod tests {
         let mut interpreter = Interpreter::bootstrap();
         interpreter.enter(|mutator| {
             // A fresh allocator: a collection during the boot, which the
-            // collection stress mode makes, frees ids that would be
+            // stress mode `COLLECT_HEAP` makes, frees ids that would be
             // minted first.
             mutator.dispatch_ids = crate::heap::DispatchIdAllocator::new();
             mutator
@@ -5361,12 +5382,13 @@ mod tests {
             )
             .expect("resolve");
             let mut interpreter =
-                crate::heap::with_stack_reservation(1 << 20, || Interpreter::bootstrap_with(lowering));
-            // The suspend stress mode moves the running activations off the
-            // stack into their frame objects, so the reservation would never
-            // fill and the depth limit would refuse the recursion instead.
+                crate::heap::with_stack_reservation(1 << 18, || Interpreter::bootstrap_with(lowering));
+            // The stress mode `SUSPEND_FRAMES` moves the running activations
+            // off the stack into their frame objects, so the reservation would
+            // never fill and the depth limit would refuse the recursion
+            // instead.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_suspend(false);
+            interpreter.set_stress(crate::StressMode::SuspendFrames, false);
             let class = interpreter.load_module(&resolved);
             let deep = expect_ok(interpreter.instantiate(&class, &[]), "Deep new");
             let text = expect_ok(

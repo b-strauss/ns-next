@@ -1,0 +1,106 @@
+/// `keeping` never comes back to the optimized code it is inlined into, since
+/// its `super` send is one the caches never record. It makes a block too, so that
+/// it is sent after all, and what lies past it is built again: there a condition
+/// that is no Boolean keeps a block that names `block`, which finds in the next
+/// turn what the loop assigned since. `through` reaches it by one send more.
+class BlockNamedPastACallee = Object new () (
+  class Base = Object new (
+    |
+      doesNotUnderstand ::= nil.
+    |
+  ) ()
+
+  class Keeper = Object new (
+    |
+      held ::= nil.
+      public total ::= 0.
+    |
+  ) (
+    public ifTrue: action = (
+      held:: action.
+      ^0.
+    )
+
+    public seen: block = (
+      total:: total + (block isNil ifTrue: [1000000] ifFalse: [block value: 1]).
+    )
+
+    public runKept = (
+      held isNil ifFalse: [held value].
+    )
+  )
+
+  class Counter = Base new () (
+    pass: block = (
+      ^block.
+    )
+
+    keeping = (
+      self pass: [2].
+      super unknown.
+      ^1.
+    )
+
+    through = (
+      ^self keeping.
+    )
+
+    public directly: count = (
+      |
+        keeper = Keeper new.
+        block ::= nil.
+        sum ::= 0.
+        index ::= 0.
+        condition ::= nil.
+      |
+      [index < count] whileTrue: [
+        block:: [:value | value + 1].
+        sum:: sum + (block value: 1).
+        keeper runKept.
+        block:: nil.
+        self keeping.
+        condition:: index = 1 ifTrue: [keeper] ifFalse: [false].
+        condition ifTrue: [keeper seen: block].
+        index:: index + 1.
+      ].
+      ^{sum. keeper total}.
+    )
+
+    public indirectly: count = (
+      |
+        keeper = Keeper new.
+        block ::= nil.
+        sum ::= 0.
+        index ::= 0.
+        condition ::= nil.
+      |
+      [index < count] whileTrue: [
+        block:: [:value | value + 1].
+        sum:: sum + (block value: 1).
+        keeper runKept.
+        block:: nil.
+        self through.
+        condition:: index = 1 ifTrue: [keeper] ifFalse: [false].
+        condition ifTrue: [keeper seen: block].
+        index:: index + 1.
+      ].
+      ^{sum. keeper total}.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      counter = Counter new.
+      answers
+    |
+    400 timesRepeat: [answers:: {counter directly: 100. counter indirectly: 100}].
+    answers do: [:answer |
+      transcript
+          show: (answer at: 1) printString;
+          show: ' ';
+          show: (answer at: 2) printString;
+          newLine.
+    ].
+  )
+)

@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.unguarded-slot-reads-verified"]
+stress_modes = ["OPTIMIZE_EARLY", "DISCARD_OPTIMIZED", "VERIFY_CACHES"]
 stdout = '''
 420000
 14000

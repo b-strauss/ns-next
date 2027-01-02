@@ -63,9 +63,9 @@ first.
 | Doc comments: a block of `///` lines coloured and rendered in place as Markdown, a hover with a declaration's signature and doc comment, Java-style tags (`@param`, `@answers`, `@signals`, `@see`, `@factory`, `{@summary}`) as sections with the server's warnings, and the whole core library documented with them | Complete | 2026-11-01 | [doc-comment-tags](superpowers/plans/2026-11-01-1608-doc-comment-tags.md) |
 | Identity and equality documented: the contract of `==`, `=`, `hash` and `identityHash` at `Object`, what a value's identity is, and every class's own | Complete | 2026-11-01 | — |
 | `Float nan`, `Float infinity` and `Float negativeInfinity`, and why a NaN equals a NaN written out with the options weighed | Complete | 2026-11-01 | — |
-| Road step 9 (M6) — an optimizing JIT: designed in ten stages; stage 1, the foundation without speculation -- the budget baseline code spends, the snapshot, the SSA graph, linear scan between interrupt points with every value written back before each, the code through the baseline's templates, installed beside baseline code at a safepoint, abandonment, the optimize and deopt stress modes; stage 2, speculation -- copies per receiver and entered application, the dispatching entry, own slots at fixed offsets, guards and traps, versions and the refusal for good, the invalidation of stale copies, the invalidate stress mode; stage 3, inlining -- the snapshot tree and the plan, type-cases, callees always inlined, inlined scopes at the interpreter's positions, blocks with their home and their elimination, the exit that writes the scopes, the recompilee walk, the way back in at a poll, the copies' dependencies | In progress | 2026-11-06 (stage 1), 2026-11-07 (stage 2), 2026-11-09 (stage 3) | [optimizing-jit-foundation](superpowers/plans/2026-11-05-1026-optimizing-jit-foundation.md), [optimizing-jit-speculation](superpowers/plans/2026-11-06-1151-optimizing-jit-speculation.md), [optimizing-jit-inlining](superpowers/plans/2026-11-07-1457-optimizing-jit-inlining.md) |
+| Road step 9 (M6) — an optimizing JIT: designed in ten stages; stage 1, the foundation without speculation -- the budget baseline code spends, the snapshot, the SSA graph, linear scan between interrupt points with every value written back before each, the code through the baseline's templates, installed beside baseline code at a safepoint, abandonment, the stress modes `OPTIMIZE_EARLY` and `FORCE_DEOPTS`; stage 2, speculation -- copies per receiver and entered application, the dispatching entry, own slots at fixed offsets, guards and traps, versions and the refusal for good, the invalidation of stale copies, the stress mode `DISCARD_OPTIMIZED`; stage 3, inlining -- the snapshot tree and the plan, type-cases, callees always inlined, inlined scopes at the interpreter's positions, blocks with their home and their elimination, the exit that writes the scopes, the recompilee walk, the way back in at a poll, the copies' dependencies | In progress | 2026-11-06 (stage 1), 2026-11-07 (stage 2), 2026-11-09 (stage 3) | [optimizing-jit-foundation](superpowers/plans/2026-11-05-1026-optimizing-jit-foundation.md), [optimizing-jit-speculation](superpowers/plans/2026-11-06-1151-optimizing-jit-speculation.md), [optimizing-jit-inlining](superpowers/plans/2026-11-07-1457-optimizing-jit-inlining.md) |
 | Python counterparts of the Are We Fast Yet benchmarks, the three ports aligned on the SOM class library, Python in the `benchmarks` gate and the gate image, and ns-next measured against Java and CPython as the baseline | Complete | 2026-11-10 | — |
-| The debugger: designed in seventeen decisions and six stages; stage 1, the debugging API at the safepoint -- a remote that pauses the program from another thread wherever it runs, the poll words as atomics and the request word as a set of bits, one arming lock per interpreter, the commands served while running, the stop that deoptimizes an optimized poll, the stack and values read at it, continue and terminate, the pause stress mode; stage 2, the metadata -- selector spans in the syntax tree, both lowerers collecting statement starts, sends and variables over a block's whole lexical chain, a declaration's level compiled again and paired by its code, the weak per-body cache, frames named and placed with named variables, the oracle over every golden and shipped body; stage 3, breakpoints and stepping -- slots patched in place with their originals beside them, line breakpoints pending until their module is built and set again at an install, the machine code a patch frees and the fast path it switches off, step over, into and out by one-shot breakpoints and a held request, the step filters, a step whose frame leaves otherwise going on as a step into, the value of the last call, named by its call, run to cursor, method breakpoints, exception breakpoints and `halt`, the breakpoint and step stress modes; stage 4, the debugger in the IDE -- `ns-next run` and `load` with `--debug` behind a token and `--debug-connect`, the DAP agent in `ns-cli` over the remote's two halves, hit counts counted by the VM, a module's text by revision, the language server's breakable lines, the agent's writes through a writer thread of each connection's, every write and frame bounded, and the plugin's DAP client, `XDebugProcess`, which trusts only the process it started, by its PID and a one-time secret, and line, method and exception breakpoints; then four bugs the user met in the IDE fixed -- Debug at the play button, an instance's fields named by their slots, a step out of a block leaving the send that took it, a step passing over the factory and going on in the program's next host run; then the header stops and the core library in the IDE; then the returned value named by its call and the step filters chosen per project; stage 5, evaluation and what rests on it -- an expression compiled as a block standing at a stopped frame's program counter and pushed above it, its depth reserve and its abort, setting a variable and the refusal of one a block may have copied, conditions and logpoints decided where the hit is counted, restart frame and force return through the one unwinder, smart step into, marks, the memory view and the shipped frames folded, in the VM, the DAP agent and the plugin, and `ns-next mcp`, through which an agent debugs a program | In progress | 2026-11-11 (stage 1), 2026-11-12 (stage 2), 2026-11-13 (stage 3), 2026-11-14 (stage 4), 2026-11-15 (the IDE fixes, the header stops, the returned value's name), 2026-11-17 (stage 5) | [debugger-stage-1](superpowers/plans/2026-11-10-2318-debugger-stage-1.md), [debugger-stage-2](superpowers/plans/2026-11-12-0030-debugger-stage-2.md), [debugger-stage-3](superpowers/plans/2026-11-12-2359-debugger-stage-3.md), [debugger-stage-4](superpowers/plans/2026-11-14-1235-debugger-stage-4.md), [debugger-header-stops](superpowers/plans/2026-11-15-1326-debugger-header-stops.md), [debugger-stage-5](superpowers/plans/2026-11-16-2110-debugger-stage-5.md) |
+| The debugger: designed in seventeen decisions and six stages; stage 1, the debugging API at the safepoint -- a remote that pauses the program from another thread wherever it runs, the poll words as atomics and the request word as a set of bits, one arming lock per interpreter, the commands served while running, the stop that deoptimizes an optimized poll, the stack and values read at it, continue and terminate, the stress mode `PAUSE_DEBUGGER`; stage 2, the metadata -- selector spans in the syntax tree, both lowerers collecting statement starts, sends and variables over a block's whole lexical chain, a declaration's level compiled again and paired by its code, the weak per-body cache, frames named and placed with named variables, the oracle over every golden and shipped body; stage 3, breakpoints and stepping -- slots patched in place with their originals beside them, line breakpoints pending until their module is built and set again at an install, the machine code a patch frees and the fast path it switches off, step over, into and out by one-shot breakpoints and a held request, the step filters, a step whose frame leaves otherwise going on as a step into, the value of the last call, named by its call, run to cursor, method breakpoints, exception breakpoints and `halt`, the stress modes `PATCH_STATEMENTS` and `STEP_DEBUGGER`; stage 4, the debugger in the IDE -- `ns-next run` and `load` with `--debug` behind a token and `--debug-connect`, the DAP agent in `ns-cli` over the remote's two halves, hit counts counted by the VM, a module's text by revision, the language server's breakable lines, the agent's writes through a writer thread of each connection's, every write and frame bounded, and the plugin's DAP client, `XDebugProcess`, which trusts only the process it started, by its PID and a one-time secret, and line, method and exception breakpoints; then four bugs the user met in the IDE fixed -- Debug at the play button, an instance's fields named by their slots, a step out of a block leaving the send that took it, a step passing over the factory and going on in the program's next host run; then the header stops and the core library in the IDE; then the returned value named by its call and the step filters chosen per project; stage 5, evaluation and what rests on it -- an expression compiled as a block standing at a stopped frame's program counter and pushed above it, its depth reserve and its abort, setting a variable and the refusal of one a block may have copied, conditions and logpoints decided where the hit is counted, restart frame and force return through the one unwinder, smart step into, marks, the memory view and the shipped frames folded, in the VM, the DAP agent and the plugin, and `ns-next mcp`, through which an agent debugs a program | In progress | 2026-11-11 (stage 1), 2026-11-12 (stage 2), 2026-11-13 (stage 3), 2026-11-14 (stage 4), 2026-11-15 (the IDE fixes, the header stops, the returned value's name), 2026-11-17 (stage 5) | [debugger-stage-1](superpowers/plans/2026-11-10-2318-debugger-stage-1.md), [debugger-stage-2](superpowers/plans/2026-11-12-0030-debugger-stage-2.md), [debugger-stage-3](superpowers/plans/2026-11-12-2359-debugger-stage-3.md), [debugger-stage-4](superpowers/plans/2026-11-14-1235-debugger-stage-4.md), [debugger-header-stops](superpowers/plans/2026-11-15-1326-debugger-header-stops.md), [debugger-stage-5](superpowers/plans/2026-11-16-2110-debugger-stage-5.md) |
 | Rust 1.100.0 and edition 2024 -- the toolchain, the edition and resolver 3, the migration on every target, the formatting in style edition 2024, let chains and the APIs 1.99 and 1.100 added, the leaf dispatcher kept free of heavy leaves under LLVM 23 | Complete | 2026-11-16 | [toolchain-and-edition](superpowers/plans/2026-11-16-0025-toolchain-and-edition.md) |
 
 | The developer tool: designed in thirty-five decisions and four stages; stage 1, tracing -- typed events with their reasons in seven categories (`ns_runtime::trace_events`), delivered to a sink the host installs, `ns-next run --trace` and `--trace-filter`, one line each on standard error, the tools' one name grammar in `ns-runtime` (`tool_names`), `debug_start`'s `trace`; stage 2, printing code -- listings in the trace's queue of every body's bytecode when its mixin is made, every install's machine code annotated by the macro assembler on request, its bytes unchanged, and every optimizing compile's inlining plan with its outcome, `ns-next run --print-bytecode`, `--print-code`, `--print-inlining` and `--print-filter`, machine code decoded by `iced-x86` and `yaxpeax-arm` in `ns-cli`, a stopped frame's code through `Command::FrameCode`, `nsNext/frameCode` and `debug_code`; stage 3, the IDE -- bodies numbered and described with their source positions, `ns-next run --trace-file`'s typed JSON lines, the analyzer's `newspeak/methodNames` and `newspeak/moduleIdentity`, and in the plugin the "Developer Tool" tab, watched methods, the "Newspeak JIT" tool window (Methods, Events, Code, Inlining), gutter state icons, inlay hints at the sends, code editor tabs linked to the source and Show Frame Code; then what the user met in the IDE -- closable run tabs that drop their data, the Code tab shown at once, its chooser's labels whole, its scroll with the editor in both directions on request, the frame's line coloured as the execution point, and a restored line breakpoint that keeps its properties; then what a run keeps -- its machine-code listings and plans as places in the trace file, read back when a view shows one, and a rerun replacing its configuration's ended, unpinned tab under the same executor, as the Run window does | Partial (stages 1 to 3 of 4) | 2026-11-21 | [developer-tool-stage-1-tracing](superpowers/plans/2026-11-18-2153-developer-tool-stage-1-tracing.md), [developer-tool-stage-2-printing-code](superpowers/plans/2026-11-20-1634-developer-tool-stage-2-printing-code.md), [developer-tool-stage-3-the-ide](superpowers/plans/2026-11-21-0145-developer-tool-stage-3-the-ide.md) |
@@ -82,20 +82,20 @@ first.
 | The unary `whileTrue` and `whileFalse` and `repeat` on a block literal inlined by both lowerings as `whileTrue:` is (`control_flow::recognize`, `lower_while`, `Body::while_loop`), `repeat` a loop without a condition, so that a `^` in its block is the method's own return, as the canonical compiler's `isInlineableLoop:` inlines them | Complete | 2026-11-26 | -- |
 | The specification's image format -- the encodings, the header, the sections, the tags of fourteen spaces and the structure, the rules the decoder checks on an image, the bounds of a load and the operations *LoadImage* and *WriteImage*, all normative, written into `docs/spec/image-format.md`, the tags and the structure held to the code by tests and every refusal of the writer stated with its text; the decoder refuses a send and a method record whose argument count is not their selector's | Complete | 2026-11-26 | [specification-image-format](superpowers/plans/2026-11-26-1643-specification-image-format.md) |
 | The specification's VM invariants -- 227 `vm.*` rules in eight sections after the terms they are stated in, written into `docs/spec/vm-invariants.md`, each with a `Protects:` line reaching a rule of the first four parts and named by tests, by a detector of the chapter's table or by an `Undetected:` line; `cargo xtask spec` checks them, the table of detectors against the stress gate's modes and the pointers of `CLAUDE.md`, of the documents of `docs/` and of the design documents, which point at a rule by its rule line in a code span | Complete | 2026-11-27 | [specification-vm-invariants](superpowers/plans/2026-11-27-0004-specification-vm-invariants.md) |
-| The complete install, batch A of hot swap -- several builders installed as one (`installAtomically:`) through three VM-mirror leaves, prepare, evaluate a clause and commit, an install epoch and a prepared install cached without a handle; a superclass change evaluating its new clauses for every class object the program reaches, in the order of their creation stamps, and re-parenting each in place; every class object of one layout of twelve fields, so that a declaration gains or loses its body in place; nested classes added, replaced and removed, a removed one living on obsolete, freed on its own and carried by an image as an obsolete tree; renames, access changes and a module's identity changed in place; `ClassDeclarationBuilder fromSource:` declaring a module without a path (`ORIGIN_NONE`); the invalidation scoped to the entries and optimized copies naming a re-applied application, checked by the sixteenth stress mode, `INSTALL` | Complete | 2026-11-27 | [complete-install](superpowers/plans/2026-11-27-1554-complete-install.md) |
+| The complete install, batch A of hot swap -- several builders installed as one (`installAtomically:`) through three VM-mirror leaves, prepare, evaluate a clause and commit, an install epoch and a prepared install cached without a handle; a superclass change evaluating its new clauses for every class object the program reaches, in the order of their creation stamps, and re-parenting each in place; every class object of one layout of twelve fields, so that a declaration gains or loses its body in place; nested classes added, replaced and removed, a removed one living on obsolete, freed on its own and carried by an image as an obsolete tree; renames, access changes and a module's identity changed in place; `ClassDeclarationBuilder fromSource:` declaring a module without a path (`ORIGIN_NONE`); the invalidation scoped to the entries and optimized copies naming a re-applied application, checked by the sixteenth stress mode, `VERIFY_CACHES` | Complete | 2026-11-27 | [complete-install](superpowers/plans/2026-11-27-1554-complete-install.md) |
 | Values under construction -- an instance of a value class marked under construction in its header until its factory's new `CompleteInstance` clears the mark, every question whose answer depends on its state refused, a construction cut short leaving it marked for good; the mark carried by an image as object-body tag 17 and kept or cleared by an install's migration; `nil`, `true` and `false` answering `Value>>=` by identity before the walk; the equality and hash walks of `builtins/value.rs` answering exactly as `valueEquals:`, `behaviorEquals:` and `valueHashOfSlots` would, declining every node whose `=` or `hash` they do not compute themselves, held to the methods by a differential test; a value's hash defined over the first 4096 nodes of its breadth-first unfolding, in the leaf and the method alike | Complete | 2026-11-28 | [half-built-values](superpowers/plans/2026-11-28-1043-half-built-values.md) |
 | The install's value check -- an install predicting every chain it re-applies, asserted against its commit in a debug build, and refusing, atomically, when an object the program reaches would pass as a value without being one, by five routes (a mutable slot, a re-parenting over a non-value slot, an `==` below `Value`, an enclosing object that is no value, a held object that loses value status), a refusal holding only for what the program reaches through a collection and a second commit | Complete | 2026-11-29 | [install-value-check](superpowers/plans/2026-11-29-0123-install-value-check.md) |
-| Faster stress runs -- the runtime's test binaries on mimalloc, a stop laying out and naming each application, class and body once and no layout for an empty range, a step patching and restoring each body once, the move stress mode realigning byte objects as it forwards, a full collection reusing its reclamation buffers and rewriting no object when it slides nothing, and mimalloc taken from its own repository at v3.7.1 | Complete | 2026-11-29 | [faster-stress-runs](superpowers/plans/2026-11-29-1615-faster-stress-runs.md) |
+| Faster stress runs -- the runtime's test binaries on mimalloc, a stop laying out and naming each application, class and body once and no layout for an empty range, a step patching and restoring each body once, the stress mode `MOVE_OBJECTS` realigning byte objects as it forwards, a full collection reusing its reclamation buffers and rewriting no object when it slides nothing, and mimalloc taken from its own repository at v3.7.1 | Complete | 2026-11-29 | [faster-stress-runs](superpowers/plans/2026-11-29-1615-faster-stress-runs.md) |
 | Faster stress runs, round 2 -- the golden harness finding its goldens in one walk and building only the trials a filter selects, vacating the caches writing only the entries that hold something, a stop's tables hashing with the identity hasher, the optimizer's liveness iterating set bits and reaching its fixed point a word at a time with its intervals found once per compile, the resolver finding duplicate names in one pass, the remembered set's and the cells' verifications at a fraction of their cost, a mixin keeping only its declaration's header, and the unreached list measured afresh | Complete | 2026-11-30 | [faster-stress-runs-2](superpowers/plans/2026-11-30-1000-faster-stress-runs-2.md) |
 | The gates in the pull request's CI -- the end-of-batch gates moved from the development machine to the pull request, the suites built once per platform into a nextest archive every stress, image, cache and benchmark job runs from, the stress modes under the optimized lowering at a pull request and under both nightly on Linux, macOS and Windows, one runtime path filter, line tables only in the CI's debug builds, and the plugin's tests building the binaries as the suite does | Complete | 2026-11-30 | [ci-gates](superpowers/plans/2026-11-30-1341-ci-gates.md) |
 | `Message` to Primordial Soup's protocol, from a trial run of its test suites -- `Message` immutable with the primary factory `selector:arguments:`, a String selector its Symbol, arguments in a Collection a new Array and nil `{}`, `Message selector:`; `MessageNotUnderstood receiver:message:`; a message sent with the wrong number of arguments not understood, where a leaf or a slot accessor read or dropped one at exit status 0 (`runtime.message-send`); `IndexedCollection` handed out by `platform kernel` and `platform collections`; no class over a metaclass (`semantics.class.metaclass-not-subclassed`) | Complete | 2026-12-01 | -- |
 | An effect class on every row of the VM mirror, and the editor's hover evaluated checked -- each of the 278 rows pure, heap read, heap write (of what it allocates, its subject or an identity hash), control, reflective, input, output or resource, by one exhaustive match (`builtins/effect.rs`, `vm.mirror.effect-classified`); a checked evaluation, interpreted in the run loop's second instantiation, writing only what it made since its allocation marks, running a leaf by its class, drawing identity hashes from a counter of its own, moving no object, and refused with the change it would make (`interpreter/checked.rs`, `vm.activation.evaluation-checked`); the DAP agent checking an `evaluate` of the context `hover`, the plugin's value hint sending it over the expression the language server's `newspeak/expressionAt` answers | Complete | 2026-12-02 | [mirror-effect-classes](superpowers/plans/2026-12-02-0127-mirror-effect-classes.md) |
 | The profile of what leaves machine code -- the trace's eighth category, `profile`, counting every leaf call, exit and refused push by kind, call site and receiver application, the miss leaf's refusals and the stub that declined told apart, through a second table of counting leaves an entry hands machine code while the category is on, the plain leaves holding nothing of it; every send the interpreter makes counted by what decided it, and every push by its body's state, in a third instantiation of the run loop entered once per host run (`vm::RunMode`: `Plain`, `Checked`, `Counting`); the sums delivered at a host run's end and at every debugger stop, as lines, trace-file records, the MCP server's `profile` and `profile-sites` lists and a method's `profile` part, and the plugin's Profile tab, `counted` send hints and "Show in Profile"; a run without it within noise of one before it, Json within about 1% on a spread across sittings and Richards within about 0.5% on a spread across layouts, each straddling zero, on leaves that are `master`'s instruction for instruction | Complete | 2026-12-03 | [exit-profile](superpowers/plans/2026-12-02-2231-exit-profile.md) |
-| The profile's findings -- the guarded nested-class stub for private and `super` chains; row stubs and optimized nodes for `nil`, `true` and `false`'s `=`, `==`, a Symbol's `=`, the sizes, a String's `at:` and the `SmallInteger` bit operations, `\` and `abs`; the initializer cell, polymorphic up to four records and megamorphic beyond, a record walking the irregular levels it read and verifying the clauses; each String, Symbol, `LargeInteger` and boxed `Float` literal made once in the literal table; blocks with temporaries inlined and split at their fallback paths; the supertype display inline in the application id table's rows; the cage, every region machine code reads at a fixed offset of one aligned reservation at a random base; on-stack replacement into the normal optimized copy at a loop's head, and a reified frame into its copy's optimized twin, compiled from the plan the copy keeps; and an inlined block's temporaries dead outside the stretches each body records, its inlined lifetimes, which the collector's pre-pass nils and the decoder holds every image's reads to -- CD 8.1 times, DeltaBlue 3.6 times and Richards 3.1 times faster, -48.6% on the geometric mean of the Are We Fast Yet programs, nothing slower | Complete | 2026-12-06 | [profile-findings](superpowers/plans/2026-12-03-1000-profile-findings.md) |
+| The profile's findings -- the guarded nested-class stub for private and `super` chains; row stubs and optimized nodes for `nil`, `true` and `false`'s `=`, `==`, a Symbol's `=`, the sizes, a String's `at:` and the `SmallInteger` bit operations, `\` and `abs`; the initializer cell, polymorphic up to four records and megamorphic beyond, a record walking the irregular levels it read and verifying the clauses; each String, Symbol, `LargeInteger` and boxed `Float` literal made once in the literal table; blocks with temporaries inlined and split at their fallback paths; the supertype display inline in the application id table's rows; the cage, every region machine code reads at a fixed offset of one aligned reservation at a random base; on-stack replacement into the normal optimized copy at a loop's head; and an inlined block's temporaries dead outside the stretches each body records, its inlined lifetimes, which the collector's pre-pass nils and the decoder holds every image's reads to -- CD 8.1 times, DeltaBlue 3.6 times and Richards 3.1 times faster, -48.6% on the geometric mean of the Are We Fast Yet programs, nothing slower | Complete | 2026-12-06 | [profile-findings](superpowers/plans/2026-12-03-1000-profile-findings.md) |
 | The open work as issue files -- 408 issue files under `docs/issues/`, each an item of the former open-work list or, issues 404 to 408, one the design documents left open beside it, checked and indexed by `cargo xtask issues`; the road in `docs/ROADMAP.md`; the design documents' planned sections moved into their issues, a design decided with the user but not built staying in its document and naming its issue, each mechanism naming its issues in an `Open:` paragraph; the skills that file, work on and close an issue | Complete | 2026-12-06 | [open-work-as-issue-files](superpowers/plans/2026-12-06-1830-open-work-as-issue-files.md) |
 | The allocating row stubs -- `Array new:` of a size from 0 to 253 and `String`'s `,` of a result of at most 253 words allocated in eden by row stubs, `Array new:` an optimized node too, a builtin class's accessor its class's machine word, a full eden an exit and no trap, and a decline of `Array new:` recorded at its site -- Storage 66.6%, Havlak 13.4%, DeltaBlue 12.9% and CD 6.3% faster | Complete | 2026-12-07 | [allocating-row-stubs](superpowers/plans/2026-12-07-0900-allocating-row-stubs.md) |
 | Copies across a reclamation, and a trap's repeat per copy -- a full collection keeping every application a live optimized copy relied on once the copy's key lives without it, so that a nested class's application, made per enclosing object, keeps its id and the copies that tested it; a trap counted as a repeat only where its own copy trapped before -- Havlak 8.8% faster | Complete | 2026-12-07 | — |
-| Unboxed floats, road step 9's fifth stage -- every optimized value tagged or a raw `Float64`, a float operation's `Float`, a constant and a phi whose every input is one unboxed and a loop's entry checked once; `Float64` values in float registers between interrupt points and across them in the frame's raw area below its return address, each keeping its tagged word as its shadow in its frame words; the host's float registers saved at the entry into machine code; every NaN the canonical NaN -- Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, the geometric mean 8.82% faster | Complete | 2026-12-10 | [unboxed-floats](superpowers/plans/2026-12-07-2322-unboxed-floats.md) |
+| Unboxed floats, road step 9's fifth stage -- every optimized value tagged or a raw `Float64`, a float operation's `Float`, a constant and a phi whose every input is one unboxed and a loop's entry checked once; `Float64` values in float registers between interrupt points and across them in the frame's raw area below its return address, the tagged word made of one kept as a cache; the host's float registers saved at the entry into machine code; every NaN the canonical NaN -- Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, the geometric mean 8.82% faster | Complete | 2026-12-10 | [unboxed-floats](superpowers/plans/2026-12-07-2322-unboxed-floats.md) |
 | The formal model's first batch, the lexer -- a Lean 4 project, `formal-model/`, of Lean's core, Batteries and Plausible; the book's lexical structure as a declarative segmentation proved deterministic, and a lexer proved to compute its one solution, every theorem on the standard axioms only; every lexer diagnostic naming its rule; `ns-syntax`'s lexer and the plugin's held to the proved one over every source, fixtures and every text a run generates by `cargo xtask gates lean` and a CI job; four departures of the Rust and Kotlin lexers from the book found, three fixed in the lexers, and `#||`, a symbol in both lexers that the book refused, decided with the user for Bracha's `binSel`, so that the book now reads `#||` as a symbol | Complete | 2026-12-10 | [lean-lexer](superpowers/plans/2026-12-09-0858-lean-lexer.md) |
 | The formal model's second batch, the grammar -- the book's grammar over the model's tokens as a declarative relation with side conditions, the book's PEG with labeled failures as data, and its interpreter, the reference parser, proved sound and strongly complete for the relation, the grammar unambiguous, the labels changing no derivation, its refusals sound, and the lexer composed with it, 13,669 constants of the model, 6,824 of them theorems, on the standard axioms only; `ns-syntax` reading the decided grammar -- types by the canonical type grammar, the class header's two readings, structured pattern literals, vertical bars as Bracha's, a `||` selector, the dialect the language id selects -- every parser diagnostic naming its rule; `dump-syntax` and the grammar's differential run over every source, fixtures, long inputs and generated programs proved to read back as themselves; the book's grammar blocks generated from the model, each premise's predicate proved to read the same declaratively and as the PEG; a superclass clause's message without `<-:` decided with the user | Complete | 2026-12-14 | [lean-grammar](superpowers/plans/2026-12-11-1608-lean-grammar.md) |
 ## Notes
@@ -1226,7 +1226,7 @@ collector"). The step's commits follow the plan (`03a3847`) on
    at about 24.9x; the release sizes, 56 and 136, did not change.
 4. **The safepoint and the stress mode** (`1911f17`, `4404949`). The poll in
    `vm::run` at every switch and backward jump, `Interpreter::safepoint` in
-   `interpreter/safepoint.rs`, and `NS_NEXT_STRESS_MOVES`.
+   `interpreter/safepoint.rs`, and `NS_NEXT_STRESS_MOVE_OBJECTS`.
 5. **The runtime's tests on roots** (`d6c628b`, `fdfd41d`), every assertion
    unchanged, each file passing with and without the variable.
 6. **`image::load` on roots** (`1ba7fcd`): `LoadedImage` carries the root class
@@ -1299,8 +1299,8 @@ overlapping, is level with `4df2561`, which itself sat +0.6% / +1.9% above
 
 The suite (`cargo test --workspace`, debug build, test binaries already
 built) takes 12.7 s, against 12.5 s before the step. Under
-`NS_NEXT_STRESS_MOVES=1` it takes 190.2 s: `crates/ns-runtime/tests/trampoline.rs`
-91.5 s against 3.0 s, nearly all of it
+`NS_NEXT_STRESS_MOVE_OBJECTS=1` it takes 190.2 s:
+`crates/ns-runtime/tests/trampoline.rs` 91.5 s against 3.0 s, nearly all of it
 `the_depth_limit_is_exact_and_counts_alike_under_both_lowerings`, and
 `ns-cli`'s tests, which spawn `ns-next` per fixture or golden, about 96 s
 against 7.6 s.
@@ -1454,9 +1454,9 @@ moved" there has the protocol and the flags.
 
 The suite (`cargo test --workspace`, debug build, test binaries already
 built) takes 13.1 s, where 2b left 12.7 s. Under
-`NS_NEXT_STRESS_MOVES=1` it takes 190.3 s: `crates/ns-runtime/tests/trampoline.rs`
-90.8 s against 3.1 s, and `ns-cli`'s tests, which spawn `ns-next` per
-fixture or golden, about 97 s against 7.5 s.
+`NS_NEXT_STRESS_MOVE_OBJECTS=1` it takes 190.3 s:
+`crates/ns-runtime/tests/trampoline.rs` 90.8 s against 3.1 s, and `ns-cli`'s
+tests, which spawn `ns-next` per fixture or golden, about 97 s against 7.5 s.
 
 690 tests pass, with one ignored (685 when 2b closed); `parse-corpus` stays at
 **210/0/1/0** and `run-corpus` at **6/0/205**, plain and under the stress mode.
@@ -1562,7 +1562,7 @@ spec-conformant lookup moved", has every sitting's figures and the two
 variants of that reuse.
 
 The suite (`cargo test --workspace`, debug build, test binaries already
-built) takes 12.7 s, and 189.9 s under `NS_NEXT_STRESS_MOVES=1`.
+built) takes 12.7 s, and 189.9 s under `NS_NEXT_STRESS_MOVE_OBJECTS=1`.
 
 710 tests pass, with one ignored (690 when 2c closed); `parse-corpus` stays at
 **210/0/1/0** and `run-corpus` at **6/0/205**, plain and under the stress mode.
@@ -1616,9 +1616,10 @@ recovered it, the largest by having each of the five callers that can reach a
 
 Gates: `cargo fmt --all` clean; `cargo clippy --workspace --all-targets`
 warning-free; `cargo test --workspace`, 722 tests passing with one ignored;
-`NS_NEXT_STRESS_MOVES=1 cargo test --workspace`, the same tests passing;
-`parse-corpus` at **210/0/1/0** and `run-corpus` at **6/0/205**, plain and
-under the stress mode. No recorded outcome moved.
+`NS_NEXT_STRESS_MOVE_OBJECTS=1 cargo test
+--workspace`, the same tests passing; `parse-corpus` at **210/0/1/0** and
+`run-corpus` at **6/0/205**, plain and under the stress mode. No recorded
+outcome moved.
 
 ## M4 — Inline caches (2026-09-16)
 
@@ -1679,9 +1680,9 @@ lookup decided and never decides.
    kept their gain; every source then came out 7.5–13.8% below its parent,
    entirely below it, 3a's head and `d804eaf` in both sittings.
 8. **Invalidation and the stress mode** (`100a293`, `6ad5d4f`, `706981a`):
-   `Interpreter::invalidate_caches`; `NS_NEXT_STRESS_CACHES=1`, a new gate,
-   invalidating at every safepoint, under which the tests that observe cache
-   states turn the mode off for their own interpreter and still run;
+   `Interpreter::invalidate_caches`; `NS_NEXT_STRESS_CLEAR_CACHES=1`, a new
+   gate, invalidating at every safepoint, under which the tests that observe
+   cache states turn the mode off for their own interpreter and still run;
    `NS_NEXT_GLOBAL_CACHE_ENTRIES` (debug builds) and a run of every fixture
    with a one-entry global cache; `Interpreter::cache_statistics` and
    `ns-next run|bench --cache-statistics`.
@@ -1724,8 +1725,8 @@ than 1%, every group overlapping start's.
 Gates: `cargo fmt --all` clean; `cargo clippy --workspace --all-targets`
 warning-free; `cargo test --workspace`, 760 tests passing with one ignored,
 in about 12 s with the test binaries built; the same tests passing under
-`NS_NEXT_STRESS_MOVES=1` (about 3 min 9 s) and under
-`NS_NEXT_STRESS_CACHES=1` (about 1 min 5 s); `parse-corpus` at
+`NS_NEXT_STRESS_MOVE_OBJECTS=1` (about 3 min 9 s) and under
+`NS_NEXT_STRESS_CLEAR_CACHES=1` (about 1 min 5 s); `parse-corpus` at
 **210/0/1/0** and `run-corpus` at **6/0/205**, plain and under both stress
 modes. No recorded outcome moved.
 
@@ -1871,11 +1872,12 @@ stands on Strongtalk's precedent rather than on numbers of this runtime's own
 
 Gates: `cargo fmt --all` clean; `cargo clippy --workspace --all-targets`
 warning-free; `cargo test --workspace`, 777 tests passing with one ignored;
-the same under `NS_NEXT_STRESS_MOVES=1` and `NS_NEXT_STRESS_CACHES=1`;
-`parse-corpus` at **210/0/1/0** and `run-corpus` at **6/0/205**, plain and
-under both stress modes. Two recorded outcomes moved, both deliberately:
-`class_side.ns`, and `cache_super_send_reaches_the_factory_check.ns`, which
-pinned a class-side inheritance §3.2 forbids and was replaced.
+the same under `NS_NEXT_STRESS_MOVE_OBJECTS=1` and
+`NS_NEXT_STRESS_CLEAR_CACHES=1`; `parse-corpus` at **210/0/1/0** and
+`run-corpus` at **6/0/205**, plain and under both stress modes. Two recorded
+outcomes moved, both deliberately: `class_side.ns`, and
+`cache_super_send_reaches_the_factory_check.ns`, which pinned a class-side
+inheritance §3.2 forbids and was replaced.
 
 ## M4 — The dispatch id's place (2026-09-19)
 
@@ -1923,9 +1925,9 @@ reaches 48.
 Gates: `cargo fmt --all` clean; `cargo clippy --workspace --all-targets`
 warning-free; `cargo test --workspace`, 750 tests passing with one ignored,
 and the release suite with the size test; the same under
-`NS_NEXT_STRESS_MOVES=1` and `NS_NEXT_STRESS_CACHES=1`; `parse-corpus` at
-**210/0/1/0** and `run-corpus` at **6/0/205**, plain and under both stress
-modes. No recorded outcome moved.
+`NS_NEXT_STRESS_MOVE_OBJECTS=1` and `NS_NEXT_STRESS_CLEAR_CACHES=1`;
+`parse-corpus` at **210/0/1/0** and `run-corpus` at **6/0/205**, plain and under
+both stress modes. No recorded outcome moved.
 
 ## M4 — The specification gaps (2026-09-19)
 
@@ -2040,10 +2042,10 @@ writes a parameter, so it never fires on any of them. See
 
 Gates: `cargo fmt --all` clean; `cargo clippy --workspace --all-targets`
 warning-free; `cargo test --workspace`, 764 tests passing with one ignored;
-the same under `NS_NEXT_STRESS_MOVES=1` and `NS_NEXT_STRESS_CACHES=1`;
-`parse-corpus` at **210/0/1/0** and `run-corpus` at **6/0/205**, plain and
-under both stress modes. One recorded outcome moved, deliberately (the first
-ruling above): the `Init` case of
+the same under `NS_NEXT_STRESS_MOVE_OBJECTS=1` and
+`NS_NEXT_STRESS_CLEAR_CACHES=1`; `parse-corpus` at **210/0/1/0** and
+`run-corpus` at **6/0/205**, plain and under both stress modes. One recorded
+outcome moved, deliberately (the first ruling above): the `Init` case of
 `assignment_through_a_setter_answers_the_value_before_the_setter_ran`.
 
 ## M4 — Removing `:=` (2026-09-19)
@@ -2166,9 +2168,9 @@ and not a measured attribution: no allocation profile was taken. See
 
 Gates: `cargo fmt --all` clean; `cargo clippy --workspace --all-targets`
 warning-free; `cargo test --workspace` green, and the same under
-`NS_NEXT_STRESS_MOVES=1` and `NS_NEXT_STRESS_CACHES=1`; `parse-corpus` at
-**210/0/1/0** and `run-corpus` at **6/0/205**, plain and under both stress
-modes. **No recorded outcome moved**: no golden `.toml`, no
+`NS_NEXT_STRESS_MOVE_OBJECTS=1` and `NS_NEXT_STRESS_CLEAR_CACHES=1`;
+`parse-corpus` at **210/0/1/0** and `run-corpus` at **6/0/205**, plain and under
+both stress modes. **No recorded outcome moved**: no golden `.toml`, no
 `corpus/runnable.toml` row and no `tests/fixtures` outcome. Two artifacts did
 change by design — the wire-format fixture `golden-image.bin` (1154 to 1176
 bytes, the new closure record and `copied_count`) and the `disasm` snapshot
@@ -2187,7 +2189,7 @@ the last numbered step of M4.
 **What changed, task by task:**
 
 - Task 1 (`89af88d`) — `Forwarder`'s mapping becomes a parameter (a
-  `Rotation` for the move stress mode, a forwarding table for the
+  `Rotation` for the stress mode `MOVE_OBJECTS`, a forwarding table for the
   collector), and `trace.rs` stops being debug-only, since the collector
   needs the same edge enumeration in every build.
 - Task 2 (`f2d7ff7`, `4ea5375`) — mark bits (`heap/mark.rs`, one `Vec<u64>`
@@ -2201,7 +2203,7 @@ the last numbered step of M4.
   through it; both arenas and one forwarding pass per collection, since a
   closure holds a frame and a frame holds objects. `World::collect` is the
   one entry point, called by `Interpreter::collect_now`, the trigger's
-  request path and the collect stress mode.
+  request path and the stress mode `COLLECT_HEAP`.
 - Task 4 (`83168c0`) — the canonical symbol table becomes weak: after
   marking and before compaction, an entry whose object is unmarked becomes
   `None`, and the rest are forwarded like everything else.
@@ -2215,13 +2217,13 @@ the last numbered step of M4.
   allocations. After a collection each arena's limit becomes
   `max(4096, live * 2)`, so a small program — under the 4,096-slot floor —
   never collects at all.
-- Task 7 (`e4b7744`, `0bc28c8`) — `NS_NEXT_STRESS_COLLECT`, the third stress
-  mode and third gate: collects at every safepoint, paced by heap size like
-  the move stress mode, so a missed root is killed at the earliest possible
-  moment and the recorded outcomes catch the difference. `run-corpus`
-  already ran every listed module from source and as a built binary, under
-  both lowerings (`CLAUDE.md`, "Working in this repository"); that existing
-  built-binary path now also runs under this gate.
+- Task 7 (`e4b7744`, `0bc28c8`) — `NS_NEXT_STRESS_COLLECT_HEAP`, the third
+  stress mode and third gate: collects at every safepoint, paced by heap size
+  like the stress mode `MOVE_OBJECTS`, so a missed root is killed at the
+  earliest possible moment and the recorded outcomes catch the difference.
+  `run-corpus` already ran every listed module from source and as a built
+  binary, under both lowerings (`CLAUDE.md`, "Working in this repository"); that
+  existing built-binary path now also runs under this gate.
 - Task 8 (`16be8e8`) — `bench --collector-statistics`, printed the way
   `--cache-statistics` already is: collections, total pause and longest
   pause, then live objects and live frames.
@@ -2625,8 +2627,8 @@ sitting, a difference whose cause is not isolated ([the issues](issues/README.md
 **Gates.** Every commit that changed code or tests saw the per-commit group.
 At the branch's final state the whole end-of-batch group ran at `cf09d95`, the last commit that changed code or tests:
 `cargo test --workspace` had all 39 test results ok plain and under each of
-`NS_NEXT_STRESS_MOVES=1`, `NS_NEXT_STRESS_CACHES=1` and
-`NS_NEXT_STRESS_COLLECT=1`; `run-corpus` reported "ran 6, failed 0, skipped
+`NS_NEXT_STRESS_MOVE_OBJECTS=1`, `NS_NEXT_STRESS_CLEAR_CACHES=1` and
+`NS_NEXT_STRESS_COLLECT_HEAP=1`; `run-corpus` reported "ran 6, failed 0, skipped
 205" plain and under each of the three; and `parse-corpus` reported "parsed
 210, failed 0, expected-fail 1, stale 0".
 
@@ -4061,9 +4063,9 @@ other immediate from a table of `Immediate` words, which hold no handle;
 each send kind has forms for no, one and two arguments and a wide form,
 and each of the nine integer operations an opcode of its own. Each
 instruction's effect is one function its narrow arm and the out-of-line
-`run_wide` share. `NS_NEXT_STRESS_WIDE`, a fourth stress mode, encodes
-every instruction in its wide form, and goldens and tests pin the forms no
-measured program reaches.
+`run_wide` share. `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS`, a fourth stress mode,
+encodes every instruction in its wide form, and goldens and tests pin the forms
+no measured program reaches.
 
 - `de1a227` — an `Immediate` is a value that holds no handle, for code to
   carry its constants.
@@ -4073,8 +4075,8 @@ measured program reaches.
   instructions, read back through a decoded view.
 - `9db6097` — each send kind joins its own path, so the loop builds no
   shared pending send.
-- `ac35d48` — every wide form runs, under `NS_NEXT_STRESS_WIDE` and in
-  goldens past every narrow limit (`goldens/runtime/encoding/`,
+- `ac35d48` — every wide form runs, under `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS`
+  and in goldens past every narrow limit (`goldens/runtime/encoding/`,
   `crates/ns-runtime/tests/compact_encoding.rs`).
 - `784fda7` — what the compact instruction encoding moved, on all sixteen
   programs and the microbenchmarks.
@@ -4235,8 +4237,8 @@ of memory aborts, as a failed `Vec` push does.
 - `3f720bac` -- objects live in the space; a collection slides the
   survivors down through a live-word bitmap (`heap/compaction.rs`) and
   gives back committed memory past twice its next limit; the trigger
-  counts bytes, with a 512 KiB floor; the move stress mode shifts every
-  object by a distance that varies with the epoch.
+  counts bytes, with a 512 KiB floor; the stress mode `MOVE_OBJECTS` shifts
+  every object by a distance that varies with the epoch.
 - `14b6aaab` -- every allocation writes its object in place in the space,
   and the per-object Rust allocations go; the decoder refuses a class
   record whose placeholder has another size, where it rebuilt the object.
@@ -4419,7 +4421,7 @@ objects naming young ones; objects of 32 KiB and more, and those that find
 eden spent, are allocated old and born remembered; the full collection
 marks both generations and compacts them into the old space; an image load
 tenures once before the graph pass, which allocates old; and a fifth stress
-mode, `NS_NEXT_STRESS_SCAVENGE`, scavenges at the safepoints its schedule
+mode, `NS_NEXT_STRESS_COLLECT_NURSERY`, scavenges at the safepoints its schedule
 picks and verifies the remembered set before each of those scavenges, while
 every debug-build scavenge poisons the nursery it vacated.
 Four decisions were taken with the user while planning: verification and
@@ -4435,16 +4437,16 @@ and the graph pass.
   barrier and a remembered set behind the store accessors; large objects
   and born-remembered allocations.
 - `3ecf595d` -- the copying scavenger with age-based tenuring, built and
-  tested on bare heaps; `ba12a6b3` -- the move stress mode relocates the
-  remembered set; `0e204a7c` -- the scavenge checks a canonical symbol's
+  tested on bare heaps; `ba12a6b3` -- the stress mode `MOVE_OBJECTS` relocates
+  the remembered set; `0e204a7c` -- the scavenge checks a canonical symbol's
   heap and epoch before it rebrands it.
 - `2fb40892` -- the full collection compacts both generations into the old
   space.
 - `4120cd53` -- the run loop's safepoint scavenges, an image load tenures,
   and every heap allocates young; `547831f0` -- a release build expects the
   past survivor space to go unnamed.
-- `2b238e00` -- the scavenge stress mode, which verifies the remembered set,
-  and the poison over vacated nursery memory.
+- `2b238e00` -- the stress mode `COLLECT_NURSERY`, which verifies the remembered
+  set, and the poison over vacated nursery memory.
 - The documentation commit after them -- the design documents describe the
   built state and record the measurement.
 
@@ -5097,8 +5099,8 @@ The fifth of the six sub-projects. `ByteArray` is a builtin of the new
 format `AlignedBytes` (codes 24 to 31): three reserve words, then the
 bytes, which begin at the first 32-byte address in the block, an offset
 computed from the address and never stored, so the scavenger's copy, the
-compaction's slide and the move stress mode each move the data to the new
-block's alignment -- a new invariant in `CLAUDE.md`. `ByteArray new:`
+compaction's slide and the stress mode `MOVE_OBJECTS` each move the data to the
+new block's alignment -- a new invariant in `CLAUDE.md`. `ByteArray new:`
 refuses a size the reservation or the operating system cannot hold with an
 `ArgumentError` rather than aborting. An image carries one as
 `OBJECT_BYTE_ARRAY` (body tag 11), its bytes without the reserve, held to
@@ -6011,12 +6013,12 @@ levels, and the depth count is one running total that suspension leaves
 alone. The unwinder decides its destination before every pop, `^` reaches
 a suspended home, and the activation leaves, `sender` among them, and the
 depth reserve's walks go on into suspended frames; `retry` keeps popping to
-its `on:do:` activation, which is never skipped. `NS_NEXT_STRESS_SUSPEND`,
-the sixth stress mode, suspends every activation at the safepoints its
-schedule picks and runs on from the frames, so every golden passes through
-the path. The decoder refuses a frame not marked uncontinuable, in both
-passes, and cross-checks `home` against `kind`; the image carries nothing
-of the side table, which suspend and resume will.
+its `on:do:` activation, which is never skipped.
+`NS_NEXT_STRESS_SUSPEND_FRAMES`, the sixth stress mode, suspends every
+activation at the safepoints its schedule picks and runs on from the frames, so
+every golden passes through the path. The decoder refuses a frame not marked
+uncontinuable, in both passes, and cross-checks `home` against `kind`; the image
+carries nothing of the side table, which suspend and resume will.
 
 No golden's outcome changed. Measured against `master`, every one of the
 seven micro sources and sixteen Are We Fast Yet programs is within -1.4%
@@ -6112,8 +6114,8 @@ all six stress modes and `run-corpus` under each. New tests in `heap.rs`,
 - `73ed6d01` -- the documents.
 - `1e8bffeb` -- the stack lends its words and frame headers without a
   shift.
-- `8257e7d9` -- the reservation's overflow test runs without the suspend
-  stress mode, which empties the stack.
+- `8257e7d9` -- the reservation's overflow test runs without the stress mode
+  `SUSPEND_FRAMES`, which empties the stack.
 - This commit -- the measurement, the protocol that varies the block
   layout, and this entry.
 
@@ -6169,7 +6171,7 @@ its callee gave back. Decided with the user on 2026-10-25: the fill goes.
 The leftover analysis, one pass over bitsets, finds the scratch registers
 a body may read before it writes them; the decoder refuses image code that
 reads one, both lowerings check every body in a debug build, and every
-trace of the stack nils them, so neither a push nor a pop writes a scratch
+trace of the stack drops them, so neither a push nor a pop writes a scratch
 register, and a debug build writes a poison word into them and refuses an
 instruction's read of it. Stated construct limits bound the analysis: 2^20
 instructions a body, 255 parameters or arguments, 1,024 `<:` clauses, each
@@ -6177,9 +6179,9 @@ past which a body compiles to one that raises. Against the tree with the
 fills, no program is slower with its builds separated and the geometric
 mean is -1.34%; against the first stage, -0.09%, DeltaBlueTon80 +1.6% and
 Mandelbrot +0.5% slower with their builds separated. A 99,000-frame stack
-under about 30 scavenges cost 7.9% while the nilling was a pre-pass of its
-own that walked the stack twice, and is level since the stack's trace nils
-each frame as it walks it.
+under about 30 scavenges cost 7.9% while the dropping was a pre-pass of its
+own that walked the stack twice, and is level since the stack's trace drops
+them frame by frame as it walks.
 
 Twice in the step the machine code, not the algorithm, cost 10-28%, found
 only after hours of measuring. `cargo xtask gates codegen`, a gate group
@@ -6234,10 +6236,10 @@ stress modes and `run-corpus` under each. New tests in
 - `65b7f01d`, `d8e9d90d`, `6f3631fc` -- the analysis over bitsets, and both
   lowerings checking it.
 - `a4f6a6a9` -- the decoder refuses code that reads what it did not write.
-- `a37984e1`, `c9e6fdfc`, `3c151532` -- the collector nils the tainted
+- `a37984e1`, `c9e6fdfc`, `3c151532` -- the collector drops the tainted
   registers, and neither a push nor a pop fills them.
 - `b098927f`, `7d7f415d`, `64ca6176`, `11f47914`, `1b0d53de` -- a deep
-  stack walked once, the nilling folded into the stack's trace, the trace
+  stack walked once, the dropping folded into the stack's trace, the trace
   out of line.
 - `9171957f` -- a tail-call interpreter as the first measurement of fixed
   registers.
@@ -6331,7 +6333,7 @@ contract", "Observers"). `Exception>>invokeNextHandler` walked the
 senders through `activationSender:`, which reified every activation it
 passed -- a frame object each; it now steps with one leaf,
 `activationNextHandler:ifFail:`, which walks the frames along
-`interpreter::unwind`'s `WalkedActivation` -- live, then suspended -- and
+`heap/walk.rs`'s `ScopeCursor` -- live, then suspended -- and
 reifies only the next enabled `on:do:` activation it answers, as Cog's
 `primitiveFindHandlerContext` marries only the context it finds.
 `activationIsActiveHandler:ifFail:` lost its only caller and is gone. A
@@ -6972,16 +6974,15 @@ while a frame returned to, switched at a back edge or resumed after a
 safepoint goes on in the baseline code; optimized code that keeps
 exiting is abandoned alone, its body's budget backed off, and the code
 zone frees, slides and judges it with its baseline body. Two stress
-modes, `NS_NEXT_STRESS_OPTIMIZE` and `NS_NEXT_STRESS_DEOPT`, join the
-`stress` group, and ten goldens under `goldens/runtime/optimizer/` run
-plain and under the optimize mode. Measured against `master` at
-`55b4124c`: -1.45% on the geometric mean of the twenty-seven sources,
-`bench_new`, `bench_new2` and `bench_newarg` 10% to 13% faster,
-DeltaBlue 6.6%, Havlak 4.3%, Mandelbrot and NBody about 3%, the integer
-loops within about 1.7%, as the register cache's forecast said; Json
-and RichardsTon80 pay the synchronous compile inside their timed runs,
-and `bench_recursion` is +0.9%, its depth count's chain, accepted for
-this stage (decided with the user on 2026-11-05). The caches' feedback
+modes, `NS_NEXT_STRESS_OPTIMIZE_EARLY` and `NS_NEXT_STRESS_FORCE_DEOPTS`, join
+the `stress` group, and ten goldens under `goldens/runtime/optimizer/` run plain
+and under `OPTIMIZE_EARLY`. Measured against `master` at `55b4124c`: -1.45% on
+the geometric mean of the twenty-seven sources, `bench_new`, `bench_new2` and
+`bench_newarg` 10% to 13% faster, DeltaBlue 6.6%, Havlak 4.3%, Mandelbrot and
+NBody about 3%, the integer loops within about 1.7%, as the register cache's
+forecast said; Json and RichardsTon80 pay the synchronous compile inside their
+timed runs, and `bench_recursion` is +0.9%, its depth count's chain, accepted
+for this stage (decided with the user on 2026-11-05). The caches' feedback
 is read as layout only, an `IntegerBinary` whose fallback site saw only
 `Float`s sent alone (decided with the user on 2026-11-05).
 
@@ -6992,20 +6993,19 @@ JIT, 4,739 tests each, and `run-corpus` "ran 6, failed 0, skipped 205"
 plain and under each mode -- `linux` (4,738 tests, the 139 benchmark
 programs) and `aarch64` (4,738 tests under QEMU). The `stress` group's first run
 found six of the optimizer's tests assuming what another mode takes
-away -- the narrow encoding under the wide mode, the caches' feedback
-under the cache mode, long optimized activations under the modes that
-hold the safepoint request, optimized code run under the zone mode,
-whose compaction frees a callee's optimized code before the next call
-enters it -- which `81a89f73` fixes in the tests. `88b08743` makes every
-other zone stress compaction keep and slide every body that has
-optimized code, so that a callee's optimized code is moved and then run
-under the mode (6,667 forced exits where there were none). `a242539c`
-counts a push refused for a pending safepoint request against no caller,
-since it says nothing of the caller's code: a caller of callees
-optimized one after another paid one exit per request and could be
-abandoned, which also kept a long caller's optimized code from running
-under the zone mode; the optimizer's counters over the twenty-seven
-sources, abandonments included, are unchanged by it.
+away -- the narrow encoding under `WIDEN_INSTRUCTIONS`, the caches' feedback
+under `CLEAR_CACHES`, long optimized activations under the modes that hold the
+safepoint request, optimized code run under `COMPACT_CODE`, whose compaction
+frees a callee's optimized code before the next call enters it -- which
+`81a89f73` fixes in the tests. `88b08743` makes every other compaction of
+`COMPACT_CODE` keep and slide every body that has optimized code, so that a
+callee's optimized code is moved and then run under the mode (6,667 forced exits
+where there were none). `a242539c` counts a push refused for a pending safepoint
+request against no caller, since it says nothing of the caller's code: a caller
+of callees optimized one after another paid one exit per request and could be
+abandoned, which also kept a long caller's optimized code from running under
+`COMPACT_CODE`; the optimizer's counters over the twenty-seven sources,
+abandonments included, are unchanged by it.
 
 - `da57af42` -- the plan.
 - `78ac2fb0`, `0f116c43` -- the snapshot and `BodyFacts`.
@@ -7016,8 +7016,8 @@ sources, abandonments included, are unchanged by it.
   templates.
 - `14237505`, `a23b12bc` -- the install at a safepoint and the entries.
 - `75b40e58`, `916fe284` -- exits, abandonment and the code zone.
-- `7359f755`, `19f249da`, `338d4015` -- the optimize and deopt stress
-  modes.
+- `7359f755`, `19f249da`, `338d4015` -- the stress modes `OPTIMIZE_EARLY` and
+  `FORCE_DEOPTS`.
 - `77f53489` -- the optimizer's goldens.
 - `12e2b753`, `22bef704`, `8cc6f266`, `e7cc386c`, `0e58dd4f`,
   `55b4124c`, `2ab6feea`, `5b2769a5`, `d00e233a`, `c51b836c`,
@@ -7025,10 +7025,10 @@ sources, abandonments included, are unchanged by it.
   sends, the loop head's rule, the budgets chosen, the leaf's frame
   lookup, and the fixes its reviews found.
 - `81a89f73` -- the optimizer's tests under the other stress modes.
-- `d033161e`, `88b08743` -- the zone stress mode's sparing of optimized
-  code, first tried as a list of the code installed at a safepoint
-  (`d033161e`, replaced), then alternated: every other compaction slides
-  optimized code instead of freeing it (`88b08743`).
+- `d033161e`, `88b08743` -- `COMPACT_CODE`'s sparing of optimized code, first
+  tried as a list of the code installed at a safepoint (`d033161e`, replaced),
+  then alternated: every other compaction slides optimized code instead of
+  freeing it (`88b08743`).
 - `a242539c` -- a push refused for a pending safepoint request counts
   against no caller.
 - The documents' commit after them.
@@ -7073,7 +7073,7 @@ good, the budget kept armed for the body's other pairs. An install
 frees the copies of the applications it rebuilds, the bulk forward
 every copy, and a full collection the rows of the ids it reclaims, all
 at once, since each runs after an exit or at a safepoint.
-`NS_NEXT_STRESS_INVALIDATE` frees every body's copies every tenth
+`NS_NEXT_STRESS_DISCARD_OPTIMIZED` frees every body's copies every tenth
 interrupt point, backing off per body, and joins the `stress` group,
 twelve modes now; eight goldens under `goldens/runtime/optimizer/` pin
 a speculation's failure. Measured against `master` at `5741eb70`, every
@@ -7091,7 +7091,7 @@ JIT, 4,849 tests each, and `run-corpus` "ran 6, failed 0, skipped 205"
 plain and under each mode -- `linux` (4,848 tests, the 139 benchmark
 programs) and `aarch64` (4,848 tests under QEMU). The first runs found
 three tests of this batch wrong in a gate's configuration, none in the
-runtime, which `96d8722e` fixes: one turned on the zone stress mode,
+runtime, which `96d8722e` fixes: one turned on the stress mode `COMPACT_CODE`,
 which only a debug build has, in the release-checks build; one's
 `cfg(ns_jit)` inside `for_each_lowering!` left an import unused on a
 target without a JIT; and one held a run to no refused body, where under
@@ -7123,9 +7123,10 @@ target without a JIT; and one held a run to no refused body, where under
   dropped pending request re-arms its body's budget, and a block of
   dispatching rows is vacated when its lean body is freed and when a
   collection frees its body's code id, which the stricter verification
-  of the rows found under the optimize, deopt and invalidate modes. The
-  end-of-batch groups passed again after them: `release-checks` 4,685
-  tests, `linux` and `aarch64` 4,851 each, every stress mode.
+  of the rows found under `OPTIMIZE_EARLY`, `FORCE_DEOPTS` and
+  `DISCARD_OPTIMIZED`. The end-of-batch groups passed again after them:
+  `release-checks` 4,685 tests, `linux` and `aarch64` 4,851 each, every stress
+  mode.
 
 What the stage leaves open is in [the issues](issues/README.md): what the second stage left: the table from dispatch id to application and
 the budget leaf's program counter, for stages 3 and 6; a copy past the
@@ -7136,44 +7137,36 @@ third stage, inlining, is next.
 
 ## Inlining, road step 9's third stage (2026-11-09)
 
-Optimized code that inlines ([execution.md](design/execution.md),
-"Inlining"). Before a copy's graph is built, a tree of snapshots of the
-body and its callees is taken, each callee's receiver read through a
-new table from dispatch id back to application, and a plan made over
-it: candidates by estimated frequency -- loop depth times the callee's
-spent budget share -- under Strongtalk's cost model and limits, the
-block limit raised to 140 by measurement. A cached send is a type-case
-of up to four inlined callees in the cache's order, each customized to
-its receiver's application, whose fall-through traps where the site
-never trapped and every cached type has an arm and sends otherwise;
-accessors, quick methods, a lazy getter, `==`, `class`, the
-`SmallInteger` operations and an `Array`'s or a `ByteArray`'s indexed
-access are nodes. Every inlined scope lies in the physical frame where
-the interpreter would push its activation, its receiver and current
-class header bindings written back like registers, so that at every
-interrupt point every scope's words are the interpreter's and the exit
-writes each scope's header in place (decided with the user on
-2026-11-07). A block is compiled with its home, and eliminated where
-nothing lets it escape -- the ways the feedback says never ran being
-traps -- and an exit that finds it live makes one closure, its home
-married in place (decided with the user on 2026-11-07); a callee whose
-scope would create a block that escapes is sent until stage 4. The
-budget's run-out exits, and the run loop walks up the stack for the
-recompilee, Strongtalk's `findTopInlinableFrame`, from a block up to
-its home only where the home is called often. A frame that left its
-optimized code at a poll goes back into it there after the safepoint,
-unless the safepoint freed or reinstalled its copy, reified a scope or
-rebuilt the stack (decided with the user on 2026-11-07). A copy records
-the applications, code ids and feedback bases it relied on, and an
-install, a reclaim or a slide that changes one frees it at once.
-Fifteen goldens under `goldens/runtime/optimizer/` pin the stage's
-paths. Measured against `master`, three pinned builds a side, every
-process held to the performance cores: -34.0% on the geometric mean of
-the twenty-seven sources, `bench_send` and `bench_loop` 84% faster,
-Queens 76%, List 69%, Richards 31%, DeltaBlue 20%; and the elimination
-of the `do:` blocks with the walk's rule for homes -6.1% and -6.3% more
-in two sittings, Permute 70% and Storage 20% faster ("What inlining
-moved").
+Optimized code that inlines ([execution.md](design/execution.md), "Inlining").
+Before a copy's graph is built, a tree of snapshots of the body and its callees
+is taken, each callee's receiver read through a new table from dispatch id back
+to application, and a plan made over it: candidates by estimated frequency --
+loop depth times the callee's spent budget share -- under Strongtalk's cost
+model and limits, the block limit raised to 140 by measurement. A cached send is
+a type-case of up to four inlined callees in the cache's order, each customized
+to its receiver's application, whose fall-through traps where the site never
+trapped and every cached type has an arm and sends otherwise; accessors, quick
+methods, a lazy getter, `==`, `class`, the `SmallInteger` operations and an
+`Array`'s or a `ByteArray`'s indexed access are nodes. Every inlined scope lies
+in the physical frame where the interpreter would push its activation, its
+receiver and current class header bindings written back like registers, so that
+at every interrupt point every scope's words are the interpreter's and the exit
+writes each scope's header in place (decided with the user on 2026-11-07). A
+block is compiled with its home, and eliminated where nothing lets it escape --
+the ways the feedback says never ran being traps -- and an exit that finds it
+live makes one closure, its home married in place (decided with the user on
+2026-11-07); a callee whose scope would create a block that escapes is sent
+until stage 4. The budget's run-out exits, and the run loop walks up the stack
+for the recompilee, Strongtalk's `findTopInlinableFrame`, from a block up to its
+home only where the home is called often. A copy records the applications, code
+ids and feedback bases it relied on, and an install, a reclaim or a slide that
+changes one frees it at once. Fifteen goldens under `goldens/runtime/optimizer/`
+pin the stage's paths. Measured against `master`, three pinned builds a side,
+every process held to the performance cores: -34.0% on the geometric mean of the
+twenty-seven sources, `bench_send` and `bench_loop` 84% faster, Queens 76%, List
+69%, Richards 31%, DeltaBlue 20%; and the elimination of the `do:` blocks with
+the walk's rule for homes -6.1% and -6.3% more in two sittings, Permute 70% and
+Storage 20% faster ("What inlining moved").
 
 Every end-of-batch group passed without a code change -- the first
 `linux` run found Docker Desktop stopped, and passed once it was
@@ -7390,28 +7383,24 @@ hands out, keeps the VM's clearing of a debugger bit from falling
 between the agent's two writes, and says which attachment is current,
 so that a detached or replaced remote arms nothing.
 
-The safepoint serves the debugger first: the commands queued while the
-program runs, the bit cleared before the queue is drained, and then a
-pause, whose stop makes a frame its optimized code's poll left go on in
-baseline code (`jit::deoptimize_stopped_at_poll`, now in every JIT
-build), sends `Stopped` and blocks on the command channel. A stop
-answers the run's frames, innermost first, each with its kind, its
-program counter, its body's span and its receiver; a frame's receiver,
-arguments and the registers below its first scratch register that the
-leftover analysis does not find tainted; and an instance's fields and
-an `Array`'s elements, paged, every value held as a `Root` for the stop
-and named by an id no later stop reuses. `Continue` goes on;
-`Terminate`, at a stop or while running, ends the run through the one
-unwinder, its `ensure:` blocks run, the host's send answering "the
-debugger terminated the program"; a dropped remote detaches the
-debugger and lets the program finish. The pause stress mode
-(`NS_NEXT_STRESS_PAUSE`) stops every program at the safepoints its
-schedule picks and reads its whole stack, every frame's variables and
-every value one level deep, so that the stress gate shows reading a
-stopped stack never changes an outcome nor reads a dead register.
-`crates/ns-runtime/tests/debugger.rs` holds the API to its
-behaviour, the machine-code pauses to the machine code they name. No
-golden's outcome changed.
+The safepoint serves the debugger first: the commands queued while the program
+runs, the bit cleared before the queue is drained, and then a pause, whose stop
+finds every frame the interpreter's, sends `Stopped` and blocks on the command
+channel. A stop answers the run's frames, innermost first, each with its kind,
+its program counter, its body's span and its receiver; a frame's receiver,
+arguments and the registers below its first scratch register that the leftover
+analysis does not find tainted; and an instance's fields and an `Array`'s
+elements, paged, every value held as a `Root` for the stop and named by an id no
+later stop reuses. `Continue` goes on; `Terminate`, at a stop or while running,
+ends the run through the one unwinder, its `ensure:` blocks run, the host's send
+answering "the debugger terminated the program"; a dropped remote detaches the
+debugger and lets the program finish. The stress mode `PAUSE_DEBUGGER`
+(`NS_NEXT_STRESS_PAUSE_DEBUGGER`) stops every program at the safepoints its
+schedule picks and reads its whole stack, every frame's variables and every
+value one level deep, so that the stress gate shows reading a stopped stack
+never changes an outcome nor reads a dead register.
+`crates/ns-runtime/tests/debugger.rs` holds the API to its behaviour, the
+machine-code pauses to the machine code they name. No golden's outcome changed.
 
 Measured against `master`, three pinned builds a side, every process
 held to the performance cores: -0.61% on the geometric mean of the
@@ -7435,7 +7424,7 @@ the hot path's files changed), and every end-of-batch group passed:
 - `8dc1eefc` -- the stack and values of a stopped run.
 - `16becaac`, `d7b60fab` -- a pause stops machine code, an optimized
   poll included, and the tests assert the machine code they name.
-- `8e8904c8`, `2c287ab0` -- the pause stress mode, named wherever the
+- `8e8904c8`, `2c287ab0` -- the stress mode `PAUSE_DEBUGGER`, named wherever the
   stress modes are listed.
 - `94ab9112` -- the documents.
 - `c9c5e4be`, `73b1a46b`, `2d84293f` -- the final review's fixes: the
@@ -7503,7 +7492,7 @@ to their invariants, read through the cache as a stop reads them: over
 every golden under each lowering from source in the default suite
 (`crates/ns-cli/tests/debug_metadata.rs`), over every golden's artifact
 through `build` and `load` in the `images` profile, and over the shipped
-modules once. It found no defect. The pause stress mode reads every
+modules once. It found no defect. The stress mode `PAUSE_DEBUGGER` reads every
 frame's name, location and named variables at real stops. Nothing on the
 hot path changed, so the stage was not measured ("What stage 2
 moved").
@@ -7547,8 +7536,8 @@ compilation of an image's text now reaches too.
 
 [debugger.md](design/debugger.md), decisions 2, 3, 16 and 17, "Where the
 original lives" to "Step into's held request", "Exceptions", "Method
-breakpoints", "The return value of the last call", "The breakpoint
-stress mode", "The step stress mode", "What stage 3 moved";
+breakpoints", "The return value of the last call", "The stress mode
+`PATCH_STATEMENTS`", "The stress mode `STEP_DEBUGGER`", "What stage 3 moved";
 [execution.md](design/execution.md), "The optimizing tier's
 foundation", "Inlining".
 
@@ -7591,9 +7580,9 @@ of the kernel's handler search -- a leaf, and the exit that reads the
 handler it found -- stop an uncaught exception before its
 `defaultAction` runs and a caught one before its handler runs, filtered
 by class, and an uncaught `halt`, which goes on resumed with nil. The
-breakpoint stress mode patches every statement start of every running
-body with a breakpoint that never stops, and the step stress mode takes
-bursts of steps from the stops its schedule picks, reading the stack at
+stress mode `PATCH_STATEMENTS` patches every statement start of every running
+body with a breakpoint that never stops, and the stress mode `STEP_DEBUGGER`
+takes bursts of steps from the stops its schedule picks, reading the stack at
 every one; both hold every golden's outcome. Compiling a program changed
 nothing: no golden, no `run-corpus` outcome and no program's image. The
 handler search's edits of `Kernel.ns` changed the shipped source's
@@ -7634,9 +7623,9 @@ suite took 688 s.
   breakpoints.
 - `4a943d84`, `f7e32e69`, `0dcad7f6` -- exception breakpoints, `halt`
   and the caught handler, the leaves run in machine code.
-- `a48d918f`, `5bfa6ea7`, `0b5ffe09` -- the breakpoint stress mode.
-- `78f2198d`, `e66bbb12`, `e6938279`, `384b8837` -- the step stress
-  mode.
+- `a48d918f`, `5bfa6ea7`, `0b5ffe09` -- the stress mode `PATCH_STATEMENTS`.
+- `78f2198d`, `e66bbb12`, `e6938279`, `384b8837` -- the stress mode
+  `STEP_DEBUGGER`.
 - `e26c3b85` -- a pause that lands between a loop's turns under a stress
   mode paused again in its test.
 - `9a122267` -- the unwinder tests once per unwind whether the debugger
@@ -7745,8 +7734,8 @@ The commit gates passed on every commit (`commit`, and `memory`,
 gates passed on the final tree, `80ac0b4f`: `images`, `caches`,
 `benchmarks`, `release-checks`, `codegen`, `stress` -- the suite under
 the fifteen stress modes and with `NS_NEXT_NO_JIT=1`, 3,235 tests each
-(WIDE 5,009), and `run-corpus` "ran 6, failed 0, skipped 205" plain and
-under each mode -- `linux`, `aarch64`, whose suite took 385.7 s, and
+(WIDEN_INSTRUCTIONS 5,009), and `run-corpus` "ran 6, failed 0, skipped 205"
+plain and under each mode -- `linux`, `aarch64`, whose suite took 385.7 s, and
 `plugin-verification`. The final review of the whole branch found
 nothing Critical; its findings were fixed in the last wave of fixes
 below and reviewed again, but for two it deferred to the open work.
@@ -7876,8 +7865,8 @@ its findings are fixed (`4d4452c7` to `72ad757e`).
 - `4d4452c7` -- the whole-branch review's findings: a step out decided by
   the creator's own send, a proxy's `doesNotUnderstand:` included; a
   stop at a body's tail standing at its last statement; carried exits
-  reported by a pause between runs; no two field labels alike; the
-  step stress mode's density restored.
+  reported by a pause between runs; no two field labels alike; `STEP_DEBUGGER`'s
+  density restored.
 - `af8eb2f6`, `575410f2`, `72ad757e` -- a step out decided by the values
   the send delivered: the callee's parameters, a delivery's `Message`.
 
@@ -8105,8 +8094,8 @@ compiles (`0e237515`).
 "Writing a frame", "Assigning a captured variable", "Evaluation never
 reaches the VM mirror", "Hit counts and temporary breakpoints",
 "Restart frame and force return", "Smart step into a block", "Marking
-objects", "The memory view", "Folding the shipped frames", "The pause
-stress mode", "Launching, the start and the end", "The MCP server",
+objects", "The memory view", "Folding the shipped frames", "The stress mode
+`PAUSE_DEBUGGER`", "Launching, the start and the end", "The MCP server",
 "The JetBrains plugin", "What stage 5 moved".
 
 Stage 5's questions were decided with the user on 2026-11-16: an
@@ -8150,7 +8139,7 @@ source order under one rule for both lowerings, an inlined form's own
 selector never among them. Marks, the memory view's counts, instances
 and referrers, and the withheld values -- every object a shipped level
 reached, the VM mirror's class, a frame object -- never reach the
-program. The pause stress mode evaluates the top frame's named
+program. The stress mode `PAUSE_DEBUGGER` evaluates the top frame's named
 variables at its stops and holds each answer to the variables view's,
 which found two defects: a vector variable read before its
 `MakeVector`, and an evaluation that retained its frame's registers for
@@ -8185,13 +8174,13 @@ The commit gates passed on every commit (`commit`, and `codegen` where
 its files changed). The end-of-batch gates passed on `7ced3c3b`:
 `images`, `caches`, `benchmarks`, `release-checks`, `codegen`, `stress`
 and `plugin-verification`. Their first run found three problems, all
-fixed before that tree: the memory view answering a frame the suspend
-stress mode had suspended as its frame object; the pause stress mode
-beginning an evaluation while a breakpoint's token waited for its
-frame; and three tests that count allocations or safepoints exactly, or
-bound an evaluation's time, which the pause stress mode's evaluations
-or the collect stress mode broke. The final whole-branch review then
-found five defects, each fixed with a test that failed before it:
+fixed before that tree: the memory view answering a frame the stress mode
+`SUSPEND_FRAMES` had suspended as its frame object; the stress mode
+`PAUSE_DEBUGGER` beginning an evaluation while a breakpoint's token waited for
+its frame; and three tests that count allocations or safepoints exactly, or
+bound an evaluation's time, which `PAUSE_DEBUGGER`'s evaluations or the stress
+mode `COLLECT_HEAP` broke. The final whole-branch review then found five
+defects, each fixed with a test that failed before it:
 - a stop at a breakpoint in an `ensure:` block the debugger's
   termination ran served an evaluation that never answered, and the
   next run's every safepoint took the kept stop for its own;
@@ -8212,8 +8201,8 @@ the final tree, `543e1d97`:
 - `release-checks` 7,382, with both lints;
 - `codegen`, every budget held;
 - `stress`: the suite under the fifteen stress modes and with
-  `NS_NEXT_NO_JIT=1`, 3,724 tests each (WIDE 5,519), and `run-corpus`
-  "ran 6, failed 0, skipped 205" plain and under each mode;
+  `NS_NEXT_NO_JIT=1`, 3,724 tests each (WIDEN_INSTRUCTIONS 5,519), and
+  `run-corpus` "ran 6, failed 0, skipped 205" plain and under each mode;
 - `plugin-verification`, compatible with all six IDEs it checks.
 
 The Docker groups `linux` and `aarch64` were not run.
@@ -8236,7 +8225,7 @@ The Docker groups `linux` and `aarch64` were not run.
 - `1e59270b`, `5e3852ca` -- marks and the withheld values.
 - `04d87aab`, `01541228`, `319ec264` -- the memory view.
 - `f15a155f`, `46163a23`, `be03f99c`, `7c565f4a`, `6249880a`,
-  `e8bf317b` -- the pause stress mode's evaluations and the defects they
+  `e8bf317b` -- `PAUSE_DEBUGGER`'s evaluations and the defects they
   found.
 - `b9accc28`, `fcda193b`, `83680f30`, `2675d513` -- the agent's
   evaluation, variables and conditions, and the abort in sequence.
@@ -8316,8 +8305,8 @@ the final tree:
 - `release-checks` 7,480, with both lints;
 - `codegen`, every budget held;
 - `stress`: the suite under the fifteen stress modes and with
-  `NS_NEXT_NO_JIT=1`, 3,757 tests each (WIDE 5,558), and `run-corpus`
-  "ran 6, failed 0, skipped 205" plain and under each mode;
+  `NS_NEXT_NO_JIT=1`, 3,757 tests each (WIDEN_INSTRUCTIONS 5,558), and
+  `run-corpus` "ran 6, failed 0, skipped 205" plain and under each mode;
 - `plugin-verification`, compatible with all six IDEs it checks.
 
 The Docker groups `linux` and `aarch64` were not run.
@@ -8400,8 +8389,8 @@ not compile without debug assertions (`6638e484`):
 - `release-checks` 7,549, with both lints;
 - `codegen`, every budget held, its counts unchanged;
 - `stress`: the suite under the fifteen stress modes and with
-  `NS_NEXT_NO_JIT=1`, 3,818 tests each (WIDE 5,621), and `run-corpus`
-  "ran 6, failed 0, skipped 205" plain and under each mode;
+  `NS_NEXT_NO_JIT=1`, 3,818 tests each (WIDEN_INSTRUCTIONS 5,621), and
+  `run-corpus` "ran 6, failed 0, skipped 205" plain and under each mode;
 - `plugin-verification`, with reports for all six IDEs it checks.
 
 The Docker groups `linux` and `aarch64` were not run.
@@ -8487,16 +8476,16 @@ The commit gates passed on every commit (`commit`, with `codegen` where
 its files changed). The end-of-batch gates passed on the final tree,
 after `release-checks` found that three of the stage's tests did not
 compile without debug assertions (`a7feb5ce`) and `stress` that the
-plan and frame-code tests needed the cache, zone and collect stress
-modes off (`770191ad`):
+plan and frame-code tests needed the stress modes `CLEAR_CACHES`, `COMPACT_CODE`
+and `COLLECT_HEAP` off (`770191ad`):
 - `images` 2,196 tests;
 - `caches` 549;
 - `benchmarks` 177;
 - `release-checks` 7,598, with both lints;
 - `codegen`, every budget held, its counts unchanged;
 - `stress`: the suite under the fifteen stress modes and with
-  `NS_NEXT_NO_JIT=1`, 3,854 tests each (WIDE 5,657), and `run-corpus`
-  "ran 6, failed 0, skipped 205" plain and under each mode;
+  `NS_NEXT_NO_JIT=1`, 3,854 tests each (WIDEN_INSTRUCTIONS 5,657), and
+  `run-corpus` "ran 6, failed 0, skipped 205" plain and under each mode;
 - `plugin-verification`, compatible with all six IDEs it checks.
 
 The Docker groups ran too, since the JIT's annotations and `ns-cli`'s
@@ -8607,8 +8596,8 @@ tree at their first run, nothing to fix:
 - `release-checks` 7,624, with both lints;
 - `codegen`, every budget held;
 - `stress`: the suite under the fifteen stress modes and with
-  `NS_NEXT_NO_JIT=1`, 3,880 tests each (WIDE 5,683), and `run-corpus`
-  "ran 6, failed 0, skipped 205" plain and under each mode;
+  `NS_NEXT_NO_JIT=1`, 3,880 tests each (WIDEN_INSTRUCTIONS 5,683), and
+  `run-corpus` "ran 6, failed 0, skipped 205" plain and under each mode;
 - `plugin-verification`, compatible with all six IDEs it checks.
 
 The Docker groups did not run: the stage changed no machine code, no
@@ -9004,7 +8993,7 @@ loader's rules. `ClassDeclarationBuilder fromSource:` declares a module
 at run time, without a path (`ORIGIN_NONE`, origin tag 4). The install
 vacates only the cache entries, cells and optimized copies naming an
 application it re-applied, the copies found through a dependency index,
-and the sixteenth stress mode, `NS_NEXT_STRESS_INSTALL`, checks every
+and the sixteenth stress mode, `NS_NEXT_STRESS_VERIFY_CACHES`, checks every
 entry it kept against a fresh lookup. Thirty-one goldens under
 `goldens/library/mirror-builder/` pin it, and the book's rules
 `runtime.install`, `runtime.install.superclass`, `runtime.install.epoch`,
@@ -9014,7 +9003,7 @@ and `vm.heap.obsolete-mixin-out-of-tree` state it.
 - `e8d8d883`, `296b5001` -- the last decision and the plan.
 - `d0754a2b` -- several builders through three rows.
 - `63c065ac`, `6db8fddc` -- the scoped invalidation and its trace.
-- `14aa3fe5`, `c265637a` -- the INSTALL stress mode.
+- `14aa3fe5`, `c265637a` -- the stress mode `VERIFY_CACHES`.
 - `af9d8443`, `e5c8a886` -- renames, access changes and a module's identity.
 - `ad29d10a`, `1f09ab1c` -- nested classes added, replaced and removed.
 - `f3d3c3af` -- obsolete classes in an image.
@@ -9189,34 +9178,34 @@ the object out, and lays out, names and describes each application,
 class and body once, every cache forgotten wherever the stop's world can
 change (`StopValues::forget_cached`); a step's flood patches each body's
 slots at once and its sweep restores them a body at once
-(`EncodedBody::patch_all`, `restore_all`); the move stress mode realigns
-byte objects in its forward walk rather than in a walk of its own; a full
-collection reuses the id reclamation's buffers, and when it slides
+(`EncodedBody::patch_all`, `restore_all`); the stress mode `MOVE_OBJECTS`
+realigns byte objects in its forward walk rather than in a walk of its own; a
+full collection reuses the id reclamation's buffers, and when it slides
 nothing -- no young object, every old word live, no site slide -- skips
 the walk that would rewrite every object's words to themselves, while
 marking refuses, in a debug build, any word naming no object of the
 space, the check that walk made.
 
-Measured alone under their modes (debug builds): the PAUSE depth-limit
-test 210 to 135 s, the STEP send-site test 124 to 0.7 s, the deep-chain
-golden under PAUSE 52 to 0.7 s, the STEP depth-limit test 40 to 29 s, a
-MOVES golden 60 to 49 s, `counting_loop` under COLLECT 107 to 70 s. Over
-the whole stress group, each mode's summed test time fell 1 to 22%
-(PAUSE 2439 to 1894 s, STEP 2498 to 1971 s, CACHES 1507 to 1367 s,
-COLLECT 3647 to 3594 s): the reference lowering is 30 to 63% of each
-mode's time and a few deep-recursion and long-loop tests still bound each
-mode's wall time, both left to the work that moves the gates into the
+Measured alone under their modes (debug builds): the PAUSE_DEBUGGER depth-limit
+test 210 to 135 s, the STEP_DEBUGGER send-site test 124 to 0.7 s, the deep-chain
+golden under PAUSE_DEBUGGER 52 to 0.7 s, the STEP_DEBUGGER depth-limit test 40
+to 29 s, a MOVE_OBJECTS golden 60 to 49 s, `counting_loop` under COLLECT_HEAP
+107 to 70 s. Over the whole stress group, each mode's summed test time fell 1 to
+22% (PAUSE_DEBUGGER 2439 to 1894 s, STEP_DEBUGGER 2498 to 1971 s, CLEAR_CACHES
+1507 to 1367 s, COLLECT_HEAP 3647 to 3594 s): the reference lowering is 30 to
+63% of each mode's time and a few deep-recursion and long-loop tests still bound
+each mode's wall time, both left to the work that moves the gates into the
 pull request's CI (below, "The gates in the pull request's CI").
 
 Wall time of the stress group's modes, each suite's own, before (the
 group run that verified the unmigratable-instance fix) and after (this
-branch's last run): COLLECT 914 to 900 s, MOVES 748 to 703 s, STEP 843 to
-664 s, SCAVENGE 722 to 732 s, PAUSE 818 to 633 s. The whole group's wall
-time did not fall: 903.5 s after, against 859 s in the install value
-check's last run, since the longest suites bound it, the suites share the
-machine's threads by `STRESS_SUITE_SECONDS` (`xtask/src/main.rs`), left as
-measured before, and the runs vary with the machine's load; round 2
-measured the shares again.
+branch's last run): COLLECT_HEAP 914 to 900 s, MOVE_OBJECTS 748 to 703 s,
+STEP_DEBUGGER 843 to 664 s, COLLECT_NURSERY 722 to 732 s, PAUSE_DEBUGGER 818 to
+633 s. The whole group's wall time did not fall: 903.5 s after, against 859 s in
+the install value check's last run, since the longest suites bound it, the
+suites share the machine's threads by `STRESS_SUITE_SECONDS`
+(`xtask/src/main.rs`), left as measured before, and the runs vary with the
+machine's load; round 2 measured the shares again.
 
 The allocator in the test binaries met a defect of mimalloc 3.3.2, the
 version crates.io's `mimalloc` 0.1.52 builds: on Windows its realloc reads
@@ -9250,17 +9239,17 @@ mode's longer tests; each was removed:
 - **Vacating the caches** wrote every site's cell and every global row,
   vacant or not, through a temporary vector of 1,024 vacant rows. It now
   writes only the entries that hold something (`InlineCaches::invalidate`,
-  `GlobalCache::clear`): a CACHES golden 27.6 to 16.0 s. A vacant entry's
-  cell is vacant whole because every writer leaves it so, which the
-  writers' audit established and `InlineCaches::verify_cells` checks under
-  the SCAVENGE, ZONE, COLLECT and INSTALL modes; a debug assertion
-  reading each skipped cell back at every vacate was tried and removed,
-  since it made the CACHES golden about four times as slow as the skip
-  saves.
+  `GlobalCache::clear`): a CLEAR_CACHES golden 27.6 to 16.0 s. A vacant entry's
+  cell is vacant whole because every writer leaves it so, which the writers'
+  audit established and `InlineCaches::verify_cells` checks under the
+  COLLECT_NURSERY, COMPACT_CODE, COLLECT_HEAP and VERIFY_CACHES modes; a debug
+  assertion reading each skipped cell back at every vacate was tried and
+  removed, since it made the CLEAR_CACHES golden about four times as slow as the
+  skip saves.
 - **A stop's tables** -- the stop's layouts, names and bodies, the
   breakpoints' patches and the metadata cache -- hash with the VM's
-  identity hasher instead of SipHash: STEP's `send_recursion_overflow`
-  27.3 to 16.6 s, PAUSE's 28.4 to 18.2 s.
+  identity hasher instead of SipHash: STEP_DEBUGGER's `send_recursion_overflow`
+  27.3 to 16.6 s, PAUSE_DEBUGGER's 28.4 to 18.2 s.
 - **The optimizer's liveness** tested every bit of every word of a value
   set and rebuilt its fixed point each round. It now iterates the set
   bits, reaches the live-in fixed point a word at a time, joins a block's
@@ -9284,7 +9273,7 @@ mode's longer tests; each was removed:
   name a young object, and the entries proved to be the remembered
   headers by their count; the cells compared a row at a time, and the
   code zone's check of cells naming a twin made in the cells' own walk.
-  A SCAVENGE golden 56.8 to 26.1 s, a ZONE golden 19.2 to 17.6 s.
+  A COLLECT_NURSERY golden 56.8 to 26.1 s, a COMPACT_CODE golden 19.2 to 17.6 s.
 - **A mixin** kept a deep copy of its declaration, nested declarations
   included, so a module of nesting depth *d* copied each nested class
   *d* + 1 times. It now keeps only its declaration's header -- name,
@@ -9298,32 +9287,34 @@ mode's longer tests; each was removed:
   two).
 
 Over the whole stress group (`cargo xtask gates end-of-batch`), each
-mode's summed test time and wall time in seconds now: BREAKPOINTS
-555/278, CACHES 722/361, COLLECT 2969/744, DEOPT 404/404, EXIT 366/367,
-INSTALL 403/403, INVALIDATE 532/267, JIT 392/392, MOVES 1577/526,
-NO_JIT 380/381, OPTIMIZE 401/401, PAUSE 1117/374, SCAVENGE 1162/388,
-STEP 1144/386, SUSPEND 495/248, WIDE 562/282, ZONE 1140/573. Against
-round 1's last run, summed: PAUSE 1894 to 1117 s, STEP 1971 to 1144 s,
-CACHES 1367 to 722 s, COLLECT 3594 to 2969 s; wall: COLLECT 900 to
-744 s, MOVES 703 to 526 s, STEP 664 to 386 s, SCAVENGE 732 to 388 s,
-PAUSE 633 to 374 s. The group's wall time fell from 903.5 to 747.5 s,
-COLLECT the last mode to end, bound by
+mode's summed test time and wall time in seconds now: PATCH_STATEMENTS 555/278,
+CLEAR_CACHES 722/361, COLLECT_HEAP 2969/744, FORCE_DEOPTS 404/404, EXIT_LOOPS
+366/367, VERIFY_CACHES 403/403, DISCARD_OPTIMIZED 532/267, COMPILE_EARLY
+392/392, MOVE_OBJECTS 1577/526, NO_JIT 380/381, OPTIMIZE_EARLY 401/401,
+PAUSE_DEBUGGER 1117/374, COLLECT_NURSERY 1162/388, STEP_DEBUGGER 1144/386,
+SUSPEND_FRAMES 495/248, WIDEN_INSTRUCTIONS 562/282, COMPACT_CODE 1140/573.
+Against round 1's last run, summed: PAUSE_DEBUGGER 1894 to 1117 s, STEP_DEBUGGER
+1971 to 1144 s, CLEAR_CACHES 1367 to 722 s, COLLECT_HEAP 3594 to 2969 s; wall:
+COLLECT_HEAP 900 to 744 s, MOVE_OBJECTS 703 to 526 s, STEP_DEBUGGER 664 to 386
+s, COLLECT_NURSERY 732 to 388 s, PAUSE_DEBUGGER 633 to 374 s. The group's wall
+time fell from 903.5 to 747.5 s, COLLECT_HEAP the last mode to end, bound by
 `a_long_chain_of_futures_resolves_without_recursing_per_link` under the
-reference lowering, 222 s. Each mode runs 4,235 tests, WIDE 6,255; part
-of the drop is the 18 tests the unreached list now leaves out.
+reference lowering, 222 s. Each mode runs 4,235 tests, WIDEN_INSTRUCTIONS 6,255;
+part of the drop is the 18 tests the unreached list now leaves out.
 
 The suites share the machine's threads by their measured lengths
 (`STRESS_SUITE_SECONDS`, `xtask/src/main.rs`), whose weights dated from
-2026-11-15 and gave COLLECT 4 threads, ZONE 2, MOVES 3; taken afresh from
-those summed times, COLLECT takes 6, ZONE 3 and BREAKPOINTS, INVALIDATE
-and SUSPEND 1 each, and the group's wall time fell again, from 747.5 to
-561.1 s, the suites ending between 301 s (WIDE) and 558 s (COLLECT).
+2026-11-15 and gave COLLECT_HEAP 4 threads, COMPACT_CODE 2, MOVE_OBJECTS 3;
+taken afresh from those summed times, COLLECT_HEAP takes 6, COMPACT_CODE 3 and
+PATCH_STATEMENTS, DISCARD_OPTIMIZED and SUSPEND_FRAMES 1 each, and the group's
+wall time fell again, from 747.5 to 561.1 s, the suites ending between 301 s
+(WIDEN_INSTRUCTIONS) and 558 s (COLLECT_HEAP).
 
 The ways to make the runs faster that change what is built or checked
 went to the user (2026-11-30): the stress runs at a pull request take the
 optimized lowering only and the nightly run both, with the gates' move
 into the CI; `opt-level = 2` is measured in the CI first; the
-reference-lowered artifact stays open; the move and scavenge modes'
+reference-lowered artifact stays open; `MOVE_OBJECTS` and `COLLECT_NURSERY`'s
 pacing floor stays at 2,000 ([memory.md](design/memory.md);  [the issues](issues/README.md)).
 
 ## The gates in the pull request's CI (2026-11-30)
@@ -9601,26 +9592,18 @@ design sections named.
   and counted, and one for a reason that lasts as long as the frames --
   another scope chain, receiver class or feedback base, a reified frame,
   an eliminated block, no poll -- asks for the recompile walk instead;
-  the seventeenth stress mode, `NS_NEXT_STRESS_SWITCH`.
-- **The optimized twin** ([execution.md](design/execution.md), "A
-  reified frame enters the copy's twin"; the user's choice of
-  2026-12-05): a reified frame switching at a loop's head enters its
-  copy's optimized twin, an optimizing compile of its own made at the
-  first such switch from a tree of the copy's body taken then and
-  planned afresh (the user's choice of 2026-12-09), since with unboxed
-  floats a twin may inline what its copy's repair folds away; its
-  returns divorce the frame, its `MakeClosure`s close over it and it
-  stores its program counter wherever the interpreter does
-  (`vm.machine.reify-only-in-twin`); it records its own dependencies,
-  which free it alone when its copy did not rely on them, and is freed
-  with its copy, named by no cell or row, traced and listed as the tier
-  `optimized-twin` (`[optimize] optimized-twin`, `optimized-twin-held`),
-  counted by `--jit-statistics` and shown in the plugin's Methods tab in
-  a column of its own; a twin the full zone holds keeps its own need and
-  asks for the safepoint that compacts, and a reified frame its copy can
-  never take waits without an exit. A copy keeps nothing of its tree or
-  plan for its twin: what it would keep measured CD's live copies at
-  0.63 MB, DeltaBlue's at 0.79 MB and Havlak's at 0.61 MB.
+  the seventeenth stress mode, `NS_NEXT_STRESS_REENTER_LOOPS`.
+- **Optimized code makes its own frame's object**
+  ([execution.md](design/execution.md), under that title): a copy whose code
+  makes a block of its body's own scope makes the frame object the block
+  names, shares it among the activation's blocks and ends it at its returns
+  (`vm.machine.reify-only-in-twin`), and a frame reified before enters that
+  copy at a loop's head. It took the place of a second optimizing compile of
+  the body for reified frames. The registers a block names by reference live
+  in their frame words at every call of such a copy, every other register as
+  in a copy that makes no block; a copy without such a block pays nothing,
+  and takes in no reified frame, which waits in baseline code without an
+  exit.
 - **The inlined blocks' lifetimes** ([compiler.md](design/compiler.md),
   "Control-flow inlining"; [memory.md](design/memory.md), "What the
   collector traces"): the final review found a loop keeping the last
@@ -9628,11 +9611,11 @@ design sections named.
   activations keep none. Each body now records, for every lowering of a
   block with temporaries, the stretches over which its registers live
   (`bytecode.register.inlined-lifetimes`); outside them they are dead as
-  a callee's leftovers are -- the collector's pre-pass nils them, a
+  a callee's leftovers are -- the collector's pre-pass drops them, a
   suspension and the debugger take nothing from them, a returned frame
-  keeps none in its frame object and a poll's entry reads none back --
+  keeps none in its frame object and a loop head's entry reads none back --
   and the leftover analysis refuses a body that reads one where it may
-  have been nilled, a debug build's every compiled body and the
+  have been dropped, a debug build's every compiled body and the
   decoder's every image body (`bytecode.verify.inlined-lifetimes`). A
   body record carries them, so the image's code kind tags 5 to 8 were
   retired for 9 to 12 and the embedded shipped code is format 8.
@@ -9829,12 +9812,11 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   live across an interrupt point kept in its frame's raw area on the native
   stack below its return address (`vm.machine.raw-area`), the graph repaired
   where it lives across a frame node; the exit's walk copies each area and
-  boxes its values into the frame words; a poll's entry and the switch at a
-  loop's head decode them again.
-- **The shadow** (decision 8): a `Float64` keeps its tagged word in its
-  frame words, so that no tagging and no exit boxes a `Float` the program
-  has seen twice -- found through a `Float` a `WeakArray` held
-  (`vm.machine.float-shadow`).
+  boxes its values into the frame words; the switch at a loop's head decodes
+  them again.
+- **The cached word** (decision 8): the tagged word made of a `Float64` is
+  kept, across sends too, so that a loop makes one `Float` of a value it
+  does not change and not one a turn (`vm.machine.float-shadow`).
 - **Differential tests** (`tests/number_differential.rs`): 240 generated
   methods over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed
   `Float` at the representations' bounds, 60 of loop-carried `Float`s and
@@ -9887,9 +9869,7 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   stores at every leaf call, which costs the leaf shim nothing.
 - **The re-review's fixes**: a frame node of an inlined scope never keeps
   the scope's receiver or current class raw, which its template reads
-  from the header (`represent::keeps`); a copy of a loop entry's
-  decoding into a register bound to its word not yet written back
-  stores that word as the shadow (`liveness::stored_shadow`); a
+  from the header (`represent::keeps`); a
   release build refuses at the checks it makes, the allocation's replay
   a debug build's alone for its 15 to 19% of the optimizer's time.
   The second re-review's fixes: a constant's tagging after an earlier
@@ -10157,23 +10137,21 @@ which stays open.
   debugger look at them, hold their values in free slots a description
   at each call names, and lie with every other tier's frames on one
   stack of ns-next's own; eight steps, each measured before the next.
-- **The switch back after a collection** (execution.md, "On-stack
-  replacement into optimized code"; `jit::arm_for_switch_back`): an
-  optimized frame a collection's exit throws out goes back into its copy
-  at its next backward jump but one, where it waited a whole budget
-  before. The exit arms the body's budget to run out at once and keeps
-  the wait it replaced; every other exit arms nothing. `jit/budgets.rs`
-  is the one writer of the budgets but for the heap's clears, which tell
-  the slot, all but the clear of a code id a full collection reclaims.
-  How often the switch is taken, before and now, is counted in issue 444;
-  the rule is `r[vm.machine.switch-into-optimized-code]`.
+- **The way back after an exit** (execution.md, "Back into optimized code after
+  an exit"): an optimized frame that leaves its code for no fault of its copy
+  goes on interpreted where the copy has its loop, and is back at its next
+  backward jump, where it waited a whole budget before. `jit/budgets.rs` is the
+  one writer of the budgets but for the heap's clears, which tell the slot, all
+  but the clear of a code id a full collection reclaims. The first form of it,
+  which armed the budget, is counted in issue 444; the rule is
+  `r[vm.machine.back-into-optimized-code]`.
 - **A frame a trap threw out stays out of the copy that trapped**
   (`jit::held_out_of`) until its body's budget has run out of its own
   wait, where it went straight back, trapped again and had a good copy
   retired.
-- **Measured** against the tree before it (execution.md, "What the switch
-  back moved"): loops that allocate up to 1.8% faster, a loop that trapped
-  59.9% faster in its next run, DeltaBlue 2.5% faster in its first runs
+- **Measured** against the tree before it (execution.md, "On-stack replacement
+  into optimized code"): loops that allocate up to 1.8% faster, a loop that
+  trapped 59.9% faster in its next run, DeltaBlue 2.5% faster in its first runs
   and 0.8% slower once warm, every other benchmark program level.
 - **The trial on Windows** (execution.md, "Conditions";
   `crates/ns-memory/tests/own_stack.rs`): Windows runs machine code on a
@@ -10189,3 +10167,47 @@ which stays open.
   batch B
   ([issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md))
   comes after it.
+
+- **The groundwork of the third to the seventh step** (branch
+  `feature/standing-frames`, 2026-12-24; the plan's first part): a
+  variable keeps its object until its last read, in every tier
+  (`bytecode/leftovers.rs`; `r[runtime.memory.variable-lifetime]`); every
+  reader of frames walks them by one cursor over scopes
+  (`heap/walk.rs`); optimized code describes its frame at every call,
+  poll, trap and exit, and an exit rebuilds the interpreter's frames from
+  the description (`jit/optimizing/description.rs`); and the templates
+  and the leaves take operands instead of register numbers.
+- **Measured** against `master` (execution.md, "What is measured, and what
+  is not"): the benchmark programs 0.2% faster in the mean, the first
+  runs of the shortest up to 4% slower for the optimizer's look at each
+  variable's last read; of those looked at once warm, Richards is 0.8% slower
+  in the three builds and level over twelve placements of its code, and
+  `bench_while`, 2.8% above `master` and not separated, level over the
+  same placements in one build a side of the tree before the last change
+  to the runtime; an `instantiate` at a megamorphic site 2.6% slower,
+  since the leaves take operands, and `WeakMap at:` 3.5%, since a variable lives to its last
+  read, both accepted; optimized code 10%
+  smaller, what copies say of their frames 70% smaller, a non-local
+  return the cut takes and a mirror send a leaf runs a third faster.
+- **What measuring found and fixed**: a compile found a body's dead
+  registers anew at every look, and described its points in several
+  passes, a third of the optimizer's time together; a leaf paid for a
+  vector of arguments it did not have; the search for a handler called
+  out of line for each scope; a leaf that decides a send copied what it
+  had just written, 5 ns each; and a weak map kept its key by a mirror
+  send where a comparison with nil does.
+- **The one stack** (the plan's second part, 2026-12-25): the activation
+  stack grows downwards, every compiled frame keeps its return address in
+  its header, and on x64 the stack pointer stands in the activation stack
+  (execution.md, "The return addresses lie in the frames").
+- **Measured** against the groundwork (execution.md, "What is measured, and
+  what is not"): the benchmark programs 0.4% faster in the mean, a
+  non-local return past ten frames 8% faster, deep calls 2.5%. Interpreted
+  code is 0.6 to 2.4% slower, since a register's place is subtracted and
+  no longer added; baseline code is 4% larger.
+- **What measuring found and fixed**: a returned frame's words carried
+  through the run loop, 4.5 ns a call from the interpreter; two
+  operations a call and return could do in one; a block's flags computed
+  at every call; and an argument slot that gathered every block passed
+  through it, by which the optimizer took minutes for a method handing on
+  800 blocks and takes under a second now.

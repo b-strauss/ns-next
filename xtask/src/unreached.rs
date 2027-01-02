@@ -1,23 +1,32 @@
-//! The tests no stress mode and no platform reaches, and the nextest
-//! profiles that leave them out (`docs/design/README.md`, "Gates").
+//! The tests no stress mode and no platform reaches, those that run no
+//! program though they reach the runtime, and the nextest profiles that leave
+//! the first out (`docs/design/README.md`, "Gates").
 //!
 //! A test whose process makes no interpreter and reads no runtime switch
 //! answers the same under every stress mode but the wide encoding's, and
-//! the same under that one too unless it compiles a body; a test that
-//! reaches no platform-dependent code answers the same in the Docker
-//! containers as on the host. Which tests these are is measured: the
-//! default profile's suite run with the reach record on
-//! (`ns_runtime::reach`), every test that recorded no `runtime` listed in
-//! `LIST` with what it did record, by `cargo xtask unreached-tests`. The
-//! `commit` group runs its suite with the record on too and fails when a
-//! listed test now reaches more than the list says, so the list never
-//! leaves out a test that a change made reachable; a test the list does
-//! not name runs everywhere.
+//! the same under that one too unless it compiles a body. A listed test of
+//! the front end that reaches none of what is recorded (`[nothing]`:
+//! `ns-syntax`'s, and `ns-analyzer`'s integration tests) answers the same on
+//! every platform, so another platform's commit gate and the Docker groups
+//! leave it out (`is_left_out_beside_linux`).
+//! A test that reaches the runtime and runs no Newspeak program runs no
+//! Newspeak code but the core library's boot, which every other test runs too;
+//! it is listed under `[runtime]`, and no profile but a stress run's leaves it
+//! out. Which tests these are is measured: the default profile's suite run with
+//! the reach record on (`ns_runtime::reach`), every test that recorded no
+//! `program` listed in `LIST` with what it did record, by `cargo xtask
+//! unreached-tests`. The commit gate, `commit` and `commit-full`, runs its suite
+//! with the record on too and fails when a listed test now reaches more than the
+//! list says, so the list never leaves out a test that a change made reachable,
+//! and when a listed test is gone. A test the list does not name runs
+//! everywhere.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use ns_runtime::reach::Reach;
+
+use crate::stress;
 
 /// The list, relative to the repository root.
 pub(crate) const LIST: &str = "xtask/unreached-tests.txt";
@@ -28,7 +37,7 @@ pub(crate) const RECORD_DIRECTORY: &str = "target/reach";
 
 /// The nextest config the stress and Docker groups run with, relative to
 /// the repository root: the repository's own, `.config/nextest.toml`, with
-/// the profiles `GENERATED_PROFILES` appended, written afresh before each
+/// the profiles `profiles` appended, written afresh before each
 /// use. A file rather than a filterset on the command line, which would
 /// pass Windows' limit of 32 KiB, and which a Docker step's command, a
 /// command line on the host too, could not carry either.
@@ -37,17 +46,67 @@ pub(crate) const GENERATED_CONFIG: &str = "target/xtask/nextest.toml";
 /// The repository's nextest config, relative to its root.
 const CONFIG: &str = ".config/nextest.toml";
 
-/// The profile every stress mode but WIDE runs: `stress` without any
-/// listed test.
-pub(crate) const STRESS_PROFILE: &str = "stress-reached";
-
-/// The profile WIDE runs: `stress` without the listed tests that compile
-/// no body, since the wide encoding changes what the compiler builds.
-pub(crate) const WIDE_PROFILE: &str = "stress-wide-reached";
-
-/// The profile the Docker groups run: `default` without the listed tests
-/// that reach no platform-dependent code.
+/// The profile the Docker groups run: `default` without what
+/// `is_left_out_beside_linux` leaves out.
 pub(crate) const PLATFORM_PROFILE: &str = "platform";
+
+/// The same for a platform's commit gate on GitHub, with the settings of the
+/// profile `ci`.
+pub(crate) const PLATFORM_CI_PROFILE: &str = "platform-ci";
+
+/// The listed tests only Windows builds, `#[cfg(windows)]` on each, by binary
+/// and name: the list is measured there, and Linux, which holds it to the tests
+/// there are too, knows them by this. None is left out on another platform, or
+/// no job on GitHub would run it.
+const ONLY_ON_WINDOWS: [(&str, &str); 5] = [
+    (
+        "ns-cli::bin/ns-next",
+        "debug::sources::tests::a_canonical_and_a_spelled_path_of_one_file_agree",
+    ),
+    (
+        "ns-cli::bin/ns-next",
+        "debug::sources::tests::a_module_whose_file_is_gone_is_still_named_by_its_path",
+    ),
+    (
+        "ns-cli::bin/ns-next",
+        "program::tests::a_module_on_another_drive_has_no_path_in_the_project",
+    ),
+    (
+        "ns-cli::bin/ns-next",
+        "program::tests::a_verbatim_path_lies_on_the_drive_its_plain_form_names",
+    ),
+    (
+        "ns-cli::bin/ns-next",
+        "project::tests::a_unc_path_is_absolute_with_either_separator",
+    ),
+];
+
+fn is_built_on_windows_alone(test: &TestId) -> bool {
+    ONLY_ON_WINDOWS.contains(&(test.binary.as_str(), test.name.as_str()))
+}
+
+/// The test that a checkout's line ends change nothing the front end reads, on
+/// which leaving its tests out rests, runs on every platform.
+const READS_EITHER_LINE_END: &str = "ns-syntax::line_endings";
+
+/// Whether the platforms beside Linux on x64 leave the listed test `test` out,
+/// which reaches `reaches`: one of `ns-syntax`, or of `ns-analyzer`'s
+/// integration tests, that reaches nothing the record knows. By package, not by the list alone: the record sees only marked
+/// code, and these two choose nothing by platform, which
+/// `the_packages_left_out_choose_nothing_by_platform` holds. They are nearly all
+/// of what the listed tests cost.
+fn is_left_out_beside_linux(test: &TestId, reaches: &BTreeSet<Reach>) -> bool {
+    let is_of_the_packages = test.binary == "ns-syntax"
+        || test.binary.starts_with("ns-syntax::")
+        || test
+            .binary
+            .strip_prefix("ns-analyzer::")
+            .is_some_and(|rest| !rest.starts_with("bin/"));
+    is_of_the_packages
+        && test.binary != READS_EITHER_LINE_END
+        && reaches.is_empty()
+        && !is_built_on_windows_alone(test)
+}
 
 /// The binaries never listed: the memory layer's, which is the platform
 /// layer itself.
@@ -112,8 +171,22 @@ fn writable(text: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || "_:./-".contains(character))
 }
 
+/// What the list says of a test that recorded `reached`: that, or `runtime`
+/// alone once it is among it, since a process records neither the compiler
+/// nor the platform after it and what came before says nothing about the
+/// test. `None` for a test that ran a program, which is not listed.
+fn listed_as(reached: &BTreeSet<Reach>) -> Option<BTreeSet<Reach>> {
+    if reached.contains(&Reach::Program) {
+        None
+    } else if reached.contains(&Reach::Runtime) {
+        Some(BTreeSet::from([Reach::Runtime]))
+    } else {
+        Some(reached.clone())
+    }
+}
+
 /// The list made from a recorded run of `tests`: each test that recorded
-/// no `runtime`, with what it did record, but the memory layer's and those
+/// no `program`, with what it did record, but the memory layer's and those
 /// whose names a filterset could not carry, which `unwritable` collects.
 pub(crate) fn unreached_of(
     tests: &[TestId],
@@ -125,15 +198,14 @@ pub(crate) fn unreached_of(
         if test.binary == NEVER_LISTED || test.binary.starts_with(&format!("{NEVER_LISTED}::")) {
             continue;
         }
-        let reached = record.get(test).cloned().unwrap_or_default();
-        if reached.contains(&Reach::Runtime) {
+        let Some(listed) = listed_as(record.get(test).unwrap_or(&BTreeSet::new())) else {
             continue;
-        }
+        };
         if !writable(&test.binary) || !writable(&test.name) {
             unwritable.push(test.clone());
             continue;
         }
-        unreached.insert(test.clone(), reached);
+        unreached.insert(test.clone(), listed);
     }
     unreached
 }
@@ -161,11 +233,12 @@ pub(crate) fn format_list(unreached: &Reaches) -> String {
             .push(test);
     }
     let mut text = String::from(
-        "# The tests of the default profile that make no interpreter and read no\n\
-         # runtime switch, under the heading of what else they reach: the compiler\n\
-         # (the wide encoding's switch read) and platform-dependent code. Written by\n\
-         # `cargo xtask unreached-tests`, which measures it; `cargo xtask gates\n\
-         # commit` fails when a test listed here reaches more (xtask/src/unreached.rs).\n",
+        "# The tests of the default profile that run no Newspeak program, under the\n\
+         # heading of what they reach: the runtime (an interpreter made, or a\n\
+         # runtime switch read), or without it the compiler (the wide encoding's\n\
+         # switch read) and platform-dependent code. Written by `cargo xtask\n\
+         # unreached-tests`, which measures it; `cargo xtask gates commit` fails\n\
+         # when a test listed here reaches more (xtask/src/unreached.rs).\n",
     );
     for (reaches, tests) in sections {
         text.push_str(&format!(
@@ -193,18 +266,18 @@ pub(crate) fn parse_list(text: &str) -> Result<Reaches, String> {
             .strip_prefix('[')
             .and_then(|rest| rest.strip_suffix(']'))
         {
+            let no_heading = || format!("line {number}: no heading {heading}");
             let reaches = if heading == "nothing" {
                 BTreeSet::new()
             } else {
                 heading
                     .split(' ')
-                    .map(|name| {
-                        Reach::named(name)
-                            .filter(|reach| *reach != Reach::Runtime)
-                            .ok_or_else(|| format!("line {number}: no heading {heading}"))
-                    })
+                    .map(|name| Reach::named(name).ok_or_else(no_heading))
                     .collect::<Result<_, _>>()?
             };
+            if listed_as(&reaches).as_ref() != Some(&reaches) {
+                return Err(no_heading());
+            }
             current = Some(reaches);
             continue;
         }
@@ -225,13 +298,19 @@ pub(crate) fn parse_list(text: &str) -> Result<Reaches, String> {
 }
 
 /// The listed tests that a recorded run found reaching more than the list
-/// says, each with what it reached.
+/// says, each with what it reached. One listed as reaching the runtime is
+/// left out of nothing the compiler or the platform decides, so only a
+/// program is more.
 pub(crate) fn stale(unreached: &Reaches, record: &Reaches) -> Vec<String> {
     unreached
         .iter()
         .filter_map(|(test, listed)| {
             let reached = record.get(test)?;
-            (!reached.is_subset(listed)).then(|| {
+            let is_covered = match listed_as(reached) {
+                None => false,
+                Some(reached) => listed.contains(&Reach::Runtime) || reached.is_subset(listed),
+            };
+            (!is_covered).then(|| {
                 format!(
                     "{} {} (reaches {})",
                     test.binary,
@@ -243,19 +322,24 @@ pub(crate) fn stale(unreached: &Reaches, record: &Reaches) -> Vec<String> {
         .collect()
 }
 
-/// The listed tests that did not run among `tests`: a renamed or removed
-/// test's entry, which leaves its name in every generated filter.
-pub(crate) fn dead(unreached: &Reaches, tests: &[TestId]) -> Vec<String> {
-    let ran: BTreeSet<&TestId> = tests.iter().collect();
+/// The listed tests that are not there among `tests`, those of a platform that
+/// is Windows or not: a renamed or removed test's entry, which leaves its name
+/// in every generated filter. A test only Windows builds is gone where Windows
+/// lacks it, and one another platform has is none of them any more.
+pub(crate) fn dead(unreached: &Reaches, tests: &[TestId], on_windows: bool) -> Vec<String> {
+    let there: BTreeSet<&TestId> = tests.iter().collect();
     unreached
         .keys()
-        .filter(|test| !ran.contains(test))
+        .filter(|test| {
+            let is_expected = on_windows || !is_built_on_windows_alone(test);
+            there.contains(test) != is_expected
+        })
         .map(|test| format!("{} {}", test.binary, test.name))
         .collect()
 }
 
 /// The tests among `tests` the list does not name that the record found
-/// reaching no runtime: a measurement would list them, so the gates could
+/// running no program: a measurement would list them, so the gates could
 /// leave them out too.
 pub(crate) fn could_be_listed(
     unreached: &Reaches,
@@ -269,20 +353,26 @@ pub(crate) fn could_be_listed(
         .collect()
 }
 
-/// The golden a trial of `ns-cli`'s `run_goldens` runs, `golden::<lowering>::<path>`
-/// naming `goldens/<path>.ns`: its path, or `None` for another test.
+/// The golden a trial of `ns-cli` runs, `goldens/<path>.ns`: its path, or `None`
+/// for another test. In `run_goldens` it is named `golden::<lowering>::<path>`
+/// or `golden::stress::<modes>::<path>`; in `converted_goldens`, which runs it
+/// in the other dialect to the same outcome, after that check's name. Both, so
+/// that each half of the commit gate (`commit_choice::Half`) has programs to
+/// hold its record to.
 fn golden_of(test: &TestId) -> Option<&str> {
-    if test.binary != "ns-cli::run_goldens" {
-        return None;
-    }
-    let rest = test.name.strip_prefix("golden::")?;
-    Some(rest.split_once("::")?.1)
+    let start = match test.binary.as_str() {
+        "ns-cli::run_goldens" => "golden::",
+        "ns-cli::converted_goldens" => "every_converted_golden_runs_to_its_outcome::",
+        _ => return None,
+    };
+    let rest = test.name.strip_prefix(start)?;
+    Some(rest.rsplit_once("::")?.1)
 }
 
 /// Whether the golden at `path` below `goldens/` ends its run with status
-/// 0, as its `.toml` records: a program that ran to its end, so its run
-/// made an interpreter. A golden refused before it runs -- a resolve or
-/// parse error -- makes none, and is no sentinel.
+/// 0, as its `.toml` records: a program that ran to its end. A golden
+/// refused before it runs -- a resolve or parse error -- runs none, and is
+/// no sentinel.
 pub(crate) fn golden_exits_with_zero(root: &Path, path: &str) -> bool {
     std::fs::read_to_string(root.join("goldens").join(format!("{path}.toml"))).is_ok_and(|text| {
         text.lines()
@@ -293,7 +383,7 @@ pub(crate) fn golden_exits_with_zero(root: &Path, path: &str) -> bool {
 
 /// The sentinel over a recorded run of `tests`: every golden trial whose
 /// program runs to status 0 -- `exits_with_zero` says which, by the
-/// golden's path -- recorded `runtime`, and there are such trials. One
+/// golden's path -- recorded `program`, and there are such trials. One
 /// that did not means the record has come unwired from the interpreter --
 /// a marker lost across the child process, say -- and a list measured
 /// from it would leave out tests that run programs.
@@ -314,7 +404,7 @@ pub(crate) fn sentinel(
         .filter(|test| {
             !record
                 .get(test)
-                .is_some_and(|reaches| reaches.contains(&Reach::Runtime))
+                .is_some_and(|reaches| reaches.contains(&Reach::Program))
         })
         .map(|test| format!("{} {}", test.binary, test.name))
         .collect();
@@ -322,7 +412,7 @@ pub(crate) fn sentinel(
         return Ok(());
     }
     Err(format!(
-        "the reach record missed the runtime of {} of {} tests that run a program, so it \
+        "the reach record missed the program of {} of {} tests that run a program, so it \
          cannot be trusted to list tests:\n  {}",
         unrecorded.len(),
         programs.len(),
@@ -332,13 +422,13 @@ pub(crate) fn sentinel(
 
 /// A filterset matching the listed tests `leave_out` picks, a term per
 /// binary, or `None` when it picks none.
-pub(crate) fn exclusion(
+fn exclusion(
     unreached: &Reaches,
-    leave_out: impl Fn(&BTreeSet<Reach>) -> bool,
+    leave_out: impl Fn(&TestId, &BTreeSet<Reach>) -> bool,
 ) -> Option<String> {
     let mut by_binary: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (test, reaches) in unreached {
-        if leave_out(reaches) {
+        if leave_out(test, reaches) {
             by_binary
                 .entry(test.binary.as_str())
                 .or_default()
@@ -385,22 +475,38 @@ fn default_filter(config: &str, profile: &str) -> Result<String, String> {
     Err(format!("{header} in {CONFIG} sets no default-filter"))
 }
 
-/// Whether a profile leaves out a listed test that reaches what it is
-/// given.
-type LeaveOut = fn(&BTreeSet<Reach>) -> bool;
+/// Whether a profile leaves out a listed test, by what it reaches.
+type LeavesOut = Box<dyn Fn(&TestId, &BTreeSet<Reach>) -> bool>;
 
-/// The generated profiles: each one's name, the profile it inherits --
-/// its test groups, its overrides and its filter, which it narrows -- and
-/// which listed tests it leaves out.
-const GENERATED_PROFILES: [(&str, &str, LeaveOut); 3] = [
-    (STRESS_PROFILE, "stress", |_| true),
-    (WIDE_PROFILE, "stress", |reaches| {
-        !reaches.contains(&Reach::Compiler)
-    }),
-    (PLATFORM_PROFILE, "default", |reaches| {
-        !reaches.contains(&Reach::Platform)
-    }),
-];
+/// A generated profile.
+pub(crate) struct Profile {
+    pub(crate) name: String,
+    /// The profile it takes its settings and overrides from.
+    pub(crate) inherits: &'static str,
+    /// The profile whose filter it narrows.
+    pub(crate) narrows: &'static str,
+    pub(crate) leaves_out: LeavesOut,
+    /// Filtersets of what else it leaves out.
+    pub(crate) also: Vec<String>,
+}
+
+/// The generated profiles: the Docker groups', the platforms' commit gates' and
+/// the stress runs'.
+fn profiles() -> Vec<Profile> {
+    let platform = |name: &str, inherits| Profile {
+        name: name.to_string(),
+        inherits,
+        narrows: "default",
+        leaves_out: Box::new(is_left_out_beside_linux),
+        also: Vec::new(),
+    };
+    let mut profiles = vec![
+        platform(PLATFORM_PROFILE, "default"),
+        platform(PLATFORM_CI_PROFILE, "ci"),
+    ];
+    profiles.extend(stress::profiles());
+    profiles
+}
 
 /// The repository's nextest config `config` with the generated profiles
 /// appended, each leaving out of its parent's filter the listed tests it
@@ -413,14 +519,20 @@ pub(crate) fn generated_config(config: &str, unreached: &Reaches) -> Result<Stri
     text.push_str(&format!(
         "\n# Generated by `cargo xtask nextest-config` from {LIST}: do not edit.\n"
     ));
-    for (name, parent, leave_out) in GENERATED_PROFILES {
-        let parent_filter = default_filter(config, parent)?;
-        let filter = match exclusion(unreached, leave_out) {
-            Some(listed) => format!("({parent_filter}) and not ({listed})"),
-            None => parent_filter,
+    for profile in profiles() {
+        let narrowed = default_filter(config, profile.narrows)?;
+        let left_out: Vec<String> = exclusion(unreached, &profile.leaves_out)
+            .into_iter()
+            .chain(profile.also)
+            .collect();
+        let filter = if left_out.is_empty() {
+            narrowed
+        } else {
+            format!("({narrowed}) and not ({})", left_out.join(" | "))
         };
         text.push_str(&format!(
-            "\n[profile.{name}]\ninherits = \"{parent}\"\ndefault-filter = \"{filter}\"\n"
+            "\n[profile.{}]\ninherits = \"{}\"\ndefault-filter = \"{filter}\"\n",
+            profile.name, profile.inherits
         ));
     }
     Ok(text)
@@ -467,6 +579,10 @@ mod tests {
                 TestId::new("ns-runtime", "compact::a_wide_body"),
                 reaches(&[Reach::Compiler, Reach::Platform]),
             ),
+            (
+                TestId::new("ns-runtime::resolver", "a_name_resolves"),
+                reaches(&[Reach::Runtime]),
+            ),
         ]
         .into_iter()
         .collect()
@@ -477,19 +593,25 @@ mod tests {
         let text = format_list(&example());
         assert!(text.contains("\n[nothing]\nns-syntax lexer::a_name\n"));
         assert!(text.contains("\n[compiler platform]\nns-runtime compact::a_wide_body\n"));
+        assert!(text.contains("\n[runtime]\nns-runtime::resolver a_name_resolves\n"));
         assert_eq!(parse_list(&text), Ok(example()));
         assert!(
             parse_list("ns-syntax a_test\n").is_err(),
             "before a heading"
         );
-        assert!(parse_list("[runtime]\nns-syntax a_test\n").is_err());
+        for heading in ["program", "runtime program", "runtime compiler", "else"] {
+            assert!(
+                parse_list(&format!("[{heading}]\nns-syntax a_test\n")).is_err(),
+                "{heading}"
+            );
+        }
         assert!(parse_list("[nothing]\nns-syntax a(test)\n").is_err());
     }
 
     /// The real list parses, and names no test of the memory layer.
     #[test]
     fn the_checked_in_list_parses() {
-        let text = std::fs::read_to_string(crate::repository_root().join(LIST)).expect("the list");
+        let text = crate::checkout::text(crate::repository_root().join(LIST));
         let unreached = parse_list(&text).expect("a list");
         assert!(!unreached.is_empty());
         assert!(
@@ -500,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn a_test_that_reaches_the_runtime_or_the_memory_layer_is_not_listed() {
+    fn a_test_that_runs_a_program_or_is_the_memory_layers_is_not_listed() {
         let tests = [
             TestId::new("ns-syntax", "lexer::a_name"),
             TestId::new("ns-runtime::vm", "a_send"),
@@ -508,21 +630,25 @@ mod tests {
             TestId::new("ns-memory::reservation", "a_commit"),
             TestId::new("ns-cli::run_goldens", "golden::a name with spaces"),
             TestId::new("ns-cli::debug_metadata", "metadata::Kernel.ns"),
+            TestId::new("ns-runtime::resolver", "a_name_resolves"),
         ];
         let record: Reaches = [
+            (tests[1].clone(), reaches(&[Reach::Runtime, Reach::Program])),
+            (tests[5].clone(), reaches(&[Reach::Compiler])),
+            // What it reached before the runtime says nothing more of it.
             (
-                tests[1].clone(),
+                tests[6].clone(),
                 reaches(&[Reach::Runtime, Reach::Compiler]),
             ),
-            (tests[5].clone(), reaches(&[Reach::Compiler])),
         ]
         .into_iter()
         .collect();
         let mut unwritable = Vec::new();
         let unreached = unreached_of(&tests, &record, &mut unwritable);
         let listed: Vec<&TestId> = unreached.keys().collect();
-        assert_eq!(listed, [&tests[5], &tests[0]]);
+        assert_eq!(listed, [&tests[5], &tests[6], &tests[0]]);
         assert_eq!(unreached[&tests[5]], reaches(&[Reach::Compiler]));
+        assert_eq!(unreached[&tests[6]], reaches(&[Reach::Runtime]));
         assert_eq!(unwritable, [tests[4].clone()], "runs everywhere instead");
     }
 
@@ -548,11 +674,26 @@ mod tests {
             // Not listed: runs everywhere anyway.
             (
                 TestId::new("ns-runtime::vm", "a_send"),
-                reaches(&[Reach::Runtime]),
+                reaches(&[Reach::Runtime, Reach::Program]),
+            ),
+            // Listed as reaching the runtime, which covers all but a program.
+            (
+                TestId::new("ns-runtime::resolver", "a_name_resolves"),
+                reaches(&[Reach::Runtime, Reach::Platform]),
             ),
         ]
         .into_iter()
         .collect();
+        let runs_a_program: Reaches = [(
+            TestId::new("ns-runtime::resolver", "a_name_resolves"),
+            reaches(&[Reach::Runtime, Reach::Program]),
+        )]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            stale(&unreached, &runs_a_program),
+            ["ns-runtime::resolver a_name_resolves (reaches runtime program)"]
+        );
         assert_eq!(
             stale(&unreached, &record),
             [
@@ -563,33 +704,30 @@ mod tests {
     }
 
     #[test]
-    fn each_profile_leaves_out_what_it_need_not_run() {
+    fn the_platform_profile_leaves_out_what_no_platform_reaches() {
         let unreached = example();
-        let left_out = |profile: &str| {
-            let (_, _, leave_out) = GENERATED_PROFILES
-                .iter()
-                .find(|(name, _, _)| *name == profile)
-                .expect("a profile");
-            exclusion(&unreached, leave_out).expect("some")
-        };
-        assert_eq!(
-            left_out(STRESS_PROFILE),
-            "(binary_id(=ns-cli::bin/ns-next) & (test(=project::a_path))) \
-             | (binary_id(=ns-cli::debug_metadata) & (test(=metadata::Kernel.ns))) \
-             | (binary_id(=ns-runtime) & (test(=compact::a_wide_body))) \
-             | (binary_id(=ns-syntax) & (test(=lexer::a_name)))"
-        );
-        assert_eq!(
-            left_out(WIDE_PROFILE),
-            "(binary_id(=ns-cli::bin/ns-next) & (test(=project::a_path))) \
-             | (binary_id(=ns-syntax) & (test(=lexer::a_name)))"
-        );
-        assert_eq!(
-            left_out(PLATFORM_PROFILE),
-            "(binary_id(=ns-cli::debug_metadata) & (test(=metadata::Kernel.ns))) \
-             | (binary_id(=ns-syntax) & (test(=lexer::a_name)))"
-        );
-        assert_eq!(exclusion(&Reaches::new(), |_| true), None);
+        let profiles = profiles();
+        // nextest refuses a config that names a profile twice.
+        let names: BTreeSet<&str> = profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        assert_eq!(names.len(), profiles.len());
+        for (platform, name, inherits) in [
+            (&profiles[0], PLATFORM_PROFILE, "default"),
+            (&profiles[1], PLATFORM_CI_PROFILE, "ci"),
+        ] {
+            assert_eq!(
+                (platform.name.as_str(), platform.inherits),
+                (name, inherits)
+            );
+            assert_eq!(platform.narrows, "default");
+            assert_eq!(
+                exclusion(&unreached, &platform.leaves_out).expect("some"),
+                "(binary_id(=ns-syntax) & (test(=lexer::a_name)))"
+            );
+        }
+        assert_eq!(exclusion(&Reaches::new(), |_, _| true), None);
     }
 
     #[test]
@@ -600,14 +738,13 @@ mod tests {
         let generated = generated_config(config, &example()).expect("a config");
         assert!(generated.starts_with(config));
         assert!(generated.contains(
-            "\n[profile.stress-reached]\ninherits = \"stress\"\n\
+            "\n[profile.stress-moving-code]\ninherits = \"stress\"\n\
              default-filter = \"(not package(ns-memory)) and not ((binary_id(=ns-cli::bin/ns-next)"
         ));
         assert!(generated.contains(
             "\n[profile.platform]\ninherits = \"default\"\n\
-             default-filter = \"(not binary(slow)) and not ((binary_id(=ns-cli::debug_metadata)"
+             default-filter = \"(not binary(slow)) and not ((binary_id(=ns-syntax)"
         ));
-        assert!(generated.contains("\n[profile.stress-wide-reached]\ninherits = \"stress\"\n"));
         assert!(generated_config("[profile.stress]\n", &example()).is_err());
     }
 
@@ -615,10 +752,13 @@ mod tests {
     /// narrow.
     #[test]
     fn the_repositorys_config_has_the_parents_filters() {
-        let config = std::fs::read_to_string(crate::repository_root().join(CONFIG))
-            .expect("the nextest config");
-        for (_, parent, _) in GENERATED_PROFILES {
-            assert!(default_filter(&config, parent).is_ok(), "{parent}");
+        let config = crate::checkout::text(crate::repository_root().join(CONFIG));
+        for profile in profiles() {
+            assert!(
+                default_filter(&config, profile.narrows).is_ok(),
+                "{}",
+                profile.name
+            );
         }
     }
 
@@ -657,24 +797,392 @@ mod tests {
         let ran: Vec<TestId> = unreached.keys().skip(1).cloned().collect();
         let first = unreached.keys().next().expect("a test");
         assert_eq!(
-            dead(&unreached, &ran),
+            dead(&unreached, &ran, true),
             [format!("{} {}", first.binary, first.name)]
         );
         let all: Vec<TestId> = unreached.keys().cloned().collect();
-        assert!(dead(&unreached, &all).is_empty());
+        assert!(dead(&unreached, &all, true).is_empty());
+    }
+
+    /// A test only Windows builds is gone where Windows lacks it, and named
+    /// wrongly where Linux has it.
+    #[test]
+    fn a_test_only_windows_builds_is_missing_nowhere_else() {
+        let (binary, name) = ONLY_ON_WINDOWS[0];
+        let windows = TestId::new(binary, name);
+        let unreached = Reaches::from([(windows.clone(), BTreeSet::new())]);
+        let named = [format!("{binary} {name}")];
+        assert_eq!(dead(&unreached, &[], false), Vec::<String>::new());
+        assert_eq!(dead(&unreached, &[], true), named);
+        let there = [windows];
+        assert_eq!(dead(&unreached, &there, true), Vec::<String>::new());
+        assert_eq!(dead(&unreached, &there, false), named);
+    }
+
+    /// The list as it stands in the repository.
+    fn the_list() -> Reaches {
+        let text = crate::checkout::text(crate::repository_root().join(LIST));
+        parse_list(&text).expect("a list")
+    }
+
+    /// Each entry of `ONLY_ON_WINDOWS` is a listed test, or it stands there for
+    /// nothing, and is left out nowhere.
+    #[test]
+    fn every_test_only_windows_builds_is_listed_and_left_out_nowhere() {
+        let listed = the_list();
+        for (binary, name) in ONLY_ON_WINDOWS {
+            let test = TestId::new(binary, name);
+            let reaches = listed.get(&test).unwrap_or_else(|| panic!("{name}"));
+            assert!(!is_left_out_beside_linux(&test, reaches), "{name}");
+        }
+    }
+
+    /// Another platform leaves out tests of the two packages alone, those that
+    /// reach nothing, and each name of the rule answers to some.
+    #[test]
+    fn a_platform_leaves_out_the_front_ends_tests_alone() {
+        let listed = the_list();
+        let left_out: BTreeSet<&str> = listed
+            .iter()
+            .filter(|(test, reaches)| is_left_out_beside_linux(test, reaches))
+            .map(|(test, _)| test.binary.as_str())
+            .collect();
+        for binary in ["ns-syntax", "ns-syntax::recovery", "ns-analyzer::corpus"] {
+            assert!(left_out.contains(binary), "{binary}");
+        }
+        for binary in &left_out {
+            assert!(
+                binary.starts_with("ns-syntax") || binary.starts_with("ns-analyzer::"),
+                "{binary}"
+            );
+        }
+        // Its file, not its place in the list: a measurement runs this test, and
+        // a new list comes only from one that passes.
+        let (package, file) = READS_EITHER_LINE_END.split_once("::").expect("a test file");
+        assert!(
+            crate::repository_root()
+                .join(format!("crates/{package}/tests/{file}.rs"))
+                .is_file()
+        );
+        let nothing = BTreeSet::new();
+        for binary in [
+            READS_EITHER_LINE_END,
+            "ns-analyzer",
+            "ns-analyzer::bin/ns-next-analyzer",
+            "ns-tooling",
+            "ns-runtime",
+            "ns-cli::bin/ns-next",
+            "xtask::bin/xtask",
+        ] {
+            assert!(
+                !is_left_out_beside_linux(&TestId::new(binary, "a_test"), &nothing),
+                "{binary}"
+            );
+        }
+        for reach in [Reach::Runtime, Reach::Compiler, Reach::Platform] {
+            assert!(!is_left_out_beside_linux(
+                &TestId::new("ns-syntax", "a_test"),
+                &BTreeSet::from([reach])
+            ));
+        }
+    }
+
+    /// The words by which `text`, a Rust source, asks for the platform it is
+    /// built for: inside a `cfg` of any form, over however many lines, a name of
+    /// the platform; anywhere, the standard library's constants of it and its
+    /// modules by system and architecture. A line that is a comment whole says
+    /// nothing. Other text that has the words, a string's, is taken for a choice:
+    /// a wrong alarm is seen, a missed choice is not. Each is answered as often
+    /// as it stands there, so that a file's choices can be counted.
+    fn platform_choices(text: &str) -> Vec<String> {
+        let code: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        // Each word with where it begins and ends.
+        let mut words: Vec<(usize, usize)> = Vec::new();
+        let mut begun = None;
+        for (index, character) in code.char_indices().chain([(code.len(), ' ')]) {
+            if character.is_alphanumeric() || character == '_' {
+                begun.get_or_insert(index);
+            } else if let Some(start) = begun.take() {
+                words.push((start, index));
+            }
+        }
+        let mut choices = Vec::new();
+        // Where the outermost `cfg` being read ends.
+        let mut configured = 0;
+        for (start, end) in words {
+            let word = &code[start..end];
+            let after = code[end..].trim_start();
+            if word.starts_with("cfg") {
+                let opened = after.trim_start_matches('!').trim_start();
+                if opened.starts_with(['(', '{', '[']) {
+                    let opening = code.len() - opened.len();
+                    configured = configured.max(opening + group_length(opened));
+                }
+            }
+            let is_of_a_path = after.starts_with("::") || code[..start].trim_end().ends_with("::");
+            let is_a_choice = match word {
+                "consts" | "is_separator" => true,
+                "os" | "arch" => is_of_a_path,
+                "windows" | "unix" | "ns_jit" => start < configured,
+                _ => {
+                    word.starts_with("MAIN_SEPARATOR")
+                        || word.starts_with("CARGO_CFG_")
+                        || (word.starts_with("target_") && start < configured)
+                }
+            };
+            if is_a_choice {
+                choices.push(word.to_string());
+            }
+        }
+        choices
+    }
+
+    /// The length of the bracketed group `text` begins with.
+    fn group_length(text: &str) -> usize {
+        let mut depth = 0_usize;
+        for (index, character) in text.char_indices() {
+            match character {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return index + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        text.len()
     }
 
     #[test]
-    fn an_unlisted_test_that_reaches_nothing_could_be_listed() {
+    fn every_spelling_of_a_choice_by_platform_is_seen() {
+        for choice in [
+            "#[cfg(windows)]",
+            "#[cfg(not(unix))]",
+            "#[cfg(any(\n    windows,\n    test\n))]",
+            "#[cfg(any(test, not(debug_assertions)), all(\n// why\ntarget_os = \"linux\"))]",
+            "if cfg!(target_family = \"unix\") {}",
+            "#[cfg_attr(\n    target_vendor = \"apple\",\n    ignore\n)]",
+            "#[cfg(target_arch = \"aarch64\")]",
+            "#[cfg(target_pointer_width = \"64\")]",
+            "#[cfg(target_env = \"gnu\")]",
+            "#[cfg(ns_jit)]",
+            "cfg_select! {\n    windows => { 1 }\n    _ => { 2 }\n}",
+            "std::env::consts::OS == \"windows\"",
+            "use std::env::{self, consts};",
+            "std::path::MAIN_SEPARATOR",
+            "std::path::MAIN_SEPARATOR_STR",
+            "std::path::is_separator('/')",
+            "use std::os::windows::fs::OpenOptionsExt;",
+            "use std::arch::x86_64::__cpuid;",
+            "std::env::var(\"CARGO_CFG_TARGET_OS\")",
+        ] {
+            assert!(!platform_choices(choice).is_empty(), "{choice}");
+        }
+        for none in [
+            "// #[cfg(windows)]",
+            "#[cfg(test)]\nmod tests { fn windows() {} }",
+            "#[cfg(debug_assertions)]\nlet windows = text.windows(2);",
+            "#[cfg(feature = \"test-support\")] fn a_unix_path() {}",
+            "let target_directory = 1;",
+        ] {
+            assert_eq!(platform_choices(none), Vec::<String>::new(), "{none}");
+        }
+    }
+
+    /// The Rust sources under `directory`.
+    fn sources(directory: &Path) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        let mut pending = vec![directory.to_path_buf()];
+        while let Some(current) = pending.pop() {
+            for entry in std::fs::read_dir(&current).expect("a directory") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// The workspace's packages `package` is built from, itself among them, by
+    /// the paths of its `[dependencies]` and theirs.
+    fn built_from(package: &str, found: &mut BTreeSet<String>) {
+        if !found.insert(package.to_string()) {
+            return;
+        }
+        let manifest = crate::repository_root()
+            .join("crates")
+            .join(package)
+            .join("Cargo.toml");
+        let text = crate::checkout::text(manifest);
+        for dependency in text
+            .lines()
+            .skip_while(|line| line.trim() != "[dependencies]")
+            .skip(1)
+            .take_while(|line| !line.trim_start().starts_with('['))
+            .filter_map(|line| line.split_once("path = \"../"))
+            .filter_map(|(_, rest)| rest.split_once('"'))
+        {
+            built_from(dependency.0, found);
+        }
+    }
+
+    /// Where the runtime and the crates below it choose by platform, by path or
+    /// its beginning: an interpreter's code, its heap and its machine code, which
+    /// a process reaches only once it has recorded `runtime`, `compiler` for the
+    /// analysis of a compiled body, or `platform` at the memory layer, and a test
+    /// that recorded any of them is left out nowhere. So their choices are not
+    /// read at all. What a front-end test runs of the runtime -- the
+    /// resolver, the names, the literals -- is elsewhere, and chooses nothing.
+    const REACHED_WITH_THE_RUNTIME: [&str; 14] = [
+        "ns-memory/",
+        "ns-runtime/build.rs",
+        "ns-runtime/src/builtins/",
+        "ns-runtime/src/bytecode/leftovers",
+        "ns-runtime/src/heap.rs",
+        "ns-runtime/src/heap/",
+        "ns-runtime/src/interpreter/",
+        "ns-runtime/src/jit/",
+        // Its one choice allows code no JIT uses.
+        "ns-runtime/src/lib.rs",
+        "ns-runtime/src/stress/",
+        "ns-runtime/src/trace_events.rs",
+        "ns-runtime/src/trace_events/",
+        "ns-runtime/src/vm.rs",
+        "ns-runtime/tests/",
+    ];
+
+    /// The files outside those parts that choose by platform: each with how many
+    /// words `platform_choices` finds in it, and why no test left out reaches
+    /// one. The count makes a further choice in such a file a decision of its own:
+    /// whoever adds one says here why the reason covers it.
+    const CHOOSING: [(&str, usize, &str); 4] = [
+        (
+            "ns-analyzer/src/file_uri.rs",
+            1,
+            "the host's path style, which `file_path_of` alone reads once it has recorded `platform`",
+        ),
+        (
+            "ns-analyzer/tests/protocol.rs",
+            1,
+            "the choice is the `#[cfg(unix)]` of one test, which no list has",
+        ),
+        (
+            "ns-runtime/src/debugger/mod.rs",
+            1,
+            "`serve_commands_under_standing_frames`, which only the safepoint below frames of \
+             machine code calls (`interpreter/safepoint.rs`)",
+        ),
+        (
+            "ns-tooling/src/processor.rs",
+            11,
+            "`missing_processor_features`, which alone asks the processor, records `platform`; the \
+             rest is what it reads and unit tests of this package, which is left out nowhere",
+        ),
+    ];
+
+    /// The tests another platform leaves out answer the same there: the two
+    /// packages, their tests and what they are built from choose nothing by
+    /// platform, but for the choices `CHOOSING` counts and gives a reason for.
+    /// What this cannot see is a dependency from outside the workspace and the
+    /// standard library's own difference, a path's separator above all, which no
+    /// test left out prints.
+    #[test]
+    fn the_packages_left_out_choose_nothing_by_platform() {
+        let crates = crate::repository_root().join("crates");
+        let mut packages = BTreeSet::new();
+        built_from("ns-syntax", &mut packages);
+        built_from("ns-analyzer", &mut packages);
+        assert!(packages.contains("ns-memory"), "{packages:?}");
+        let mut reached_with_the_runtime = BTreeSet::new();
+        let mut found = BTreeMap::new();
+        for package in &packages {
+            let directory = crates.join(package);
+            let manifest = crate::checkout::text(directory.join("Cargo.toml"));
+            if !package.starts_with("ns-runtime") && !package.starts_with("ns-memory") {
+                assert!(!manifest.contains("[target."), "{package}'s dependencies");
+            }
+            for file in sources(&directory) {
+                let text = crate::checkout::text(&file);
+                let choices = platform_choices(&text);
+                if choices.is_empty() {
+                    continue;
+                }
+                let name = file
+                    .strip_prefix(&crates)
+                    .expect("a file of the crates")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let start = REACHED_WITH_THE_RUNTIME
+                    .iter()
+                    .find(|start| name.starts_with(*start));
+                match start {
+                    Some(start) => {
+                        reached_with_the_runtime.insert(*start);
+                    }
+                    None => {
+                        found.insert(name, choices);
+                    }
+                }
+            }
+        }
+        let counted: BTreeMap<&str, usize> = CHOOSING
+            .iter()
+            .map(|(name, count, _)| (*name, *count))
+            .collect();
+        let miscounted: Vec<String> = found
+            .keys()
+            .map(String::as_str)
+            .chain(counted.keys().copied())
+            .collect::<BTreeSet<&str>>()
+            .into_iter()
+            .filter_map(|name| {
+                let choices = found.get(name).map_or(&[][..], Vec::as_slice);
+                let expected = counted.get(name).copied().unwrap_or(0);
+                (choices.len() != expected)
+                    .then(|| format!("{name}: {} for {expected}, {choices:?}", choices.len()))
+            })
+            .collect();
+        assert!(
+            miscounted.is_empty(),
+            "a platform leaves out tests of this code (`is_left_out_beside_linux`), and it \
+             chooses by platform otherwise than `CHOOSING` counts:\n  {}",
+            miscounted.join("\n  ")
+        );
+        for start in REACHED_WITH_THE_RUNTIME {
+            assert!(
+                reached_with_the_runtime.contains(start),
+                "{start} chooses nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unlisted_test_that_runs_no_program_could_be_listed() {
         let unreached = example();
         let mut tests: Vec<TestId> = unreached.keys().cloned().collect();
         let new_one = TestId::new("ns-syntax", "lexer::a_new_test");
         let running = TestId::new("ns-runtime::vm", "a_send");
-        tests.extend([new_one.clone(), running.clone()]);
-        let record: Reaches = [(running, reaches(&[Reach::Runtime]))]
-            .into_iter()
-            .collect();
-        assert_eq!(could_be_listed(&unreached, &tests, &record), [new_one]);
+        let booting = TestId::new("ns-runtime::vm", "a_boot");
+        tests.extend([new_one.clone(), running.clone(), booting.clone()]);
+        let record: Reaches = [
+            (running, reaches(&[Reach::Runtime, Reach::Program])),
+            (booting.clone(), reaches(&[Reach::Runtime])),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            could_be_listed(&unreached, &tests, &record),
+            [booting, new_one]
+        );
     }
 
     #[test]
@@ -684,12 +1192,42 @@ mod tests {
         let refused = TestId::new("ns-cli::run_goldens", "golden::reference::language/refused");
         let tests = [golden.clone(), other, refused];
         let exits_with_zero = |path: &str| path == "language/a";
-        let recorded: Reaches = [(golden.clone(), reaches(&[Reach::Runtime]))]
+        let recorded: Reaches = [(golden.clone(), reaches(&[Reach::Runtime, Reach::Program]))]
             .into_iter()
             .collect();
         assert_eq!(sentinel(&tests, &recorded, exits_with_zero), Ok(()));
+        let booted: Reaches = [(golden.clone(), reaches(&[Reach::Runtime]))]
+            .into_iter()
+            .collect();
+        assert!(sentinel(&tests, &booted, exits_with_zero).is_err());
         let error = sentinel(&tests, &Reaches::new(), exits_with_zero).expect_err("unrecorded");
         assert!(error.contains("golden::optimized::language/a"), "{error}");
+        let stressed = TestId::new(
+            "ns-cli::run_goldens",
+            "golden::stress::COLLECT_HEAP+EXIT_LOOPS::language/a",
+        );
+        assert_eq!(golden_of(&stressed), Some("language/a"));
+        // The front end's half runs no trial but the converted goldens', which
+        // the record is held to there.
+        let converted = [TestId::new(
+            "ns-cli::converted_goldens",
+            "every_converted_golden_runs_to_its_outcome::reference::language/a",
+        )];
+        let recorded_converted =
+            Reaches::from([(converted[0].clone(), reaches(&[Reach::Program]))]);
+        assert_eq!(
+            sentinel(&converted, &recorded_converted, exits_with_zero),
+            Ok(())
+        );
+        assert!(sentinel(&converted, &Reaches::new(), exits_with_zero).is_err());
+        assert_eq!(
+            golden_of(&TestId::new(
+                "ns-cli::converted_goldens",
+                "source_as_data_runs_otherwise::optimized::language/a"
+            )),
+            None,
+            "a program that ends otherwise than its golden records"
+        );
         assert!(
             sentinel(&tests[1..], &recorded, exits_with_zero).is_err(),
             "no golden of a program ran"

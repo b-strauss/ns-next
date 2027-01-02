@@ -1,0 +1,242 @@
+/// Which objects a method's variables keep alive follows from the blocks that
+/// are made and still held, never from those the text could make and never from
+/// how the method runs: each line answers 1000 more for each time the watched
+/// object was gone after a collection. A `Passing` or a `Holding` is no Boolean,
+/// so that a conditional hands it its block, which it holds.
+class ABlockNeverMadeKeepsNoVariable = Object new () (
+  class World usingPlatform: platform = Object new (
+    |
+      kernel = platform kernel.
+      transcript = platform transcript.
+      passing = Passing new.
+      holding = Holding new.
+      subject = Subject new.
+      weak = kernel WeakArray new: 1.
+    |
+  ) (
+    class Passing = Object new (
+      |
+        last.
+      |
+    ) (
+      public ifTrue: action = (
+        last:: action.
+        ^action value.
+      )
+    )
+
+    class Holding = Object new (
+      |
+        last.
+      |
+    ) (
+      public ifTrue: action = (
+        last:: action.
+        ^1.
+      )
+    )
+
+    class Subject = Object new () (
+      public before: made other: other watched: watched = (
+        |
+          kept
+          own
+        |
+        own:: 1.
+        kept:: watch: watched.
+        other ifTrue: [kept:: nil].
+        made ifTrue: [own:: own + 1].
+        ^own + (gone: watched).
+      )
+
+      public between: made other: other watched: watched = (
+        |
+          kept
+          own
+        |
+        own:: 1.
+        kept:: watch: watched.
+        made ifTrue: [own:: own + 1].
+        other ifTrue: [kept:: nil].
+        ^own + (gone: watched).
+      )
+
+      public collected: made other: other watched: watched = (
+        |
+          kept
+          own
+        |
+        own:: 1.
+        kept:: watch: watched.
+        other ifTrue: [kept:: nil].
+        own:: own + (gone: watched).
+        made ifTrue: [own:: own + 1].
+        ^own + (gone: watched).
+      )
+
+      public escaping: made other: other watched: watched = (
+        |
+          kept
+          own
+        |
+        own:: 1.
+        kept:: watch: watched.
+        other ifTrue: [kept:: nil].
+        made ifTrue: [own:: own + 1].
+        ^own.
+      )
+
+      public itself: made other: other watched: watched = (
+        |
+          kept
+          own
+        |
+        own:: 1.
+        kept:: watch: watched.
+        made ifTrue: [
+          kept:: kept.
+          own:: own + 1.
+        ].
+        ^own + (gone: watched).
+      )
+
+      public parting: block with: condition odd: odd watched: watched = (
+        |
+          own
+          local
+        |
+        own:: 1.
+        local:: block.
+        own:: own + local value.
+        odd ifTrue: [
+          condition ifTrue: [own:: own + 1].
+        ] ifFalse: [
+          condition ifTrue: [
+            local:: nil.
+            own:: own + 1.
+          ].
+        ].
+        ^own + (gone: watched).
+      )
+    )
+
+    gone: watched = (
+      watched ifFalse: [^0].
+      kernel garbageCollect.
+      ^(weak at: 1) isNil ifTrue: [1000] ifFalse: [0].
+    )
+
+    watch: watched = (
+      |
+        held = {watched}.
+      |
+      watched ifTrue: [weak at: 1 put: held].
+      ^held.
+    )
+
+    each: work turns: turns = (
+      |
+        index ::= 0.
+        answer ::= 0.
+      |
+      [index < turns] whileTrue: [
+        |
+          made
+        |
+        index:: index + 1.
+        made:: index \\ 7 = 3 | (index = turns) ifTrue: [passing] ifFalse: [index \\ 2 = 0].
+        answer:: work value: made value: index = turns.
+      ].
+      ^answer.
+    )
+
+    public before: turns = (
+      ^each: [:made :watched | subject before: made other: false watched: watched] turns: turns.
+    )
+
+    public between: turns = (
+      ^each: [:made :watched | subject between: made other: false watched: watched] turns: turns.
+    )
+
+    public collected: turns = (
+      ^each: [:made :watched | subject collected: made other: false watched: watched] turns: turns.
+    )
+
+    public escaping: turns = (
+      |
+        own = each: [:made :watched |
+          subject escaping: made other: false watched: watched.
+        ] turns: turns.
+      |
+      ^own + (gone: true).
+    )
+
+    public itself: turns = (
+      ^each: [:made :watched | subject itself: made other: false watched: watched] turns: turns.
+    )
+
+    turning: turns odd: watchOdd = (
+      |
+        index ::= 0.
+        answer ::= 0.
+      |
+      [index < turns] whileTrue: [
+        |
+          held
+          condition
+          isLast
+        |
+        index:: index + 1.
+        held:: {1}.
+        isLast:: index = turns.
+        isLast ifTrue: [weak at: 1 put: held].
+        condition:: index \\ 7 = 3 | isLast ifTrue: [holding] ifFalse: [index \\ 3 = 0].
+        answer:: subject parting: (reading: held)
+            with: condition
+            odd: (isLast ifTrue: [watchOdd] ifFalse: [index \\ 2 = 1])
+            watched: (isLast ifTrue: [
+              held:: nil.
+              true.
+            ] ifFalse: [
+              false.
+            ]).
+      ].
+      ^answer.
+    )
+
+    reading: held = (
+      ^[held at: 1].
+    )
+
+    public partingOdd: turns = (
+      ^turning: turns odd: true.
+    )
+
+    public partingEven: turns = (
+      ^turning: turns odd: false.
+    )
+
+    show: name answer: answer = (
+      transcript
+          show: name;
+          show: ' ';
+          show: answer printString;
+          newLine.
+    )
+
+    public run: turns = (
+      show: 'never made, before' answer: (before: turns).
+      show: 'never made, between' answer: (between: turns).
+      show: 'collected in between' answer: (collected: turns).
+      show: 'returned, its block held' answer: (escaping: turns).
+      show: 'made and held' answer: (itself: turns).
+      show: 'one of two, the other' answer: (partingOdd: turns).
+      show: 'one of two, this one' answer: (partingEven: turns).
+    )
+  )
+
+  public main: platform args: arguments = (
+    (World usingPlatform: platform) run: 3.
+    (World usingPlatform: platform) run: 20000.
+  )
+)

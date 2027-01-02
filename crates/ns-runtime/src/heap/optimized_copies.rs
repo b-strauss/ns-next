@@ -22,11 +22,13 @@
 //! through its data word, so a block's contents matter only while a data
 //! word names it. A full collection may free a code id and mint it again
 //! for another body, after which every body's word is pointed afresh and
-//! its block written from its copies before any code runs; a block no
-//! word names is left as it is, and written in full when one names it
-//! again. A block is written only from the copies of the body whose word
-//! names it (`JitState::write_dispatching_rows`), and afresh wherever a
-//! copy is installed, freed or moved.
+//! its block written from its copies before any code runs. A block no word
+//! names is vacant: it is made so once its body is freed, its code dies or
+//! its code id is freed, which a debug build checks after every full
+//! collection (`JitState::verify_no_block_is_left_with_rows`). A block is
+//! written only from the copies of the body whose word names it
+//! (`JitState::write_dispatching_rows`), and afresh wherever a copy is
+//! installed, freed or moved.
 //!
 //! Aliasing: machine code reaches the rows through the data word's
 //! address, which lies in the reservation, while Rust writes them through
@@ -253,6 +255,21 @@ impl OptimizedCopies {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The addresses of the blocks that hold a row, ascending. For a debug
+    /// build's check that a word names each.
+    #[cfg(debug_assertions)]
+    pub(crate) fn blocks_with_rows(&self) -> Vec<u64> {
+        let words = self.reservation.words(0..self.blocks * BLOCK_BYTES);
+        let blocks = words.unwrap_or_default().as_chunks::<BLOCK_WORDS>().0;
+        blocks
+            .iter()
+            .zip((self.vacant_address()..).step_by(BLOCK_BYTES))
+            // A block's rows are filled from its first.
+            .filter(|(block, _)| block[RowWord::Receiver as usize] != VACANT)
+            .map(|(_, address)| address)
+            .collect()
     }
 
     /// Makes every committed block vacant: the code zone the rows' entries

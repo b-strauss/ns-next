@@ -1,12 +1,13 @@
 //! The header word every object begins with, in road step 3's layout
 //! (`docs/design/object-model.md`): bits 0-21 the dispatch guard, 22-26 the
 //! format, 27-30 the age, 31 the remembered bit, 32 a `LargeInteger`'s
-//! negative bit or an ordinary instance's under-construction mark, 33 the
+//! negative bit, an ordinary instance's under-construction mark or the mark
+//! of a closure that reads registers by reference, 33 the
 //! mark bit, 34-55 the identity hash and 56-63 the number of words after
 //! the header (255: the count is in an overflow word). Bit 32 is shared
-//! because its two meanings never meet: a `LargeInteger` is
-//! `SixtyFourBit`, an instance of a value class `FixedPointers`, and each
-//! reader asks the format first.
+//! because its three meanings never meet: a `LargeInteger` is
+//! `SixtyFourBit`, an instance of a value class `FixedPointers`, a closure
+//! `Closure`, and each reader asks the format first.
 //! The collector sets the mark bit while a collection runs and clears it as
 //! it compacts, so that outside a collection no object is marked. The age
 //! and the remembered bit belong to the generational collector and are
@@ -31,6 +32,11 @@ const NEGATIVE_BIT: u64 = 1 << 32;
 /// bit, read only for a `FixedPointers` object. Machine code's completion
 /// clears it (`Heap::machine_layout`).
 pub(super) const UNDER_CONSTRUCTION_BIT: u64 = NEGATIVE_BIT;
+/// A closure whose body reads or writes registers of frames outside it by
+/// reference: the sign's bit, read only for a `Closure` object. A mark
+/// rather than a format of its own, because machine code's closure stubs
+/// recognize a block by its whole format (`CLOSURE_BITS`).
+const READS_BY_REFERENCE_BIT: u64 = NEGATIVE_BIT;
 const MARK_BIT: u64 = 1 << 33;
 const HASH_SHIFT: u32 = 34;
 const HASH_MASK: u64 = (IDENTITY_HASH_LIMIT as u64) - 1;
@@ -133,6 +139,12 @@ pub(super) enum Format {
     /// once the key is known to survive, and all are set to nil when it
     /// does not, so that a value never keeps its own key alive.
     Ephemeron = 11,
+    /// The registers of an activation that lie off the stack, in an object
+    /// only the runtime names (`Heap::allocate_register_array`). Its words
+    /// hold values, but whoever marks one leaves them alone: a register only
+    /// blocks may still read lives as long as a block that names it
+    /// (`heap/shared_registers.rs`).
+    Registers = 12,
     /// 16..=23: the low three bits are the number of unused units.
     Bytes = 16,
     /// 24..=31: a `ByteArray`'s bytes, its data at a 32-byte address; the
@@ -157,6 +169,7 @@ impl Format {
             8..=9 => Format::ThirtyTwoBit,
             10 => Format::WeakPointers,
             11 => Format::Ephemeron,
+            12 => Format::Registers,
             16..=23 => Format::Bytes,
             24..=31 => Format::AlignedBytes,
             _ => Format::Free,
@@ -295,6 +308,23 @@ impl Header {
         }
     }
 
+    /// Whether this closure's body reads or writes registers of frames
+    /// outside it by reference (`CompiledCode::reads_by_reference`), so that a
+    /// marking has it keep the ones it names. Meaningful only for
+    /// `Format::Closure`.
+    pub(super) fn reads_by_reference(self) -> bool {
+        self.0 & READS_BY_REFERENCE_BIT != 0
+    }
+
+    pub(super) fn with_reads_by_reference(self, reads: bool) -> Header {
+        debug_assert_eq!(self.format(), Format::Closure);
+        if reads {
+            Header(self.0 | READS_BY_REFERENCE_BIT)
+        } else {
+            Header(self.0 & !READS_BY_REFERENCE_BIT)
+        }
+    }
+
     /// Whether the running collection has reached this object; clear
     /// outside a collection.
     pub(super) fn marked(self) -> bool {
@@ -332,11 +362,10 @@ impl std::fmt::Debug for Header {
             .field("unused", &self.unused())
             .field("age", &self.age())
             .field("remembered", &self.remembered());
-        // Bit 32 means the sign of a `LargeInteger` and the mark of an
-        // instance under construction, so it is named by the format that
-        // gives it its meaning.
+        // Bit 32 is named by the format that gives it its meaning.
         match self.format() {
             Format::FixedPointers => debug.field("under_construction", &self.under_construction()),
+            Format::Closure => debug.field("reads_by_reference", &self.reads_by_reference()),
             _ => debug.field("negative", &self.negative()),
         };
         debug
@@ -390,6 +419,17 @@ mod tests {
         assert_eq!(instance.identity_hash(), IDENTITY_HASH_LIMIT - 1);
         assert!(!instance.marked());
         assert!(!instance.remembered());
+        // And so does a closure's, of a block that reads by reference.
+        let closure = Header::new(guard, Format::Closure, 0, 4)
+            .with_identity_hash(IDENTITY_HASH_LIMIT - 1)
+            .with_reads_by_reference(true);
+        assert!(closure.reads_by_reference());
+        assert_eq!(closure.guard(), guard);
+        assert_eq!(closure.format(), Format::Closure);
+        assert_eq!(closure.word_count(), 4);
+        assert_eq!(closure.identity_hash(), IDENTITY_HASH_LIMIT - 1);
+        assert!(!closure.marked() && !closure.remembered());
+        assert!(!closure.with_reads_by_reference(false).reads_by_reference());
         let completed = instance.with_under_construction(false);
         assert!(!completed.under_construction());
         assert_eq!(completed.0, instance.0 & !(1 << 32));
@@ -457,7 +497,7 @@ mod tests {
     // spec: vm.heap.class-by-format
     #[test]
     fn a_format_code_no_format_uses_reads_as_a_free_gap() {
-        for code in [6_u64, 12, 13, 14, 15] {
+        for code in [6_u64, 13, 14, 15] {
             let header = Header(code << FORMAT_SHIFT);
             assert_eq!(header.format(), Format::Free, "code {code}");
         }

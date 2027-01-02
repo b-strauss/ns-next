@@ -8,7 +8,7 @@ use indoc::formatdoc;
 use indoc::indoc;
 use ns_runtime::{
     CachedTarget, CachedTargetKind, CallSiteState, HostResult, HostSignal, Interpreter, Lowering,
-    MethodSide, Root, SourceOrigin, Symbol, Value, ValueKind,
+    MethodSide, Root, SourceOrigin, StressMode, Symbol, Value, ValueKind,
 };
 
 fn load_with(source: &str, lowering: Lowering) -> (Interpreter, Root) {
@@ -17,19 +17,19 @@ fn load_with(source: &str, lowering: Lowering) -> (Interpreter, Root) {
         .expect("resolve");
     let mut interpreter = Interpreter::bootstrap_with(lowering);
     // Every test in this file pins what a site or the global cache holds
-    // right after a run; the cache stress mode vacates that at every
-    // safepoint by design (`docs/design/dispatch.md`, "Invalidation"), so it
-    // is turned off here regardless of `NS_NEXT_STRESS_CACHES`, leaving
-    // `tests/stress.rs`'s own cache-stress test -- which checks only the
+    // right after a run; the stress mode `CLEAR_CACHES` vacates that at every
+    // safepoint by design (`docs/design/dispatch.md`, "Invalidation"), so it is
+    // turned off here regardless of `NS_NEXT_STRESS_CLEAR_CACHES`, leaving
+    // `tests/stress.rs`'s own test of `CLEAR_CACHES` -- which checks only the
     // answer, never the cache state -- as the one that actually runs under
     // it.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_caches(false);
+    interpreter.set_stress(StressMode::ClearCaches, false);
     // And the families a slide moves or frees are those of bodies that
-    // died: the breakpoint stress mode's patches keep every body they
-    // patched alive, and its family with it, for as long as the mode is on.
+    // died: `PATCH_STATEMENTS`'s patches keep every body they patched alive,
+    // and its family with it, for as long as the mode is on.
     #[cfg(debug_assertions)]
-    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress(StressMode::PatchStatements, false);
     let class = interpreter.load_module(&resolved);
     (interpreter, class)
 }
@@ -98,7 +98,8 @@ fn method(selector: &str) -> CachedTarget {
 }
 
 /// Two `Inner` instances from two `Outer` instances share one monomorphic
-/// entry: the cache guards on the application, not on the class object.
+/// entry: the cache guards on the application, not on the class object. The
+/// last read of `inners` keeps the application until the run ends.
 // spec: vm.dispatch.guard-names-dependency
 // spec: vm.dispatch.application-cache-key
 #[test]
@@ -109,10 +110,11 @@ fn nested_class_instances_of_two_enclosing_objects_share_one_entry() {
             public class Inner = Object new () ( public describe = ( ^1 ) )
           )
           public run = (
-            | sum |
+            | sum inners |
             sum:: 0.
-            {Outer new Inner new. Outer new Inner new. Outer new Inner new}
-              do: [:each | sum:: sum + each describe].
+            inners:: {Outer new Inner new. Outer new Inner new. Outer new Inner new}.
+            inners do: [:each | sum:: sum + each describe].
+            inners isNil.
             ^sum
           )
         ) : ()
@@ -387,7 +389,7 @@ fn a_site_on_true_and_false_is_bimorphic() {
 
 /// `run` keeps its two cells in `cells`, so that both applications of
 /// `Cell` stay live after it: a full collection between the run and the
-/// reading of a site -- the collection stress mode makes one at every
+/// reading of a site -- the stress mode `COLLECT_HEAP` makes one at every
 /// safepoint -- frees the guard of an application nothing holds, and
 /// vacates every entry naming it.
 const TWO_APPLICATIONS: &str = indoc! {"
@@ -728,6 +730,8 @@ fn a_vacant_lexical_site_does_not_borrow_a_different_ns_entry() {
 #[test]
 fn an_invalidation_vacates_every_site_and_keeps_the_ranges() {
     let (mut interpreter, class) = load(FIVE_KINDS);
+    // A copy that inlined `value` fills its site no more.
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
     let instance = instantiate(&mut interpreter, &class);
     let five = integer_argument(&interpreter, 5);
     send(&mut interpreter, &instance, "run:", &[five]);
@@ -886,7 +890,8 @@ ns_runtime::for_each_lowering! {
     /// answer is 121 when each hit instantiates the class object it was sent to
     /// and 111 if a hit ever handed back the class object the entry was recorded
     /// for. The site stays monomorphic, which is what proves the two later sends
-    /// were hits and not misses that re-ran the lookup.
+    /// were hits and not misses that re-ran the lookup. The read of `first`
+    /// keeps the class the entry names until the run ends.
     fn a_cached_factory_instantiates_the_receiver_it_is_sent_to(lowering) {
         let source = indoc! {"
             class Subject = Object new () (
@@ -901,6 +906,7 @@ ns_runtime::for_each_lowering! {
                 sum:: 0.
                 {first item. second item. first item}
                   do: [:each | sum:: sum * 10 + each new describe].
+                first isNil.
                 ^sum
               )
             ) : ()
@@ -974,16 +980,16 @@ ns_runtime::for_each_lowering! {
 /// (`docs/design/dispatch.md`, "The initializer cell"). Pinned so
 /// that the boot growing -- more shipped code run at every start -- is
 /// noticed rather than absorbed by the tests that count from it. The
-/// cache stress mode vacates the caches at the boot's safepoints, which
-/// may empty the global entries, so those are counted only without it;
+/// stress mode `CLEAR_CACHES` vacates the caches at the boot's safepoints,
+/// which may empty the global entries, so those are counted only without it;
 /// the sites stay either way.
 #[test]
 fn a_fresh_bootstrap_leaves_thirty_four_sites_and_twenty_three_global_entries() {
     let mut interpreter = Interpreter::bootstrap();
     let statistics = interpreter.cache_statistics();
     assert_eq!(statistics.site_entries, 34);
-    let stress_caches = std::env::var("NS_NEXT_STRESS_CACHES").is_ok_and(|value| value == "1");
-    if !stress_caches {
+    let stress_clear_caches = StressMode::ClearCaches.is_on_in_environment();
+    if !stress_clear_caches {
         assert_eq!(statistics.filled_global_entries, 23);
     }
 }
@@ -1206,7 +1212,7 @@ const FAMILY_CHURN: &str = indoc! {"
 
 /// `FAMILY_CHURN` run for `edits` edits and then its `keeper`, with no
 /// collection meanwhile -- every floor and the collection floor far above
-/// what the edits allocate, the collect stress mode off -- so that every
+/// what the edits allocate, the stress mode `COLLECT_HEAP` off -- so that every
 /// version but the last is still in the table when `collect_now` runs.
 /// Answers the interpreter, the module's class and its instance.
 #[cfg(debug_assertions)]
@@ -1214,17 +1220,17 @@ fn churned(edits: i64) -> (Interpreter, Root, Root) {
     churned_optimizing(edits, false)
 }
 
-/// `churned`, with the optimize stress mode on when `optimizing` says so:
-/// every body's first spend requests its optimization, so that `churn:`
+/// `churned`, with the stress mode `OPTIMIZE_EARLY` on when `optimizing` says
+/// so: every body's first spend requests its optimization, so that `churn:`
 /// runs in a copy that inlines each version of `answer`, which every edit
 /// frees.
 #[cfg(debug_assertions)]
 fn churned_optimizing(edits: i64, optimizing: bool) -> (Interpreter, Root, Root) {
     let (mut interpreter, class) = load(FAMILY_CHURN);
     if optimizing {
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
     }
-    interpreter.set_stress_collect(false);
+    interpreter.set_stress(StressMode::CollectHeap, false);
     interpreter.set_collection_floor(1 << 30);
     interpreter.set_table_floors(ns_runtime::TableFloors::all(1 << 24));
     let platform = interpreter.platform();
@@ -1357,7 +1363,7 @@ ns_runtime::for_each_lowering! {
     // spec: vm.dispatch.slide-rewrites-every-base
     fn a_closure_made_before_a_slide_hits_at_its_moved_range(lowering) {
         let (mut interpreter, class, subject) = sliding_subject(lowering);
-        interpreter.set_stress_caches(false);
+        interpreter.set_stress(StressMode::ClearCaches, false);
         send(&mut interpreter, &subject, "keep", &[]);
         let one = integer_argument(&interpreter, 1);
         let answer = send(&mut interpreter, &subject, "useKept:", &[one]);
@@ -1366,8 +1372,8 @@ ns_runtime::for_each_lowering! {
         let before = interpreter
             .closure_feedback_base(&closure)
             .expect("kept holds a closure");
-        // Counted from before the edit: the collect stress mode may slide
-        // the ranges inside it, before `collect_now`.
+        // Counted from before the edit: the stress mode `COLLECT_HEAP` may
+        // slide the ranges inside it, before `collect_now`.
         let slides = interpreter.cache_statistics().site_slides;
         send(&mut interpreter, &subject, "editVictim", &[]);
         interpreter.collect_now();
@@ -1400,23 +1406,24 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `carry` run with the collect stress mode on and, with `suspend`, the
-/// suspend stress mode, the cache stress mode off so that the states read
-/// what the run filled: answers what `carry` answered, how many slides
-/// the run made and how many times the suspend stress mode suspended.
+/// `carry` run with the stress mode `COLLECT_HEAP` on and, with `suspend`, the
+/// stress mode `SUSPEND_FRAMES`, the stress mode `CLEAR_CACHES` off so that the
+/// states read what the run filled: answers what `carry` answered, how many
+/// slides the run made and how many times the stress mode `SUSPEND_FRAMES`
+/// suspended.
 #[cfg(debug_assertions)]
 fn carried(suspend: bool) -> (Interpreter, Root, i64, u64, usize) {
     let (mut interpreter, class, subject) = sliding_subject(Lowering::Optimized);
-    interpreter.set_stress_caches(false);
+    interpreter.set_stress(StressMode::ClearCaches, false);
     send(&mut interpreter, &subject, "holdVictim", &[]);
     let slides = interpreter.cache_statistics().site_slides;
-    interpreter.set_stress_suspend(suspend);
-    interpreter.set_stress_collect(true);
+    interpreter.set_stress(StressMode::SuspendFrames, suspend);
+    interpreter.set_stress(StressMode::CollectHeap, true);
     let answer = send(&mut interpreter, &subject, "carry", &[]);
     let answer = small_integer(&mut interpreter, &answer);
-    let suspensions = interpreter.stress_suspensions();
-    interpreter.set_stress_collect(false);
-    interpreter.set_stress_suspend(false);
+    let suspensions = interpreter.stress_count(StressMode::SuspendFrames);
+    interpreter.set_stress(StressMode::CollectHeap, false);
+    interpreter.set_stress(StressMode::SuspendFrames, false);
     let slid = interpreter.cache_statistics().site_slides - slides;
     (interpreter, class, answer, slid, suspensions)
 }
@@ -1461,9 +1468,9 @@ fn a_running_frame_hits_at_its_moved_range_after_a_slide() {
 
 /// A frame suspended across a slide resumes at its family's moved range:
 /// `carry`'s frame lies below `release:`, whose first loop runs as many
-/// safepoints as the second, so that the suspend stress mode, paced as the
-/// collect stress mode is, has suspended it before the release lets the
-/// victim's old range go, and keeps it suspended until `release:` returns,
+/// safepoints as the second, so that the stress mode `SUSPEND_FRAMES`, paced as
+/// the stress mode `COLLECT_HEAP` is, has suspended it before the release lets
+/// the victim's old range go, and keeps it suspended until `release:` returns,
 /// across the slide the release allows. The resumed frame derives its base
 /// again, and its send of `yourself` fills the site its family now names.
 #[cfg(debug_assertions)]

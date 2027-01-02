@@ -599,6 +599,7 @@ pub fn read(
     }
     check_ids(&raw)?;
     let mut module_rows = check_preorder(&raw)?;
+    check_side_names(&raw)?;
     check_member_names(&raw)?;
     check_lazy_slot_getters(&raw)?;
     let obsolete = reader.read_u32()?;
@@ -622,12 +623,29 @@ fn read_row(
     has_source: bool,
 ) -> Result<RawRow, DecodeError> {
     let name = read_symbol(reader, symbols)?;
+    // The accessor the enclosing declaration gives a nested one is found by
+    // this name and takes no argument, and a root's or a removed
+    // declaration's is an identifier like it.
+    if name.arity() != 0 {
+        return Err(DecodeError::DeclarationNameTakesArguments {
+            name: name.as_str().to_string(),
+            arity: name.arity(),
+        });
+    }
     let access = access_from_tag(reader.read_u8()?)?;
     let span = read_span(reader)?;
     let slot_count = reader.read_u32()? as usize;
     let mut slots: Vec<RawSlot> = reserve_for(slot_count, reader);
     for _ in 0..slot_count {
         let name = read_symbol(reader, symbols)?;
+        // The getter is filed under the name and takes no argument. The
+        // setter's selector, the name with a `:`, then takes one.
+        if name.arity() != 0 {
+            return Err(DecodeError::SlotNameTakesArguments {
+                slot: name.as_str().to_string(),
+                arity: name.arity(),
+            });
+        }
         let (mutable, lazy) = slot_kind_from_tag(reader.read_u8()?)?;
         slots.push(RawSlot {
             name,
@@ -640,6 +658,17 @@ fn read_row(
         let selector = read_symbol(reader, symbols)?;
         let argument_count = reader.read_u16()? as usize;
         check_argument_count("factory", argument_count)?;
+        // A send of the selector passes as many arguments as it takes
+        // (`bytecode.verify.send-arity`), and machine code enters the
+        // factory's body, synthesized for this count, without counting
+        // them.
+        if argument_count != selector.arity() {
+            return Err(DecodeError::FactoryArityMismatch {
+                selector: selector.as_str().to_string(),
+                argument_count,
+                arity: selector.arity(),
+            });
+        }
         Some(Factory {
             selector,
             argument_count,
@@ -795,6 +824,27 @@ fn check_ids(raw: &[RawRow]) -> Result<(), DecodeError> {
             if (*id as usize) >= raw.len() {
                 return Err(DecodeError::BadMixinId(*id));
             }
+        }
+    }
+    Ok(())
+}
+
+/// A row is named `class side` exactly when it is some row's class side:
+/// what tells the two sides of a declaration apart is that name
+/// (`Mixin::is_class_side`), which no declaration can spell. Runs after
+/// `check_ids`, which is what lets it index by a class side's id.
+fn check_side_names(raw: &[RawRow]) -> Result<(), DecodeError> {
+    let mut class_sides = vec![false; raw.len()];
+    for id in raw.iter().filter_map(|row| row.class_side) {
+        class_sides[id as usize] = true;
+    }
+    for (index, (row, class_side)) in raw.iter().zip(class_sides).enumerate() {
+        if (row.name == Symbol::CLASS_SIDE) != class_side {
+            return Err(DecodeError::ClassSideNameMismatch {
+                row: u32::try_from(index).unwrap_or(u32::MAX),
+                name: row.name.as_str().to_string(),
+                class_side,
+            });
         }
     }
     Ok(())

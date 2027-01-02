@@ -15,7 +15,6 @@ use ns_runtime::{ClassName, Command, FrameDescription, ModuleName, StepInTarget,
 use super::agent::{Agent, Conversion, Reply};
 use super::breakpoints::offset_of;
 use super::protocol;
-use super::stopped::Frames;
 
 /// The refusal of a frame id no frame of the stop has.
 pub(super) const NO_SUCH_FRAME: &str = "no frame of this stop has that id";
@@ -57,15 +56,12 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// The place of a stop whose frames are `frames` from the first it
-    /// shows down, that frame's statement on `line`.
-    pub(crate) fn of_frames(frames: &[FrameDescription], line: Option<u32>) -> Place {
+    /// The place of a stop that shows `frame` first, the topmost of `depth`,
+    /// its statement on `line`.
+    pub(crate) fn of_frame(depth: usize, frame: &FrameDescription, line: Option<u32>) -> Place {
         Place {
-            depth: frames.len(),
-            name: frames
-                .first()
-                .map(|frame| frame.name.clone())
-                .unwrap_or_default(),
+            depth,
+            name: frame.name.clone(),
             line,
         }
     }
@@ -194,15 +190,13 @@ impl Agent {
     ) -> Option<Result<Option<ModuleName>, String>> {
         let arguments: protocol::StepInTargetsArguments =
             serde_json::from_value(request.arguments.clone()).unwrap_or_default();
-        if let Err(reason) = self.frames_known()? {
-            return Some(Err(reason));
-        }
-        let Frames::Known(frames) = self.stop.frames() else {
-            return Some(Err("the stop's frames are not known".to_string()));
+        let top = match self.shown_frame_known()? {
+            Ok(extent) => extent.shown,
+            Err(reason) => return Some(Err(reason)),
         };
-        let top = frames.iter().position(|frame| !frame.hidden).unwrap_or(0);
-        let module = frames
-            .get(top)
+        let module = self
+            .stop
+            .frame(top)
             .and_then(|frame| frame.location.as_ref())
             .map(|location| location.module.clone());
         match self.stop.frame_of_id(arguments.frame_id) {
@@ -494,19 +488,19 @@ impl Agent {
     /// The place of the current stop; `None` while the VM has not answered
     /// the frames or the top frame's module's text, which it is asked for.
     fn top_place(&mut self) -> Option<Result<Place, String>> {
-        if let Err(reason) = self.frames_known()? {
-            return Some(Err(reason));
-        }
-        let Frames::Known(frames) = self.stop.frames() else {
-            return Some(Err("the stop's frames are not known".to_string()));
-        };
         // An exception's stop hides its machinery above the frame it shows,
         // which the VM steps from (`FrameDescription::hidden`): the step is
         // taken there, and its place is that frame's.
-        let shown = frames.iter().position(|frame| !frame.hidden).unwrap_or(0);
-        let frames = frames[shown..].to_vec();
-        let Some(location) = frames.first().and_then(|top| top.location.clone()) else {
-            return Some(Ok(Place::of_frames(&frames, None)));
+        let extent = match self.shown_frame_known()? {
+            Ok(extent) => extent,
+            Err(reason) => return Some(Err(reason)),
+        };
+        let depth = extent.total - extent.shown;
+        let Some(frame) = self.stop.frame(extent.shown).cloned() else {
+            return Some(Err("the stop's frames are not known".to_string()));
+        };
+        let Some(location) = &frame.location else {
+            return Some(Ok(Place::of_frame(depth, &frame, None)));
         };
         match self.read_text(&location.module) {
             Ok(true) => {}
@@ -517,7 +511,7 @@ impl Agent {
             .sources
             .range(&location.module, location.statement)
             .map(|(start, _)| start.line);
-        Some(Ok(Place::of_frames(&frames, line)))
+        Some(Ok(Place::of_frame(depth, &frame, line)))
     }
 }
 

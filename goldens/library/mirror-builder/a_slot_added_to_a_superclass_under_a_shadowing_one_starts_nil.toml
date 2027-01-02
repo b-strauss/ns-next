@@ -1,4 +1,5 @@
 rules = ["semantics.reflection.atomic-install", "runtime.install", "vm.heap.migration-by-declared-name"]
+stress_modes = ["VERIFY_CACHES"]
 stdout = '''
 1 2 4 3 5 an object does not understand #d 6
 1 2 4 3 5 nil 6

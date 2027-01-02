@@ -18,9 +18,10 @@ use ns_runtime::trace_events::{
 };
 use ns_runtime::{
     Command, DebugRemote, Event, HostResult, HostSignal, Interpreter, JitStatistics, Printing,
-    Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent, TraceEventKind,
-    TraceFilter, TraceSettings, TraceSink,
+    Root, SourceOrigin, StressMode, Symbol, TraceCategories, TraceCategory, TraceEvent,
+    TraceEventKind, TraceFilter, TraceSettings, TraceSink,
 };
+use unattended::leave_unattended;
 
 /// A sink that keeps every event and listing it receives where the test
 /// reads them.
@@ -140,6 +141,12 @@ fn profiled_through(
         act_leaf_calls: after.act_leaf_calls - before.act_leaf_calls,
         exits: after.exits - before.exits,
         pushes_refused: after.pushes_refused - before.pushes_refused,
+        interpreted_calls: after.interpreted_calls - before.interpreted_calls,
+        callees_from_cells: after.callees_from_cells - before.callees_from_cells,
+        operations_called: after.operations_called - before.operations_called,
+        operations_unwound: after.operations_unwound - before.operations_unwound,
+        operations_pushed: after.operations_pushed - before.operations_pushed,
+        operations_by_the_loop: after.operations_by_the_loop - before.operations_by_the_loop,
         ..JitStatistics::default()
     };
     Profiled {
@@ -156,33 +163,35 @@ fn deterministic(interpreter: &mut Interpreter) {
     // On whatever the environment says: what is counted is machine code's,
     // and the stress gate runs the suite once with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(true);
-    // Off whatever the environment says: the JIT stress mode compiles at
-    // the first entry, and a body the breakpoint, step or zone stress mode
-    // patches or frees leaves its machine code where these tests count.
-    interpreter.set_jit_stress(false);
-    // Off whatever the environment says: the optimize stress mode inlines
-    // the sites these tests count at, so that their leaves are never
-    // called, and the deopt and invalidate stress modes free the copies
-    // over and over, each exit and miss of the baseline code they go back
-    // to counted beside the ones a test pins.
-    interpreter.set_optimize_stress(false);
-    interpreter.set_deopt_stress(false);
-    interpreter.set_invalidate_stress(false);
+    // Off whatever the environment says: the stress mode `COMPILE_EARLY`
+    // compiles at the first entry, and a body the stress mode
+    // `PATCH_STATEMENTS`, `STEP_DEBUGGER` or `COMPACT_CODE` patches or frees
+    // leaves its machine code where these tests count.
+    interpreter.set_stress(StressMode::CompileEarly, false);
+    // Off whatever the environment says: the stress mode `OPTIMIZE_EARLY`
+    // inlines the sites these tests count at, so that their leaves are never
+    // called, and the stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED` free
+    // the copies over and over, each exit and miss of the baseline code they go
+    // back to counted beside the ones a test pins.
+    interpreter.set_stress(StressMode::OptimizeEarly, false);
+    interpreter.set_stress(StressMode::ForceDeopts, false);
+    interpreter.set_stress(StressMode::DiscardOptimized, false);
     #[cfg(debug_assertions)]
     {
-        // The cache stress mode vacates every cache at each safepoint, so
-        // that a site misses again where a test pins the stub its cell
+        // The stress mode `CLEAR_CACHES` vacates every cache at each safepoint,
+        // so that a site misses again where a test pins the stub its cell
         // names.
-        interpreter.set_stress_caches(false);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_stress_zone(false);
-        interpreter.set_stress_scavenge(false);
-        interpreter.set_stress_collect(false);
-        // A stop of the pause stress mode delivers the counts made so far,
-        // and so a body's before an install lets it die: the dead-body
+        interpreter.set_stress(StressMode::ClearCaches, false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
+        interpreter.set_stress(StressMode::CompactCode, false);
+        interpreter.set_stress(StressMode::InterpretCallees, false);
+        interpreter.set_stress(StressMode::CollectNursery, false);
+        interpreter.set_stress(StressMode::CollectHeap, false);
+        // A stop of the stress mode `PAUSE_DEBUGGER` delivers the counts made
+        // so far, and so a body's before an install lets it die: the dead-body
         // test would see it delivered alive.
-        interpreter.set_stress_pause(false);
+        interpreter.set_stress(StressMode::PauseDebugger, false);
     }
 }
 
@@ -255,9 +264,8 @@ fn summed(events: &[TraceEvent]) -> BTreeMap<String, u64> {
 }
 
 /// A send its receiver's class answers in its own `doesNotUnderstand:`,
-/// whose cell names the refusing stub: every compiled call of it is
-/// refused, until the body that makes it has spent its exit budget and
-/// is abandoned.
+/// whose cell names the refusing stub: the interpreter runs the handler of
+/// every compiled call of it above the body that makes it.
 const DECLINING: &str = indoc! {"
     class Declining = Object new () (
       class Handler = () (
@@ -277,25 +285,60 @@ const DECLINING: &str = indoc! {"
     )
 "};
 
-/// A refused push is counted at the send that made it, by the stub that
-/// refused it and the receiver it was sent to, and summed by kind.
+/// `DECLINING` with a handler that is a slot's setter, which pushes nothing:
+/// every compiled call of the send is refused, until the body that makes it has
+/// spent its exit budget and is abandoned.
+const LEAVING: &str = indoc! {"
+    class Leaving = Object new () (
+      class Handler = (
+        | protected doesNotUnderstand ::= nil. |
+      ) ()
+
+      public run = (
+        |
+          handler = Handler new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index |
+          handler frobnicate.
+          sum:: sum + 1
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A refused push, and a call whose callee the interpreter runs, are each
+/// counted at the send that made them, by the stub it reached and the
+/// receiver it was sent to, and summed by kind.
 // spec: vm.machine.tracing-changes-nothing
 #[test]
 fn a_declined_send_is_counted_at_its_site() {
-    let profile = profile_of(DECLINING, |_| {});
+    let interpreted = ProfileKind::CallInterpreted(DeclinedStub::Refusing);
+    assert_counted_at_its_site(DECLINING, "Declining", interpreted);
+    let refused = ProfileKind::PushRefused(DeclinedStub::Refusing);
+    assert_counted_at_its_site(LEAVING, "Leaving", refused);
+}
+
+/// Holds the calls `source`'s `run` in `class` has refused to be counted as
+/// `kind`, at the one site and for the one receiver.
+fn assert_counted_at_its_site(source: &str, class: &str, kind: ProfileKind) {
+    let profile = profile_of(source, |_| {});
     let counted = counted(&profile.events);
     let refused: Vec<&Counted<'_>> = counted
         .iter()
-        .filter(|counted| counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing))
+        .filter(|counted| counted.kind == kind)
         .collect();
     assert_eq!(refused.len(), 1, "one site, one receiver: {counted:?}");
     let refused = refused[0];
-    assert_eq!(refused.body, Some("[] in Declining>>run"), "{refused:?}");
+    let body = format!("[] in {class}>>run");
+    assert_eq!(refused.body, Some(body.as_str()), "{refused:?}");
     assert!(refused.program_counter.is_some(), "{refused:?}");
-    assert_eq!(refused.receiver, Some("Declining/Handler"), "{refused:?}");
+    let receiver = format!("{class}/Handler");
+    assert_eq!(refused.receiver, Some(receiver.as_str()), "{refused:?}");
     assert!(refused.count > 0, "{refused:?}");
     let totals = totals(&profile.events);
-    assert_eq!(totals.get("push-refused:refusing"), Some(&refused.count));
+    assert_eq!(totals.get(kind.name().as_str()), Some(&refused.count));
     assert_eq!(totals, summed(&profile.events), "each total sums its kind");
 }
 
@@ -304,7 +347,7 @@ fn a_declined_send_is_counted_at_its_site() {
 // spec: vm.machine.tracing-changes-nothing
 #[test]
 fn every_leaf_call_and_exit_is_counted() {
-    for source in [DECLINING, MEGAMORPHIC, REFUSED_MISS] {
+    for source in [DECLINING, LEAVING, MEGAMORPHIC, REFUSED_MISS] {
         let profile = profile_of(source, |_| {});
         let sums = summed(&profile.events);
         let sum_of = |filter: &dyn Fn(&str) -> bool| -> u64 {
@@ -326,6 +369,11 @@ fn every_leaf_call_and_exit_is_counted() {
             "{sums:?}"
         );
         assert_eq!(
+            sum_of(&|name| group(name) == "call-interpreted"),
+            statistics.interpreted_calls,
+            "{sums:?}"
+        );
+        assert_eq!(
             sum_of(&|name| group(name) == "miss"),
             statistics.miss_leaf_calls,
             "{sums:?}"
@@ -339,6 +387,7 @@ fn every_leaf_call_and_exit_is_counted() {
             sum_of(&|name| {
                 !name.starts_with("push-refused")
                     && !name.starts_with("exit:")
+                    && !name.starts_with("call-interpreted")
                     && !name.starts_with("interpreted-")
             }),
             statistics.leaf_calls,
@@ -346,6 +395,119 @@ fn every_leaf_call_and_exit_is_counted() {
         );
         assert!(statistics.leaf_calls > 0, "the run called leaves");
     }
+}
+
+/// 2,000 signals, each searched for past one `on:do:` and returned from.
+const SIGNALLING: &str = indoc! {"
+    class Signalling usingPlatform: platform = Object new (
+      |
+        Exception = platform kernel Exception.
+        Error = platform kernel Error.
+      |
+    ) (
+      signals = (
+        ^[[Exception new signal. 0] on: Error do: [:each | 0]]
+          on: Exception
+          do: [:each | each return: 1]
+      )
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + signals].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// A mirror row machine code calls with its frames standing is counted each
+/// time, at the send that makes it.
+#[test]
+fn a_row_called_with_the_frames_standing_is_counted_at_its_send() {
+    let profile = profiled(
+        SIGNALLING,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        true,
+        |_| {},
+    );
+    let counted = counted(&profile.events);
+    let of_row = |row: &str| -> u64 {
+        let name = format!("mirror:{row}");
+        let sites = counted.iter().filter(|counted| counted.kind.name() == name);
+        sites
+            .map(|counted| {
+                assert!(counted.body.is_some() && counted.program_counter.is_some());
+                counted.count
+            })
+            .sum()
+    };
+    let searches = of_row("activationNextHandler:ifFail:");
+    let returns = of_row("activation:returnValue:ifFail:");
+    let others = [
+        "activationHandlerClass:ifFail:",
+        "activation:handlerActive:ifFail:",
+        "exceptionCaught:at:ifFail:",
+    ];
+    let statistics = profile.statistics;
+    assert!(returns > 1_900, "{returns}");
+    assert_eq!(returns, statistics.operations_unwound);
+    // Two steps to the handler, and the same two again for those it passed.
+    assert!((4 * 1_900..=4 * 2_000).contains(&searches), "{searches}");
+    assert_eq!(
+        searches + returns + others.map(of_row).iter().sum::<u64>(),
+        statistics.operations_called
+    );
+}
+
+/// 2,000 blocks run with a list and 2,000 messages sent, each by a method that
+/// only makes the mirror send.
+const RUNNING: &str = indoc! {"
+    class Running usingPlatform: platform = Object new (
+      | private Message = platform kernel Message. |
+    ) (
+      public triple: number = (
+        ^number * 3
+      )
+
+      public run = (
+        | sum ::= 0. block = [:one | one + 1]. |
+        1 to: 2000 do: [:index |
+          sum:: sum + (block valueWithArguments: {index}).
+          sum:: sum + ((Message selector: #triple: arguments: {index}) sendTo: self)
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// A send of a method that only sends to the mirror, whose row machine code
+/// calls with its frames standing, is counted each time as that method's.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_rows_method_called_with_the_frames_standing_is_counted_at_its_send() {
+    let profile = profiled(
+        RUNNING,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        true,
+        |_| {},
+    );
+    let counted = counted(&profile.events);
+    let of_kind = |name: &str| -> u64 {
+        let sites = counted.iter().filter(|counted| counted.kind.name() == name);
+        sites
+            .map(|counted| {
+                assert!(counted.body.is_some() && counted.program_counter.is_some());
+                counted.count
+            })
+            .sum()
+    };
+    let sent = of_kind("mirror-method:message:sendTo:ifFail:");
+    assert!((1_900..=2_000).contains(&sent), "{sent}");
+    // The refused call pushes the block itself, without the row's leaf.
+    assert_eq!(of_kind("mirror-method:block:valueWithArguments:ifFail:"), 0);
+    let pushed = profile.statistics.operations_pushed;
+    assert!((1_900..=2_000).contains(&pushed), "{pushed}");
 }
 
 /// One `hash` send over five receivers' classes, each answered by a
@@ -446,7 +608,7 @@ fn a_refused_miss_names_its_reason() {
 #[test]
 fn a_freed_bodys_counts_keep_its_name() {
     let profile = profiled(
-        DECLINING,
+        LEAVING,
         &[TraceCategory::Profile, TraceCategory::CodeZone],
         Printing::default(),
         false,
@@ -467,7 +629,7 @@ fn a_freed_bodys_counts_keep_its_name() {
         })
         .unwrap_or_else(|| panic!("the block is abandoned: {:?}", profile.events));
     let freed_body = freed.body.clone().expect("a freed body is named");
-    assert_eq!(freed_body.name, "[] in Declining>>run");
+    assert_eq!(freed_body.name, "[] in Leaving>>run");
     let refused = profile
         .events
         .iter()
@@ -564,7 +726,7 @@ fn a_reclaimed_receivers_count_keeps_its_name() {
 #[test]
 fn the_profile_off_counts_nothing() {
     let profile = profiled(
-        DECLINING,
+        LEAVING,
         &[TraceCategory::Compile, TraceCategory::CodeZone],
         Printing::default(),
         false,
@@ -621,11 +783,13 @@ fn machine_code_is_alike_with_the_profile() {
 }
 
 mod support;
+#[path = "support/unattended.rs"]
+mod unattended;
 
 /// A polymorphic site whose miss entered a slot's getter for one receiver
 /// and, at the next send, refuses another's push at the refusing stub its
-/// cell names for it: the refusal is the refusing stub's, never the
-/// getter's the miss noted at the site before.
+/// cell names for it: what found the callee without machine code is the
+/// refusing stub, never the getter the miss noted at the site before.
 const STALE_NOTE: &str = indoc! {"
     class Stale = Object new () (
       class Refusing = () (
@@ -677,7 +841,7 @@ fn a_stale_note_names_no_later_refusal() {
     let refusing: Vec<&Counted<'_>> = counted
         .iter()
         .filter(|counted| {
-            matches!(counted.kind, ProfileKind::PushRefused(_))
+            matches!(counted.kind, ProfileKind::CallInterpreted(_))
                 && counted.receiver == Some("Stale/Refusing")
         })
         .collect();
@@ -685,7 +849,7 @@ fn a_stale_note_names_no_later_refusal() {
     for refused in refusing {
         assert_eq!(
             refused.kind,
-            ProfileKind::PushRefused(DeclinedStub::Refusing),
+            ProfileKind::CallInterpreted(DeclinedStub::Refusing),
             "{counted:?}"
         );
     }
@@ -783,7 +947,7 @@ fn a_dead_body_s_counts_are_delivered_by_its_name() {
     let counted = counted(&profile.events);
     assert!(
         counted.iter().any(|counted| counted.body == Some(block)
-            && counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing)
+            && counted.kind == ProfileKind::CallInterpreted(DeclinedStub::Refusing)
             && counted.count > 0),
         "{counted:?}"
     );
@@ -1016,6 +1180,7 @@ fn a_debugger_evaluation_counts_nothing() {
         let unchecked = evaluated(&remote, "self twice: 4", false);
         remote.send(Command::Continue);
         assert!(matches!(next(), Event::Continued));
+        leave_unattended(|command| remote.send(command));
         // Held until the run ended, so that the run does not take the
         // remote's departure for a detach.
         (remote, checked, unchecked)
@@ -1227,6 +1392,7 @@ fn a_breakpoint_s_condition_and_a_logpoint_s_message_count_nothing() {
                 other => panic!("an event of the run was expected, not {other:?}"),
             }
         }
+        leave_unattended(|command| remote.send(command));
         // Held until the run ended, so that the run does not take the
         // remote's departure for a detach.
         (remote, logged, stops)
@@ -2495,7 +2661,9 @@ fn a_string_literal_in_a_loop_calls_no_step_leaf() {
 #[test]
 fn an_optimized_instantiation_of_a_deep_chain_calls_no_own_slots_leaf() {
     let forty = subclass_chain(40, 2000);
-    let profile = profile_of(&forty, |interpreter| interpreter.set_optimize_stress(true));
+    let profile = profile_of(&forty, |interpreter| {
+        interpreter.set_stress(StressMode::OptimizeEarly, true)
+    });
     let calls = own_slots_calls(&profile);
     assert!(
         calls < 200,

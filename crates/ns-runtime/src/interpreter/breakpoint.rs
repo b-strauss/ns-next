@@ -39,8 +39,8 @@ pub(crate) enum BreakpointDecision {
 /// patched: a stop for a line breakpoint, a method's entry, a method's
 /// exit the slot really is -- a lazy slot's getter's first instruction
 /// once the slot is filled, a non-local return whose home still runs --
-/// the run to cursor, and a one-shot that stops in this activation; the
-/// breakpoint stress mode's patch only counts its hit. Each breakpoint
+/// the run to cursor, and a one-shot that stops in this activation;
+/// `PATCH_STATEMENTS`'s patch only counts its hit. Each breakpoint
 /// the debugger set there counts the reach as a hit and stops only where
 /// its hit condition holds; a reach none stops for, and no step or run to
 /// cursor, goes past the slot as a resumed stop's token lets it. A
@@ -94,11 +94,11 @@ pub(crate) fn reached(
             || standing.stress,
         "internal: a patched slot no breakpoint holds"
     );
-    // The breakpoint stress mode's patch never stops: it counts, and the
-    // slot is gone past as any other that does not stop.
+    // `PATCH_STATEMENTS`'s patch never stops: it counts, and the slot is gone
+    // past as any other that does not stop.
     #[cfg(debug_assertions)]
     if standing.stress {
-        mutator.breakpoints.count_stress_hit();
+        mutator.stress.patch_statements.act();
     }
     // A step's one-shots count only in their own activation; a recording
     // one goes on, having noted the value of the call before it.

@@ -1,0 +1,30 @@
+/// A hundred thousand signals, each handled by the method that makes it: what
+/// making an exception, finding a handler close by and returning from it
+/// cost. A slowdown means that one of these became dearer whatever the
+/// stack's depth.
+class BenchNearSignal = Object new () (
+  looping: limit = (
+    |
+      index ::= 0.
+      total ::= 0.
+    |
+    [index < limit] whileTrue: [
+      total:: total + ([
+        Error new signal.
+        0.
+      ] on: Error do: [:error | error return: 1]).
+      index:: index + 1.
+    ].
+    ^total.
+  )
+
+  public main: platform args: arguments = (
+    |
+      sum ::= 0.
+    |
+    sum:: looping: 100000.
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

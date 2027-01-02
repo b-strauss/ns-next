@@ -1,0 +1,82 @@
+/// A variable a loop changes only behind a condition that has not held yet,
+/// and only past sends: once the compile knows the conditional's other
+/// arm to end in a trap, nothing changes the variable in the loop any more,
+/// and it is still read past those sends as the `Float` it is.
+class AFloatReadPastASendWhoseLoopGoes = Object new () (
+  behindATrap: rounds = (
+    |
+      turning ::= 2.0e300.
+      last ::= nil.
+      same ::= 0.
+      round ::= 1.
+      inner ::= 1.
+    |
+    [round <= rounds] whileTrue: [
+      [inner <= 6] whileTrue: [
+        inner = 6 ifTrue: [turning:: (turning + 1.0e294) - 0.5e294].
+        last == 'x' ifTrue: [same:: same + 3].
+        inner:: inner + 1.
+      ].
+      last:: turning.
+      round:: round + 1.
+    ].
+    ^turning printString , ' ' , last printString , ' ' , same printString.
+  )
+
+  copiedRound: rounds = (
+    |
+      constant ::= 2.5.
+      copied ::= 'x'.
+      source ::= nil.
+      last ::= nil.
+      box = Array new: 1.
+      same ::= 0.
+      round ::= 1.
+      turn ::= 1.
+      middle ::= 1.
+      inner ::= 1.
+    |
+    [round <= rounds] whileTrue: [
+      [turn <= 4] whileTrue: [
+        [middle <= 3] whileTrue: [
+          [inner <= 6] whileTrue: [
+            last == constant ifTrue: [same:: same + 3].
+            copied:: last.
+            inner:: inner + 1.
+          ].
+          [inner <= 7] whileTrue: [
+            (box at: 1) == last ifTrue: [same:: same + 1].
+            last:: source.
+            inner:: inner + 1.
+          ].
+          copied:: copied.
+          middle:: middle + 1.
+        ].
+        turn:: turn + 1.
+      ].
+      source:: constant.
+      round:: round + 1.
+    ].
+    ^copied printString
+        , ' '
+        , source printString
+        , ' '
+        , last printString
+        , ' '
+        , same printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    1 to: 3 do: [:each |
+      transcript
+          show: (self behindATrap: 30);
+          newLine.
+      transcript
+          show: (self copiedRound: 30);
+          newLine.
+    ].
+  )
+)

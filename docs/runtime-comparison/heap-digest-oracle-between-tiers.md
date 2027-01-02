@@ -58,7 +58,7 @@ than found in the field.
   `image::snapshot` writes a graph from any roots a host hands it
   (`docs/design/image-format.md`, "The artifact").
 - The debugger's memory view walks the heap for counts and referrers
-  (`crates/ns-runtime/src/debugger/memory.rs`); the pause stress mode
+  (`crates/ns-runtime/src/debugger/memory.rs`); the stress mode `PAUSE_DEBUGGER`
   reads the whole stack at the safepoints its schedule picks.
 - Missing: any comparison of two runs' heaps, and points of a run that
   every tier reaches in the same state.
@@ -93,7 +93,7 @@ and population queries
    computed at the stop -- or a mirror row of class resource a test
    program sends, which is a point by construction.
 3. What the frames hold: the stack is a root. A register dead by the
-   leftover analysis is nilled before a trace
+   leftover analysis is dropped before a trace
    (`r[vm.activation.dead-registers-nilled]`), but the reference
    lowering keeps closures the optimized lowering never makes, so the
    digest either covers named variables only, as the debugger's

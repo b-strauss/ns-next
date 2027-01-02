@@ -1,4 +1,5 @@
 rules = ["vm.machine.class-words-rewritten"]
+stress_modes = ["COLLECT_HEAP+COLLECT_NURSERY"]
 stdout = '''
 Object true
 Value true

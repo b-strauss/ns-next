@@ -14,6 +14,7 @@ use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{CallSite, CompiledCode, Instruction, IntegerOperation, Literal};
 use crate::heap::{Immediate, ImmediateKind};
+use crate::stress::StressMode;
 
 #[cfg(test)]
 mod forms_tests;
@@ -561,8 +562,8 @@ pub struct EncodedBody {
     slots: Box<[Cell<CompactInstruction>]>,
     /// The instruction each patched slot held, sorted by slot index, so
     /// that a lookup is a binary search however many slots a step's flood
-    /// or the breakpoint stress mode patched. A boxed slice, not a `Vec`
-    /// or a map: a body never patched -- nearly every one -- pays three
+    /// or the stress mode `PATCH_STATEMENTS` patched. A boxed slice, not a
+    /// `Vec` or a map: a body never patched -- nearly every one -- pays three
     /// words and no allocation for it; a patch or a restore rebuilds the
     /// slice, which only a debugger does, once for every slot of the body
     /// it patches or restores together (`patch_all`, `restore_all`).
@@ -643,6 +644,10 @@ pub struct CodeBuilder {
     wide: Vec<Instruction>,
     wide_literals: Vec<u32>,
     always_wide: bool,
+    /// Whether it is always wide because `WIDEN_INSTRUCTIONS` asks for it,
+    /// whose count its instructions then raise.
+    #[cfg(debug_assertions)]
+    widened_by_stress: bool,
 }
 
 /// One more entry than a slot's sixteen-bit table index can name: an
@@ -725,17 +730,22 @@ impl Default for CodeBuilder {
 
 impl CodeBuilder {
     /// A builder that takes a wide form only where an instruction has no
-    /// eight-byte one, or for every instruction when the `NS_NEXT_STRESS_WIDE`
-    /// stress mode asks: what the compiler builds, so that the whole suite
-    /// runs the wide forms under that mode.
+    /// eight-byte one, or for every instruction when the
+    /// `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS` stress mode asks: what the compiler
+    /// builds, so that the whole suite runs the wide forms under that mode.
     pub fn new() -> CodeBuilder {
-        CodeBuilder::with_always_wide(crate::interpreter::safepoint::stress_wide_from_env())
+        let widened_by_stress = StressMode::WidenInstructions.is_on_in_environment();
+        CodeBuilder {
+            #[cfg(debug_assertions)]
+            widened_by_stress,
+            ..CodeBuilder::with_always_wide(widened_by_stress)
+        }
     }
 
     /// A builder that takes a wide form only where an instruction has no
     /// eight-byte one, whatever a stress mode says: what a test of the
     /// narrow forms builds, so that its assertions hold under every mode.
-    pub fn never_wide_by_stress() -> CodeBuilder {
+    pub fn never_widened_by_stress() -> CodeBuilder {
         CodeBuilder::with_always_wide(false)
     }
 
@@ -758,6 +768,8 @@ impl CodeBuilder {
             wide: Vec::new(),
             wide_literals: Vec::new(),
             always_wide,
+            #[cfg(debug_assertions)]
+            widened_by_stress: false,
         }
     }
 
@@ -781,7 +793,12 @@ impl CodeBuilder {
             index < crate::bytecode::INSTRUCTION_LIMIT as usize,
             "internal: a body past the instruction limit was emitted"
         );
-        let narrow = !self.always_wide && self.fits_narrow(&instruction);
+        let fits_narrow = self.fits_narrow(&instruction);
+        #[cfg(debug_assertions)]
+        if fits_narrow && self.widened_by_stress {
+            crate::stress::count_widened_instruction();
+        }
+        let narrow = !self.always_wide && fits_narrow;
         let slot = self.encode(instruction, narrow);
         self.slots.push(slot);
         index
@@ -1578,8 +1595,8 @@ impl CodeBuilder {
 
     /// `bytecode::outer_reach_of` over what has been emitted, read off the
     /// slots and tables without decoding them.
-    pub(crate) fn outer_reach(&self) -> u16 {
-        self.tables().outer_reach(&self.slots)
+    pub(crate) fn outer_reach(&self, stands_in: bool) -> u16 {
+        self.tables().outer_reach(&self.slots, stands_in)
     }
 
     /// `bytecode::addresses_own_slots_of` over what has been emitted, read
@@ -2102,6 +2119,16 @@ impl EncodedBody {
         self.tables().family_size()
     }
 
+    /// `bytecode::outer_reach_of` over the body as it was emitted, one that
+    /// `stands_in` or not, read off its slots and tables without decoding
+    /// them.
+    pub(crate) fn outer_reach(&self, stands_in: bool) -> u16 {
+        let originals: Vec<CompactInstruction> = (0..self.slots.len())
+            .map(|index| self.original(index))
+            .collect();
+        self.tables().outer_reach(&originals, stands_in)
+    }
+
     fn tables(&self) -> Tables<'_> {
         Tables {
             constants: &self.constants,
@@ -2427,15 +2454,17 @@ impl Tables<'_> {
     /// `narrow_outer_reach`, a narrow block's reach is in `blocks`, and
     /// every wide instruction is in `wide`, where `outer_reach_of` itself
     /// names them.
-    fn outer_reach(&self, slots: &[CompactInstruction]) -> u16 {
+    fn outer_reach(&self, slots: &[CompactInstruction], stands_in: bool) -> u16 {
         let narrow = slots.iter().map(|slot| narrow_outer_reach(*slot));
         let blocks = self
             .blocks
             .iter()
-            .map(|site| site.code.outer_reach.saturating_sub(1));
+            .map(|site| crate::bytecode::reach_through(&site.code, stands_in));
         narrow
             .chain(blocks)
-            .chain(std::iter::once(crate::bytecode::outer_reach_of(self.wide)))
+            .chain(std::iter::once(crate::bytecode::outer_reach_of(
+                self.wide, stands_in,
+            )))
             .max()
             .unwrap_or(0)
     }
@@ -3017,6 +3046,8 @@ fn assemble_send(
 
 #[cfg(test)]
 mod tests {
+    // The bodies here are encoded, compared and listed and never run, so
+    // their registers are numbers alone, the header's among them.
     #![expect(
         clippy::cast_possible_truncation,
         reason = "a test's values are small literals and lengths it built"
@@ -3038,7 +3069,7 @@ mod tests {
 
     fn round_trip(instructions: Vec<Instruction>) {
         for mut builder in [
-            CodeBuilder::never_wide_by_stress(),
+            CodeBuilder::never_widened_by_stress(),
             CodeBuilder::always_wide(),
         ] {
             for instruction in &instructions {
@@ -3065,8 +3096,9 @@ mod tests {
             crate::bytecode::family_size_of(&instructions)
         );
         assert_eq!(
-            builder.outer_reach(),
-            crate::bytecode::outer_reach_of(&instructions)
+            [false, true].map(|stands_in| builder.outer_reach(stands_in)),
+            [false, true]
+                .map(|stands_in| crate::bytecode::outer_reach_of(&instructions, stands_in))
         );
         assert_eq!(
             builder.addresses_own_slots(),
@@ -3141,7 +3173,7 @@ mod tests {
         ];
         for instructions in bodies {
             for mut builder in [
-                CodeBuilder::never_wide_by_stress(),
+                CodeBuilder::never_widened_by_stress(),
                 CodeBuilder::always_wide(),
             ] {
                 for instruction in &instructions {
@@ -3233,7 +3265,7 @@ mod tests {
     // spec: bytecode.compact.choice
     #[test]
     fn a_literal_takes_the_form_its_value_needs() {
-        let mut builder = CodeBuilder::never_wide_by_stress();
+        let mut builder = CodeBuilder::never_widened_by_stress();
         for literal in [
             Literal::Nil,
             Literal::Boolean(true),
@@ -3280,7 +3312,7 @@ mod tests {
     // spec: bytecode.compact.choice
     #[test]
     fn sends_of_up_to_two_arguments_are_narrow_and_wider_ones_wide() {
-        let mut builder = CodeBuilder::never_wide_by_stress();
+        let mut builder = CodeBuilder::never_widened_by_stress();
         builder.emit(send("a", 1, &[], 2));
         builder.emit(send("b:", 1, &[3], 2));
         builder.emit(send("c:d:", 1, &[3, 4], 2));
@@ -3573,7 +3605,7 @@ mod tests {
         round_trip(instructions.clone());
         for instruction in &instructions {
             assert_eq!(
-                crate::bytecode::outer_reach_of(std::slice::from_ref(instruction)),
+                crate::bytecode::outer_reach_of(std::slice::from_ref(instruction), false),
                 0,
                 "{instruction:?} reaches only its own frame"
             );
@@ -3582,11 +3614,11 @@ mod tests {
                 "{instruction:?} addresses no own slot"
             );
         }
-        let mut builder = CodeBuilder::never_wide_by_stress();
+        let mut builder = CodeBuilder::never_widened_by_stress();
         for instruction in &instructions {
             builder.emit(instruction.clone());
         }
-        assert_eq!(builder.outer_reach(), 0);
+        assert_eq!(builder.outer_reach(false), 0);
         let body = builder.finish();
         for (index, instruction) in instructions.iter().enumerate() {
             let fits_a_byte = match instruction {
@@ -3616,8 +3648,8 @@ mod tests {
 
     /// Every instruction a lowering emits before it knows its target, each
     /// patched in the form it took: in its slot, in a mirror site's
-    /// `failure`, or in the wide table. `never_wide_by_stress` keeps the
-    /// narrow half narrow under `NS_NEXT_STRESS_WIDE`.
+    /// `failure`, or in the wide table. `never_widened_by_stress` keeps the
+    /// narrow half narrow under `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS`.
     // spec: bytecode.compact.round-trip
     #[test]
     fn a_patched_target_round_trips_narrow_and_wide() {
@@ -3625,7 +3657,7 @@ mod tests {
             crate::builtins::primitive::mirror_primitive_named("string:concatenate:ifFail:")
                 .expect("the mirror primitive exists");
         for (mut builder, wide) in [
-            (CodeBuilder::never_wide_by_stress(), false),
+            (CodeBuilder::never_widened_by_stress(), false),
             (CodeBuilder::always_wide(), true),
         ] {
             let jump = builder.emit(Instruction::Jump { target: 0 });
@@ -3716,7 +3748,7 @@ mod tests {
     #[test]
     fn only_an_allocated_literal_has_a_row_in_every_encoding() {
         for mut builder in [
-            CodeBuilder::never_wide_by_stress(),
+            CodeBuilder::never_widened_by_stress(),
             CodeBuilder::always_wide(),
         ] {
             builder.emit(Instruction::LoadLiteral {
@@ -3757,7 +3789,7 @@ mod tests {
     // spec: bytecode.compact.choice
     #[test]
     fn past_sixteen_bits_a_table_index_takes_the_wide_form() {
-        let mut builder = CodeBuilder::never_wide_by_stress();
+        let mut builder = CodeBuilder::never_widened_by_stress();
         let count = usize::from(u16::MAX) + 2;
         for index in 0..count {
             builder.emit(Instruction::LoadLiteral {
@@ -3783,9 +3815,9 @@ mod tests {
 
     /// The block, mirror-site, superclass-site and register-list tables each
     /// have their own limit check in `fits_narrow`; the entry after the last narrow one must
-    /// take `Wide` and read back exactly. `never_wide_by_stress` keeps
-    /// `NS_NEXT_STRESS_WIDE` from making every entry wide and so hiding the
-    /// boundary.
+    /// take `Wide` and read back exactly. `never_widened_by_stress` keeps
+    /// `NS_NEXT_STRESS_WIDEN_INSTRUCTIONS` from making every entry wide and so
+    /// hiding the boundary.
     // spec: bytecode.compact.choice
     #[test]
     fn past_sixteen_bits_the_other_tables_take_the_wide_form() {
@@ -3840,7 +3872,7 @@ mod tests {
             },
         ];
         for instruction in instructions {
-            let mut builder = CodeBuilder::never_wide_by_stress();
+            let mut builder = CodeBuilder::never_widened_by_stress();
             for _ in 0..count {
                 builder.emit(instruction.clone());
             }
@@ -3924,7 +3956,7 @@ mod tests {
             ns_syntax::Span::new(0, 1),
         ));
         for mut builder in [
-            CodeBuilder::never_wide_by_stress(),
+            CodeBuilder::never_widened_by_stress(),
             CodeBuilder::always_wide(),
         ] {
             builder.emit(send("a", 1, &[], 2));

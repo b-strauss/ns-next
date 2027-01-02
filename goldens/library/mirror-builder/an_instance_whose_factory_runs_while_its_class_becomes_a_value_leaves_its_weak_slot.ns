@@ -1,0 +1,57 @@
+/// newspeak-spec.pdf 3.1.1: an instance whose factory is still running when
+/// an install makes its class a value class is under construction from then
+/// on, and becomes a value once the factory returns. A `WeakArray` that
+/// held it lets go of it at the install, and so does an `Ephemeron` it is
+/// the key of, since neither would hold it once it is a value.
+class AnInstanceWhoseFactoryRunsWhileItsClassBecomesAValueLeavesItsWeakSlot = Value () (
+  public class Pair with: action = Object new (
+    |
+      public first = 1.
+      public probe = action value: self.
+      public second = 2.
+    |
+  ) ()
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      ClassMirror = platform mirrors ClassMirror.
+      weak = kernel WeakArray new: 1.
+      ephemeron = kernel Ephemeron new.
+      builder = (ClassMirror reflecting: Pair) mixin declaration asBuilder.
+      pair
+    |
+    builder
+        header source: 'public class Pair with: action = Value new (| public first = 1. public probe = action value: self. public second = 2. |)'.
+    ephemeron value: 'value'.
+    pair:: Pair with: [:each |
+      weak at: 1 put: each.
+      ephemeron key: each.
+      transcript
+          print: (weak at: 1) isNil;
+          show: ' ';
+          print: ephemeron key isNil;
+          newLine.
+      builder install.
+      transcript
+          print: (weak at: 1) isNil;
+          show: ' ';
+          print: ephemeron key isNil;
+          show: ' ';
+          print: ephemeron value;
+          newLine;
+          show: ([
+            weak at: 1 put: each.
+            'accepted'.
+          ] on: Error do: [:error | error messageText]);
+          newLine.
+      7.
+    ].
+    transcript
+        print: pair second;
+        show: ' ';
+        print: (weak at: 1) isNil;
+        newLine.
+  )
+)

@@ -1,0 +1,140 @@
+/// newspeak-spec.pdf 3.1.1: a value has no identity, so nothing holds one
+/// weakly. An install that makes objects values lets go of them wherever
+/// they are held weakly, as though they had died: each `WeakArray` slot
+/// that names one becomes nil, and an `Ephemeron` keyed by one loses its
+/// key, its value and its finalizer. `Item`'s instances become values by
+/// their own class, `Derived`'s by its superclass, `Mixed`'s by an applied
+/// mixin and the class object nested in an `Item` by its enclosing object,
+/// by one install of two builders. A future stands for its value there
+/// too, as in the last slot. `Other` stays no value and is kept, and
+/// an instance of a subclass of `Ephemeron`, which holds its key strongly,
+/// keeps it. A refused install lets go of nothing.
+class AClassMadeAValueLeavesNoWeakHolder = Value () (
+  public class Item = Object new () (
+    public class Nested = Object new () ()
+  )
+
+  public class Derived = Item new (
+    |
+      public label = 'derived'.
+    |
+  ) ()
+
+  public class Trait = Object new () ()
+
+  public class Mixed = Object new <: Trait (
+    |
+      public number = 3.
+    |
+  ) ()
+
+  public class Other = Object new () ()
+
+  public class Holder kernel: kernel = Object new (
+    |
+      Ephemeron = kernel Ephemeron.
+    |
+  ) (
+    public class Strong = Ephemeron () ()
+  )
+
+  /// `weak`'s elements in order, nil for one let go of.
+  elementsOf: weak = (
+    |
+      text ::= ''.
+    |
+    weak do: [:each | text:: text , each printString , ' '].
+    ^text.
+  )
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      mirrors = platform mirrors.
+      ClassMirror = mirrors ClassMirror.
+      item = Item new.
+      derived = Derived new.
+      mixed = Mixed new.
+      other = Other new.
+      nested = item Nested.
+      strong = (Holder kernel: kernel) Strong new.
+      resolved = kernel Future computing: [item].
+      weak = kernel WeakArray new: 6.
+      ephemerons = {item. derived. mixed. nested. other} collect: [:key |
+        |
+          ephemeron = kernel Ephemeron new.
+        |
+        ephemeron
+            value: 'value';
+            finalizer: 'finalizer';
+            key: key.
+        ephemeron.
+      ].
+      itemBuilder = (ClassMirror reflecting: Item) mixin declaration asBuilder.
+      refusedBuilder = (ClassMirror reflecting: Item) mixin declaration asBuilder.
+      mixedBuilder = (ClassMirror reflecting: Mixed) mixin declaration asBuilder.
+      show
+    |
+    show:: [
+      transcript
+          show: (elementsOf: weak);
+          newLine.
+      ephemerons do: [:each |
+        transcript
+            print: each key isNil;
+            show: ' ';
+            print: each value;
+            show: ' ';
+            print: each finalizer;
+            newLine.
+      ].
+    ].
+    resolved printString.
+    weak
+        at: 1 put: item;
+        at: 2 put: derived;
+        at: 3 put: mixed;
+        at: 4 put: nested;
+        at: 5 put: other;
+        at: 6 put: resolved.
+    strong
+        value: 'value';
+        key: item.
+    show value.
+    refusedBuilder header source: 'public class Item = Value new (| public changing ::= 1. |)'.
+    transcript
+        show: (outcome: [
+          refusedBuilder install.
+          #installed.
+        ]);
+        newLine.
+    show value.
+    itemBuilder header source: 'public class Item = Value new ()'.
+    mixedBuilder header source: 'public class Mixed = Value new <: Trait (| public number = 3. |)'.
+    transcript
+        show: (outcome: [
+          mirrors installAtomically: {itemBuilder. mixedBuilder}.
+          #installed.
+        ]);
+        newLine.
+    show value.
+    transcript
+        print: strong key == item;
+        show: ' ';
+        print: strong value;
+        newLine;
+        show: (outcome: [
+          weak at: 1 put: derived.
+          #accepted.
+        ]);
+        newLine.
+    kernel garbageCollect.
+    /// The reads that keep every object until the last line is written.
+    {item. derived. mixed. nested. other} size.
+  )
+)

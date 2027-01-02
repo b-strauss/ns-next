@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.optimized-frame-is-interpreters", "vm.machine.raw-area"]
+stress_modes = ["OPTIMIZE_EARLY"]
 status = 1
 stdout = '''
 20000.9765625

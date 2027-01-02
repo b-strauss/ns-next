@@ -6,6 +6,7 @@ priority: P3
 status: open
 opened: 2026-10-03
 origin: "From `core-library.md`, \"Large integers\", and `memory.md`, \"Known rough edges in the seam\"; since road step 3a. In `docs/OPEN-WORK.md` at the latest since `c1b07d78` (2026-10-03)."
+related: [452]
 ---
 
 ### What is slow or unexplained

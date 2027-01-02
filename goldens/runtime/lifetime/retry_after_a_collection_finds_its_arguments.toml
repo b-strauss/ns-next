@@ -1,0 +1,5 @@
+rules = ["runtime.memory.variable-lifetime", "semantics.exception.handler"]
+stress_modes = ["COLLECT_HEAP"]
+stdout = '''
+attempts: 200
+'''

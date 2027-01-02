@@ -149,8 +149,9 @@ class ListingNames(val run: TraceRun, private val names: Map<Int, String>, priva
  * bytecode {<body>}`, the root's line -- its kind, its name, its counts of
  * arguments and registers -- and its instructions, each block it makes
  * nested eight columns deeper under its `MakeClosure` with the line
- * `block block (args …, registers …)` the text names every block by, and
- * `--- end`. The record lists the blocks in the order the text nests them
+ * `block block (args …, registers …)` the text names every block by --
+ * ending in ` listed above`, and with no instructions, where an earlier
+ * `MakeClosure` made the same block --, and `--- end`. The record lists the blocks in the order the text nests them
  * and names each one's `MakeClosure` by its body and index, so the next
  * block not yet written is nested at the instruction it names; a record
  * that does not name it nests it at the next `MakeClosure`, and one
@@ -170,6 +171,8 @@ fun bytecodeListing(run: TraceRun, bytecode: Bytecode): CodeListing {
         val root = next == 0
         val line = StringBuilder(pad).append(listed.kind ?: if (root) METHOD else BLOCK).append(' ').append(if (root) name else BLOCK)
         if (listed.arguments != null && listed.registers != null) line.append(" (args ${listed.arguments}, registers ${listed.registers})")
+        // Every body has an instruction: one listed without any stands above with them.
+        if (listed.instructions.isEmpty()) line.append(" listed above")
         writer.line(line.toString())
         pending.addLast(NestedBody(listed, 0, depth))
         next++
@@ -223,8 +226,8 @@ fun codeListing(names: ListingNames, code: Code): CodeListing {
     code.base?.let { base -> head.append(" base=0x").append(java.lang.Long.toHexString(base)) }
     head.append(" bytes=${code.bytes}")
     writer.line(head.toString())
-    // An optimized copy and its twin lay out their inlined scopes.
-    val optimized = code.tier == OPTIMIZED || code.tier == OPTIMIZED_TWIN
+    // An optimized copy lays out its inlined scopes.
+    val optimized = code.tier == OPTIMIZED
     if (optimized) {
         writer.line("scopes:")
         writeScopeTree(writer, names, code.scopes)
@@ -311,6 +314,5 @@ private const val OFFSET_DIGITS = 4
 
 private const val OPTIMIZED = "optimized"
 
-private const val OPTIMIZED_TWIN = "optimized-twin"
 
 private const val END = "--- end"

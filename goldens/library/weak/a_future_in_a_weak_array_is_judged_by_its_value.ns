@@ -1,0 +1,84 @@
+/// newspeak-spec.pdf 6.3.2: a future stands for its value, so a WeakArray
+/// asks of the value whether it may be held weakly, resolving the future
+/// first, as an Ephemeron does of its key: a future of a value is refused
+/// with the value's text, whether it was resolved before or not, and one
+/// of a plain object is taken and answers as that object does. The future
+/// is resolved before the index is checked, so a store past the end runs
+/// its computation. A computation that signals ends the store with its
+/// error, whatever the index, and the slot and an Ephemeron's key keep what
+/// they held; the future stays unresolved, and a second store computes
+/// again.
+class AFutureInAWeakArrayIsJudgedByItsValue = Object new () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      Future = kernel Future.
+      weak = kernel WeakArray new: 2.
+      plain = Object new.
+      resolved = Future computing: [2.0e300].
+      ephemeron = kernel Ephemeron new.
+      ran ::= 0.
+      failing
+    |
+    resolved + 1.
+    {
+      resolved.
+      Future computing: [
+        ran:: ran + 1.
+        'text'.
+      ].
+      Future computing: [
+        ran:: ran + 1.
+        plain.
+      ].
+    } do: [:future |
+      transcript
+          show: ([
+            weak at: 1 put: future.
+            'accepted'.
+          ] on: kernel ArgumentError do: [:error | error messageText]);
+          newLine.
+    ].
+    transcript
+        print: ran;
+        show: ' ';
+        print: (weak at: 1) == plain;
+        newLine.
+    transcript
+        show: ([
+          weak at: 9 put: (Future computing: [
+            ran:: ran + 1.
+            plain.
+          ]).
+          'accepted'.
+        ] on: kernel ArgumentError do: [:error | error messageText]);
+        show: ' ';
+        print: ran;
+        newLine.
+    ephemeron key: plain.
+    failing:: Future computing: [
+      ran:: ran + 1.
+      Error new signal: 'boom ' , ran printString.
+    ].
+    {
+      [weak at: 1 put: failing].
+      [weak at: 1 put: failing].
+      [weak at: 9 put: failing].
+      [ephemeron key: failing].
+    } do: [:store |
+      transcript
+          show: ([
+            store value.
+            'accepted'.
+          ] on: Error do: [:error | error messageText]);
+          show: ' ';
+          print: (weak at: 1) == plain;
+          show: ' ';
+          print: ephemeron key == plain;
+          newLine.
+    ].
+    /// The read that keeps `plain` until every line is written.
+    plain isNil.
+  )
+)

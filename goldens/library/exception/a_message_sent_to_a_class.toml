@@ -1,0 +1,6 @@
+rules = ["runtime.message-send", "runtime.does-not-understand"]
+stdout = '''
+3@4
+empty
+an object does not understand #x:y:
+'''

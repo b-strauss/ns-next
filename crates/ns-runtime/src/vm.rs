@@ -19,16 +19,19 @@ use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
     CallSite, CompactInstruction, CompiledCode, Instruction, IntegerOperation, Literal,
 };
+use crate::heap::walk::StackPosition;
 use crate::heap::{ActivationReference, ArgumentSlots, RegisterBase, register_number};
 use crate::interpreter::breakpoint::{self, BreakpointDecision};
 use crate::interpreter::checked;
 use crate::interpreter::counting;
 use crate::interpreter::future::{Resolution, not_a_closure, value_for_a_value_slot};
 use crate::interpreter::inline_cache::{send_lexical, send_public, send_super};
-use crate::interpreter::instantiate::{FeedbackSlot, check_value_slot};
+use crate::interpreter::instantiate::{
+    FeedbackSlot, initialize_checked_slot, non_value_slot_error,
+};
 use crate::interpreter::literals::{
-    BLOCK_BODY, body_named, body_too_large_error_named, literal_object, made_once, make_literal,
-    unbuilt_error, unresolved_identifier_error,
+    body_too_large_error, literal_object, made_once, make_literal, unbuilt_error,
+    unresolved_identifier_error,
 };
 use crate::interpreter::locals::{
     check_own_slots, filled_own_slot, load_own_slot, load_vector, read_local, read_outer_local,
@@ -40,7 +43,7 @@ use crate::interpreter::unwind::{UnwindOutcome, non_boolean_condition};
 use crate::interpreter::{
     EvaluationResult, FeedbackBase, HostResult, Interpreter, Mutator, Sent, Signal, Step,
 };
-use crate::jit::Resumption;
+use crate::jit::{ArrivedAbove, Resumption};
 use crate::trace_events::SendOutcome;
 use crate::types::*;
 
@@ -58,6 +61,7 @@ struct FrameRegisters {
 
 impl FrameRegisters {
     /// The state of `activation`, to run from `program_counter`.
+    #[inline]
     fn of_activation(
         mutator: &Mutator<'_>,
         activation: ActivationReference,
@@ -69,6 +73,23 @@ impl FrameRegisters {
             program_counter,
             feedback_base: mutator.heap.activation_feedback_base(activation),
             register_base: mutator.heap.activation_register_base(activation),
+        }
+    }
+
+    /// The state of `activation` while the frames of a stretch entered at it
+    /// stand, which goes on in none of its words before that code does.
+    fn of_standing(
+        mutator: &Mutator<'_>,
+        activation: ActivationReference,
+        program_counter: usize,
+    ) -> FrameRegisters {
+        let code = mutator.heap.code(mutator.heap.walked_code_id(activation));
+        FrameRegisters {
+            activation,
+            code: code.expect("internal: a running activation's code row is never freed"),
+            program_counter,
+            feedback_base: mutator.heap.walked_feedback_base(activation),
+            register_base: mutator.heap.walked_register_base(activation),
         }
     }
 }
@@ -103,9 +124,9 @@ enum Arrival {
     /// An interpreted backward jump to the frame's program counter, the
     /// loop's head: on-stack replacement (`jit::at_back_edge`).
     BackEdge,
-    /// A frame of optimized code that left it at a poll, going back in
-    /// there once the safepoint is served (`jit::entered_at_poll`).
-    AtPoll,
+    /// The frames above this one stood in machine code through a safepoint,
+    /// or this one and they, and go on there (`jit::standing::resumed`).
+    Standing,
 }
 
 /// Where control goes after a send, a return, an unwind or a forcing: one
@@ -125,6 +146,9 @@ enum Transfer {
     /// instruction the exit handed it rather than enter machine code
     /// again there (`stopped`).
     Stopped,
+    /// `Stopped`, at the first instruction of a callee the machine code pushed
+    /// whose entry is not counted: a push takes a safepoint requested.
+    StoppedAtPush,
     /// `Stopped`, at a poll that found a safepoint requested: the loop
     /// takes it before the frame's instruction runs.
     StoppedAtSafepoint,
@@ -173,6 +197,16 @@ impl Handoff {
         self.program_counter = program_counter;
         self.feedback_base = mutator.heap.activation_feedback_base(activation);
         Transfer::Switched
+    }
+
+    /// The frame `running` describes, by `transfer`.
+    #[inline(always)]
+    fn go_on(&mut self, running: FrameRegisters, transfer: Transfer) -> Transfer {
+        self.activation = running.activation;
+        self.code = Some(running.code);
+        self.program_counter = running.program_counter;
+        self.feedback_base = running.feedback_base;
+        transfer
     }
 
     fn exit(&mut self, result: HostResult) -> Transfer {
@@ -261,7 +295,7 @@ impl RunMode for Counting {
 /// Nothing resumes a raising activation, since an `Error` is not resumable
 /// and a handler's `retry` or `return:` pops it, but it stays on the stack
 /// below the error's `signal` while the handler runs, and a collection
-/// meanwhile nils its registers as of the instruction its header stores
+/// meanwhile drops its registers as of the instruction its header stores
 /// (`Heap::trace_stack`): as of an earlier send, the registers that send's
 /// callee covered and the frame wrote before it would be kept as live,
 /// and whatever the callee left in them with them. Nothing reads
@@ -283,7 +317,7 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
     let (floor, frame, counting) = interpreter.enter_in_run(|mutator| {
         let frame = FrameRegisters::of_activation(mutator, base, 0);
         (
-            mutator.heap.activation_position(base),
+            mutator.heap.position_of(base),
             frame,
             mutator.jit.profile.is_some(),
         )
@@ -293,6 +327,11 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
     // (`jit::at_back_edge`), which is handed it.
     #[cfg(ns_jit)]
     let outer_floor = interpreter.enter_in_run(|mutator| mutator.jit.replace_run_floor(floor));
+    // The base is on the stack already.
+    let outer_depth = interpreter.enter_in_run(|mutator| {
+        let below = mutator.heap.counted_depth() - 1;
+        mutator.breakpoints.replace_depth_below_run(below)
+    });
     let result = if counting {
         run_counting(interpreter, frame, floor)
     } else {
@@ -300,6 +339,7 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
     };
     #[cfg(ns_jit)]
     interpreter.enter_in_run(|mutator| mutator.jit.replace_run_floor(outer_floor));
+    interpreter.enter_in_run(|mutator| mutator.breakpoints.replace_depth_below_run(outer_depth));
     result
 }
 
@@ -313,7 +353,11 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
 /// Out of line and cold: only a profiled run runs it.
 #[cold]
 #[inline(never)]
-fn run_counting(interpreter: &mut Interpreter, frame: FrameRegisters, floor: usize) -> HostResult {
+fn run_counting(
+    interpreter: &mut Interpreter,
+    frame: FrameRegisters,
+    floor: StackPosition,
+) -> HostResult {
     run_from::<Counting>(interpreter, frame, floor)
 }
 
@@ -323,7 +367,7 @@ fn run_counting(interpreter: &mut Interpreter, frame: FrameRegisters, floor: usi
 fn run_from<Mode: RunMode>(
     interpreter: &mut Interpreter,
     mut frame: FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
 ) -> HostResult {
     // The base activation is a push too, the host's, so the JIT counts its
     // entry and runs its machine code as the stretch does for a push of
@@ -378,7 +422,7 @@ fn run_from<Mode: RunMode>(
 fn run_checked(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
 ) -> AfterSafepoint {
     let mut arrival = None;
     loop {
@@ -425,6 +469,10 @@ enum AfterSafepoint {
 /// while no token lets it past, and request a stop that the kept stop's
 /// serving leaves pending for a later safepoint, in another frame.
 ///
+/// Where compiled frames stand through it, all the safepoint does is
+/// collect or move objects, move code or give copies up, and the frames go
+/// on in their code or leave it (`jit::standing`).
+///
 /// A safepoint that leaves a checked evaluation running -- one it pushed --
 /// runs it here, in its own loop (`run_checked`), until it ended.
 #[cold]
@@ -432,7 +480,7 @@ enum AfterSafepoint {
 fn take_safepoint(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     at_loop_head: bool,
 ) -> AfterSafepoint {
     match served_safepoint(interpreter, frame, floor, at_loop_head) {
@@ -441,40 +489,52 @@ fn take_safepoint(
     }
 }
 
-/// `take_safepoint`'s safepoint, and whether a checked evaluation runs
-/// once it was served, which the checked loop runs.
+/// `take_safepoint`'s safepoint, and each that serving the last one left owed
+/// (`ServedOnce::Owes`), and whether a checked evaluation runs once they were
+/// served, which the checked loop runs.
 fn served_safepoint(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     mut at_loop_head: bool,
 ) -> (AfterSafepoint, bool) {
     loop {
-        if let Some(after) = safepoint_once(interpreter, frame, floor, at_loop_head) {
-            return (after, checked_evaluation_runs(interpreter));
+        if interpreter.serve_under_standing_frames() {
+            return (AfterSafepoint::Run(Some(Arrival::Standing)), false);
         }
-        // The unwind switched to the stopped frame, which stands at its
-        // slot, never at a loop head the backward jump that made the
-        // first safepoint left: that jump was the evaluation's, and
-        // counting it against the stopped body could switch the frame
-        // into machine code mid-body.
-        at_loop_head = false;
+        match safepoint_once(interpreter, frame, floor, at_loop_head) {
+            ServedOnce::GoesOn(after) => return (after, checked_evaluation_runs(interpreter)),
+            ServedOnce::Owes { at_loop_head: next } => at_loop_head = next,
+        }
     }
 }
 
-/// One safepoint of `take_safepoint`: what the loop goes on with, or
-/// `None` when an abort's unwind ended an evaluation, whose stop's
-/// safepoint is taken next.
+/// What one safepoint comes to.
+enum ServedOnce {
+    /// The loop goes on.
+    GoesOn(AfterSafepoint),
+    /// The unwind the safepoint started came to a frame, now the loop's, before
+    /// whose next instruction another is taken: the frame an evaluation left
+    /// stopped, whose stop is served again, or one that machine code stopped at.
+    /// `at_loop_head` says whether that code's poll stopped it at a loop's
+    /// head, whose frames may stand there still. Of a stopped frame it is never
+    /// true: the backward jump that made the first safepoint was the
+    /// evaluation's, and counting it against the stopped body could switch the
+    /// frame into machine code mid-body.
+    Owes { at_loop_head: bool },
+}
+
+/// One safepoint of `take_safepoint`.
 fn safepoint_once(
     interpreter: &mut Interpreter,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     at_loop_head: bool,
-) -> Option<AfterSafepoint> {
+) -> ServedOnce {
     let after = match interpreter.safepoint(floor) {
         // A different frame is on top -- the running activation,
-        // suspended and resumed by the suspend stress mode, the factory
-        // below it, whose initializer's push the debugger undid, or an
+        // suspended and resumed by the stress mode `SUSPEND_FRAMES`, the
+        // factory below it, whose initializer's push the debugger undid, or an
         // expression the debugger pushed to evaluate above it -- whose
         // state the stretch wrote back before it left; it goes on
         // interpreted, as a frame resumed does.
@@ -498,35 +558,24 @@ fn safepoint_once(
             if outcome == (SafepointOutcome::Refused { rebuilt: true }) {
                 read_top_frame(interpreter, frame);
             }
-            match interpreter.enter_in_run(|mutator| {
+            return interpreter.enter_in_run(|mutator| {
                 let signal = if refused {
                     crate::interpreter::checked::refused_to_collect(mutator)
                 } else {
                     crate::debugger::termination(mutator)
                 };
                 unwind_at_safepoint(mutator, frame, floor, signal)
-            }) {
-                Some(result) => AfterSafepoint::Exit(result),
-                None if interpreter
-                    .enter_in_run(|mutator| crate::debugger::evaluation::has_ended(mutator)) =>
-                {
-                    return None;
-                }
-                None => AfterSafepoint::Run(None),
-            }
+            });
         }
         SafepointOutcome::Unwind => {
             let started = interpreter.take_started_unwind();
-            match interpreter.enter_in_run(|mutator| {
+            return interpreter.enter_in_run(|mutator| {
                 let signal = started.signal(mutator);
                 unwind_at_safepoint(mutator, frame, floor, signal)
-            }) {
-                Some(result) => AfterSafepoint::Exit(result),
-                None => AfterSafepoint::Run(None),
-            }
+            });
         }
     };
-    Some(after)
+    ServedOnce::GoesOn(after)
 }
 
 /// Reads the top activation into `frame`, the safepoint having rebuilt
@@ -556,15 +605,13 @@ fn checked_evaluation_runs(interpreter: &mut Interpreter) -> bool {
 /// (`jit::back_edge_ready`, which counts the jump the safepoint skipped).
 /// Without it a loop that allocates would leave its machine code at the
 /// poll of its first scavenge and run interpreted until a later backward
-/// jump switched it back. A frame of optimized code its poll left goes
-/// back into that code at that poll instead, its physical frame the one
-/// the loop goes on with, unless the safepoint made that impossible
-/// (`jit::resumed_at_poll`): only optimized code holds what its inlining
-/// and its eliminated blocks need, and its frame never enters it mid-body
-/// otherwise. Out of line, so that the run loop pays for it only at a
-/// safepoint. A frame the `checked` instantiation goes on with never goes
-/// into machine code: a frame of optimized code its poll left goes on in
-/// baseline code or the interpreter, as after any exit.
+/// jump switched it back. A frame whose copy stands for it at that head, its
+/// callers among those the copy inlined, goes on in the copy
+/// (`jit::at_back_edge`). Out of line, so that the run loop pays for it only
+/// at a safepoint. A frame the `checked` instantiation goes on with never goes
+/// into machine code, and none does while the debugger waits for the next push
+/// (`debugger::needs_the_interpreters_frames`): what a copy inlined is pushed by
+/// nothing, and baseline code would leave for the safepoint at every turn.
 #[cold]
 #[inline(never)]
 fn after_safepoint(
@@ -573,21 +620,12 @@ fn after_safepoint(
     at_loop_head: bool,
     checked: bool,
 ) -> Option<Arrival> {
-    if checked {
-        crate::jit::deoptimize_stopped_at_poll(mutator);
-        frame.feedback_base = mutator.heap.activation_feedback_base(frame.activation);
-        return None;
-    }
-    if let Some(stopped) = mutator.jit.take_stopped_at_poll() {
-        let physical = stopped.physical();
-        if crate::jit::resumed_at_poll(mutator, stopped).is_some() {
-            let program_counter = mutator.heap.activation_program_counter(physical);
-            *frame = FrameRegisters::of_activation(mutator, physical, program_counter);
-            return Some(Arrival::AtPoll);
-        }
-    }
+    #[cfg(all(test, ns_jit))]
+    crate::jit::inlining_tests::look_at_the_poll_s_frame(mutator);
     frame.feedback_base = mutator.heap.activation_feedback_base(frame.activation);
-    let switches = at_loop_head
+    let switches = !checked
+        && at_loop_head
+        && !crate::debugger::needs_the_interpreters_frames(mutator)
         && frame.code.jit.back_edge_is_armed()
         && crate::jit::back_edge_ready(
             mutator,
@@ -608,18 +646,20 @@ fn after_safepoint(
 /// aborted an evaluation, whose base ends the unwind and leaves the frame
 /// it stood above stopped where it was; or it restarts a frame or forces
 /// it to return (`debugger::Served::Unwind`), which ends at that frame.
-/// Answers the run's result once the unwind popped the floor, or `None`
-/// with `frame` the frame the loop goes on with, interpreted: the block
-/// the unwind runs next, the stopped frame, the restarted one, or the one
-/// a forced return went on in.
+/// Answers the run's result once the unwind popped the floor, or else leaves in
+/// `frame` the one the loop goes on with, interpreted: the block the unwind
+/// runs next, the stopped frame, the restarted one, or the one a forced return
+/// went on in. That return may go on in the machine code of the frames that
+/// stand below, whose exit, or poll, is then where the loop goes on: as at a
+/// send's (`run_stretch`), a safepoint requested meanwhile is owed.
 #[cold]
 #[inline(never)]
 fn unwind_at_safepoint<'gc>(
     mutator: &mut Mutator<'gc>,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     signal: Signal<'gc>,
-) -> Option<HostResult> {
+) -> ServedOnce {
     let mut handoff = Handoff {
         activation: frame.activation,
         code: None,
@@ -628,13 +668,13 @@ fn unwind_at_safepoint<'gc>(
         exit: None,
         resume_in_machine_code: false,
     };
-    match unwind(mutator, signal, floor, &mut handoff) {
-        Transfer::Exited => Some(
-            handoff
-                .exit
-                .take()
-                .expect("internal: an exit carries its result"),
-        ),
+    let owes = match unwind(mutator, signal, floor, &mut handoff) {
+        Transfer::Exited => {
+            let result = handoff.exit.take();
+            return ServedOnce::GoesOn(AfterSafepoint::Exit(
+                result.expect("internal: an exit carries its result"),
+            ));
+        }
         Transfer::Switched => {
             // A block the unwind pushed starts interpreted, and so do the
             // stopped and the restarted frame; a caller a forced return
@@ -644,13 +684,25 @@ fn unwind_at_safepoint<'gc>(
             if handoff.resume_in_machine_code {
                 mutator.heap.clear_compiled(handoff.activation);
             }
-            *frame =
-                FrameRegisters::of_activation(mutator, handoff.activation, handoff.program_counter);
-            None
+            crate::debugger::evaluation::has_ended(mutator).then_some(false)
         }
-        Transfer::Next | Transfer::Stopped | Transfer::StoppedAtSafepoint => {
-            unreachable!("internal: an unwind switches frames or exits")
+        Transfer::Stopped | Transfer::StoppedAtPush => {
+            mutator.heap.safepoint_requested().then_some(false)
         }
+        Transfer::StoppedAtSafepoint => Some(true),
+        Transfer::Next => unreachable!("internal: an unwind switches frames or exits"),
+    };
+    let (activation, program_counter) = (handoff.activation, handoff.program_counter);
+    *frame = FrameRegisters::of_standing(mutator, activation, program_counter);
+    match owes {
+        Some(at_loop_head) => {
+            // Where the safepoint finds it, as a stretch leaves it.
+            mutator
+                .heap
+                .set_walked_program_counter(activation, program_counter);
+            ServedOnce::Owes { at_loop_head }
+        }
+        None => ServedOnce::GoesOn(AfterSafepoint::Run(None)),
     }
 }
 
@@ -673,7 +725,7 @@ fn unwind_at_safepoint<'gc>(
 fn run_stretch<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     frame: &mut FrameRegisters,
-    floor: usize,
+    floor: StackPosition,
     arrival: &mut Option<Arrival>,
 ) -> Leave {
     let mut activation = frame.activation;
@@ -716,14 +768,23 @@ fn run_stretch<'gc, Mode: RunMode>(
         let running = match switched {
             Switched::Run(running) => running,
             // The machine code left at a poll that found a safepoint
-            // requested: it is taken before the first instruction runs, as
-            // a stretch leaves for one.
-            Switched::Safepoint(running) => {
+            // requested, or returned to a frame while one is: it is taken
+            // before the first instruction runs, as a stretch leaves for
+            // one. An evaluation's return above all asks for the stop it was
+            // made at, which the stopped frame would run away from.
+            Switched::Safepoint {
+                running,
+                at_loop_head,
+            } => {
                 mutator
                     .heap
-                    .activation_set_program_counter(running.activation, running.program_counter);
+                    .set_walked_program_counter(running.activation, running.program_counter);
                 *frame = running;
-                return Leave::SafepointAtLoopHead;
+                return if at_loop_head {
+                    Leave::SafepointAtLoopHead
+                } else {
+                    Leave::Safepoint
+                };
             }
             Switched::Exited => {
                 return Leave::Exit(
@@ -1910,6 +1971,12 @@ fn run_stretch<'gc, Mode: RunMode>(
                         // is taken before the interpreter's next instruction.
                         if mutator.heap.real_safepoint_requested() {
                             if resume {
+                                #[cfg(all(test, ns_jit))]
+                                crate::jit::inlining_tests::record_left_interpreted(
+                                    mutator,
+                                    activation,
+                                    program_counter,
+                                );
                                 mutator.heap.clear_compiled(activation);
                             }
                             break 'run Leave::Safepoint;
@@ -1929,7 +1996,11 @@ fn run_stretch<'gc, Mode: RunMode>(
                         );
                         let (running, safepoint) = match switched {
                             Switched::Run(running) => (running, false),
-                            Switched::Safepoint(running) => (running, true),
+                            // One at no loop's head is taken just below.
+                            Switched::Safepoint {
+                                running,
+                                at_loop_head,
+                            } => (running, at_loop_head),
                             Switched::Exited => {
                                 return Leave::Exit(
                                     handoff
@@ -1963,7 +2034,9 @@ fn run_stretch<'gc, Mode: RunMode>(
                             .expect("internal: an exit carries its result"),
                     );
                 }
-                transfer @ (Transfer::Stopped | Transfer::StoppedAtSafepoint) => {
+                transfer @ (Transfer::Stopped
+                | Transfer::StoppedAtPush
+                | Transfer::StoppedAtSafepoint) => {
                     activation = handoff.activation;
                     code = handoff
                         .code
@@ -1971,7 +2044,7 @@ fn run_stretch<'gc, Mode: RunMode>(
                         .expect("internal: a switch names its code");
                     program_counter = handoff.program_counter;
                     feedback_base = handoff.feedback_base;
-                    register_base = mutator.heap.activation_register_base(activation);
+                    register_base = mutator.heap.walked_register_base(activation);
                     // A called body's poll stopped at a loop's head; any
                     // other stop at the instruction an exit handed over.
                     if matches!(transfer, Transfer::StoppedAtSafepoint) {
@@ -2001,7 +2074,7 @@ fn run_stretch<'gc, Mode: RunMode>(
     }
     mutator
         .heap
-        .activation_set_program_counter(activation, program_counter);
+        .set_walked_program_counter(activation, program_counter);
     *frame = FrameRegisters {
         activation,
         code,
@@ -2123,7 +2196,7 @@ fn run_wide<'gc, Mode: RunMode>(
     register_base: RegisterBase,
     program_counter: usize,
     feedback_base: FeedbackBase,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> WideOutcome {
     let transfer = match instruction {
@@ -2530,7 +2603,7 @@ fn run_wide<'gc, Mode: RunMode>(
 /// evaluation, which makes it afresh and fills no row; every other literal
 /// made by `make_value`.
 #[inline(always)]
-pub(crate) fn load_literal_into<'gc>(
+fn load_literal_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2553,7 +2626,7 @@ pub(crate) fn load_literal_into<'gc>(
 /// body: its row is past the narrow literals' (`EncodedBody::literal_row`),
 /// and a literal no row holds -- one an opcode of its own loads, for a
 /// destination past a narrow register -- is made by `make_value`.
-pub(crate) fn load_wide_literal_into<'gc>(
+fn load_wide_literal_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2593,7 +2666,7 @@ fn load_self_into(
 }
 
 #[inline(always)]
-pub(crate) fn load_enclosing_object_into(
+fn load_enclosing_object_into(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2664,7 +2737,7 @@ fn send_mirror<Mode: RunMode>(
     argument_base: u16,
     argument_sources: &[u16],
     destination: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Option<Transfer> {
     let mirror = mutator.heap.register(register_base, mirror_register);
@@ -2749,13 +2822,14 @@ fn make_closure_into(
     mutator
         .heap
         .activation_set_program_counter(activation, program_counter);
-    let captured_frame = mutator.heap.reify(activation);
-    // A closure that reads enclosing registers by reference -- the
+    // A closure that reads this activation's registers by reference -- the
     // reference lowering's, and an optimized fallback closure -- is what
-    // makes this activation's registers outlive it.
+    // makes them outlive it (`CompiledCode::retains_for`). Marked before
+    // reifying, so that the frame object has room for them (`Heap::reify`).
     if block.outer_reach > 0 {
-        mutator.heap.retain_registers(activation);
+        mutator.heap.retain_registers_for(activation, block);
     }
+    let captured_frame = mutator.heap.reify(activation);
     let value = Value::object(mutator.new_closure_from_registers(
         block,
         captured_frame,
@@ -2807,11 +2881,9 @@ pub(crate) fn load_vector_into<'gc>(
 /// `own_index` is relative to the executing mixin's own slots; the
 /// activation's slot base, that of the application it was entered at
 /// (`Heap::activation_slot_base`), turns it into this instance's absolute
-/// field index. Machine code's generic leaf runs it for an `InitializeSlot`
-/// whose value §3.1.1's check must look at (`jit::leaves`), so the two
-/// cannot drift.
+/// field index.
 #[inline(always)]
-pub(crate) fn initialize_slot<'gc>(
+fn initialize_slot<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2820,18 +2892,27 @@ pub(crate) fn initialize_slot<'gc>(
 ) -> Result<(), Signal<'gc>> {
     check_own_slots(mutator, activation)?;
     let value = mutator.heap.register(register_base, source);
+    store_initial_value(mutator, activation, own_index, value)
+}
+
+/// `initialize_slot` of `value` once the receiver is known to have the
+/// slot. §3.1.1's rule about what a value's slot may hold is decided in
+/// `interpreter/`, as every error is; this only calls it.
+#[inline(always)]
+fn store_initial_value<'gc>(
+    mutator: &mut Mutator<'gc>,
+    activation: ActivationReference,
+    own_index: u32,
+    value: Value<'gc>,
+) -> Result<(), Signal<'gc>> {
     let receiver = mutator.heap.activation_receiver(activation);
     let base = mutator.heap.activation_slot_base(activation);
-    // §3.1.1's rule about what a value's slot may hold is decided in
-    // `interpreter/`, as every error is; this only calls it.
-    check_value_slot(mutator, activation, receiver, own_index as usize, value)?;
-    store_instance_field(
-        &mut mutator.heap,
-        receiver,
-        base + own_index as usize,
-        value,
-    );
-    Ok(())
+    let own_index = own_index as usize;
+    initialize_checked_slot(mutator, receiver, base + own_index, value).map_err(|class| {
+        Signal::Error(non_value_slot_error(
+            mutator, activation, class, receiver, own_index, value,
+        ))
+    })
 }
 
 #[inline(always)]
@@ -2840,7 +2921,7 @@ fn return_from(
     activation: ActivationReference,
     register_base: RegisterBase,
     register: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = mutator.heap.register(register_base, register);
@@ -2854,7 +2935,7 @@ fn non_local_return(
     register_base: RegisterBase,
     program_counter: usize,
     register: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = mutator.heap.register(register_base, register);
@@ -3020,7 +3101,7 @@ fn send<'gc, Mode: RunMode>(
     program_counter: usize,
     window: ArgumentSlots,
     slots: Option<u16>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
     decide: impl FnOnce(&mut Mutator<'gc>, Arguments<'_, 'gc>) -> Result<Step<'gc>, Signal<'gc>>,
 ) -> Transfer {
@@ -3065,7 +3146,7 @@ fn invoke<'gc, Mode: RunMode>(
     program_counter: usize,
     window: ArgumentSlots,
     slots: Option<u16>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
     decide: impl FnOnce(&mut Mutator<'gc>, Arguments<'_, 'gc>) -> Result<Step<'gc>, Signal<'gc>>,
 ) -> Transfer {
@@ -3095,7 +3176,7 @@ fn deliver<'gc, Mode: RunMode>(
     decided: Result<Step<'gc>, Signal<'gc>>,
     send_arguments: Arguments<'_, 'gc>,
     slots: Option<u16>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     match decided {
@@ -3131,7 +3212,7 @@ fn deliver<'gc, Mode: RunMode>(
                     .set_register(sender.register_base, sender.destination, value);
                 Transfer::Next
             }
-            Ok(Sent::Stopped(resumption)) => stopped(mutator, resumption, handoff),
+            Ok(Sent::Stopped(resumption)) => stopped(mutator, resumption, floor, handoff),
             Err(signal) => unwind(mutator, signal, floor, handoff),
         },
         Err(signal) => unwind(mutator, signal, floor, handoff),
@@ -3140,11 +3221,32 @@ fn deliver<'gc, Mode: RunMode>(
 
 /// Where an exit of a called body's machine code left the run loop
 /// (`Mutator::enter_sent`): the innermost frame it materialized, which the
-/// loop goes on running interpreted, or takes a safepoint at first.
+/// loop goes on running interpreted, or takes a safepoint at first; or a frame
+/// that left its code at its callee's return, as one does a row called by
+/// machine code gave an object (`jit::operations`), whose send has its value.
 #[cold]
 #[inline(never)]
-fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff) -> Transfer {
+fn stopped(
+    mutator: &mut Mutator<'_>,
+    resumption: Resumption,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
     let (activation, program_counter, transfer) = match resumption {
+        // A callee the exit pushed, whose header is its own.
+        Resumption::Pushed {
+            activation,
+            counts_entry,
+        } => {
+            // A push, whose switch counts the entry of the body.
+            let transfer = if counts_entry {
+                Transfer::Switched
+            } else {
+                Transfer::StoppedAtPush
+            };
+            let running = FrameRegisters::of_activation(mutator, activation, 0);
+            return handoff.go_on(running, transfer);
+        }
         Resumption::Interpreted {
             activation,
             program_counter,
@@ -3153,12 +3255,21 @@ fn stopped(mutator: &Mutator<'_>, resumption: Resumption, handoff: &mut Handoff)
             activation,
             program_counter,
         } => (activation, program_counter, Transfer::StoppedAtSafepoint),
+        Resumption::ReturnedToSend { sender, value } => {
+            let value = mutator.heap.machine_value(value);
+            return resume_caller(mutator, sender, value, handoff);
+        }
+        Resumption::AtARow {
+            activation,
+            program_counter,
+        } => return run_a_row(mutator, (activation, program_counter), floor, handoff),
+        Resumption::Unwinds => return unwind_of_a_row(mutator, floor, handoff),
         Resumption::Returned { .. } => {
             unreachable!("internal: a called body's return is its send's value")
         }
     };
-    handoff.switch_to(mutator, activation, program_counter as usize);
-    transfer
+    let running = FrameRegisters::of_standing(mutator, activation, program_counter as usize);
+    handoff.go_on(running, transfer)
 }
 
 /// `activation` has returned `value`: pop it and do what its continuation says.
@@ -3177,7 +3288,7 @@ fn finish<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let popped = mutator.heap.pop_activation(activation);
@@ -3196,7 +3307,7 @@ fn apply_continuation<'gc>(
     then: Continuation<'gc>,
     counted: bool,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = match then {
@@ -3229,6 +3340,13 @@ fn apply_continuation<'gc>(
         // code: out of line, since hardly one ever does.
         Continuation::ArmingWithheld(withheld) => {
             return arming_withheld(mutator, *withheld, counted, value, floor, handoff);
+        }
+        // A frame an exit rebuilt returned to a compiled one that stands: out
+        // of line, as the way back into machine code is.
+        standing @ Continuation::IntoStanding => {
+            // Owns nothing, as `deliver` does.
+            std::mem::forget(standing);
+            return into_standing(mutator, value, floor, handoff);
         }
         then => match mutator.resume(then, value) {
             // Forgotten rather than dropped, as `deliver` forgets a value's
@@ -3277,7 +3395,7 @@ fn return_to_suspended<'gc>(
     suspended: ReturnToSuspended<'gc>,
     counted: bool,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let ReturnToSuspended { sender, then } = suspended;
@@ -3297,12 +3415,73 @@ fn arming_withheld<'gc>(
     withheld: ArmingWithheld<'gc>,
     counted: bool,
     value: Value<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let ArmingWithheld { code, then } = withheld;
     crate::jit::returned_withholding(mutator, &code);
     apply_continuation(mutator, then, counted, value, floor, handoff)
+}
+
+/// Without a JIT no compiled frame stands.
+#[cfg(not(ns_jit))]
+fn into_standing<'gc>(
+    _mutator: &mut Mutator<'gc>,
+    _value: Value<'gc>,
+    _floor: StackPosition,
+    _handoff: &mut Handoff,
+) -> Transfer {
+    unreachable!("internal: no frame stands without a JIT")
+}
+
+/// The popped frame, which an exit rebuilt, returned `value` to the compiled
+/// frame that called it, which stood below: that one goes on in its code
+/// (`jit::held::returned_into`), and what the stretch it belongs to comes to is
+/// the loop's again -- another exit, or the return of the frame the loop
+/// entered it at, whose continuation is applied here. That one may be a frame
+/// above others that stand in turn: a loop, never a recursion, however many
+/// stretches lie below one another.
+#[cfg(ns_jit)]
+#[cold]
+#[inline(never)]
+fn into_standing<'gc>(
+    mutator: &mut Mutator<'gc>,
+    mut value: Value<'gc>,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
+    loop {
+        let word = mutator.heap.machine_word_of(value);
+        match crate::jit::returned_into_standing(mutator, word) {
+            Resumption::ReturnedToSend { sender, value } => {
+                let value = mutator.heap.machine_value(value);
+                return resume_caller(mutator, sender, value, handoff);
+            }
+            Resumption::Returned { value: word } => {
+                mutator
+                    .jit
+                    .count_returned(|counts| &mut counts.after_standing);
+                value = mutator.heap.machine_value(word);
+                let popped = mutator.heap.pop_returned();
+                let (mut then, counted) = (popped.then, popped.counted);
+                if let Continuation::ArmingWithheld(withheld) = then {
+                    let ArmingWithheld { code, then: own } = *withheld;
+                    crate::jit::returned_withholding(mutator, &code);
+                    then = own;
+                }
+                if !matches!(then, Continuation::IntoStanding) {
+                    return apply_continuation(mutator, then, counted, value, floor, handoff);
+                }
+            }
+            resumption @ (Resumption::Interpreted { .. }
+            | Resumption::AtARow { .. }
+            | Resumption::Pushed { .. }
+            | Resumption::Unwinds
+            | Resumption::Safepoint { .. }) => {
+                return stopped(mutator, resumption, floor, handoff);
+            }
+        }
+    }
 }
 
 /// The block of an expression the debugger evaluated returned `value`:
@@ -3351,35 +3530,55 @@ fn resume_caller<'gc>(
 /// run being over.
 enum Switched {
     Run(FrameRegisters),
-    Safepoint(FrameRegisters),
+    /// At a loop's head where machine code's poll left, and otherwise at a
+    /// frame returned to while a safepoint is requested, which is taken
+    /// before the frame runs on: a switch is a safepoint.
+    Safepoint {
+        running: FrameRegisters,
+        at_loop_head: bool,
+    },
     Exited,
+}
+
+/// The loop goes on in `running`, a frame switched to, once it has taken the
+/// safepoint a request asks for.
+fn safepoint_or_run(mutator: &Mutator<'_>, running: FrameRegisters) -> Switched {
+    if mutator.heap.real_safepoint_requested() {
+        Switched::Safepoint {
+            running,
+            at_loop_head: false,
+        }
+    } else {
+        Switched::Run(running)
+    }
 }
 
 /// The loop's way into machine code at a switch to `activation`, which runs
 /// `code` from `program_counter`, as it `arrives` there: a push -- the JIT
-/// counts the body's entry and runs its machine code, if any
-/// (`jit::entered`) -- a frame returned to that stopped in machine code
-/// (`jit::resumed`), or an interpreted backward jump to the loop's head
-/// (`jit::at_back_edge`), which goes on interpreted there when the body has
-/// no machine code to switch to. When the machine code returns the frame it
-/// was entered at, the frame is finished here as a return the loop ran is
-/// (`finish`), and the frame that switches to, if it is one machine code
-/// takes again, is entered in turn: a loop, never a recursion, however many
-/// frames an exit materialized. Out of line, so that a switch to a frame
-/// without machine code pays only the tests before the call.
+/// counts the body's entry and runs its machine code, if any (`jit::entered`)
+/// -- a frame returned to that stopped in machine code (`jit::resumed`), or
+/// an interpreted backward jump to the loop's head (`jit::at_back_edge`),
+/// which goes on interpreted there when the body has no machine code to
+/// switch to. When the machine code returns the frame it was entered at, the
+/// frame is popped here by what was taken of it before the entry
+/// (`Heap::pop_returned`) and its continuation applied
+/// (`apply_continuation`), and the frame that switches to, if it is one
+/// machine code takes again, is entered in turn: a loop, never a recursion,
+/// however many frames an exit materialized. Out of line, so that a switch to
+/// a frame without machine code pays only the tests before the call.
 #[cold]
 #[inline(never)]
 fn machine_code_switch<'gc>(
     mutator: &mut Mutator<'gc>,
     handoff: &mut Handoff,
-    floor: usize,
+    floor: StackPosition,
     mut activation: ActivationReference,
     mut code: Rc<CompiledCode>,
     mut program_counter: usize,
     mut arrives: Arrival,
 ) -> Switched {
     loop {
-        let register_base = mutator.heap.activation_register_base(activation);
+        let register_base = mutator.heap.walked_register_base(activation);
         let Ok(arrived_at) = u32::try_from(program_counter) else {
             unreachable!("internal: a program counter fits 32 bits");
         };
@@ -3397,21 +3596,16 @@ fn machine_code_switch<'gc>(
                     arrived_at,
                     floor,
                 ) {
-                    // The frame entered: its own, or a caller's whose
-                    // optimized copy took the activations above it in.
-                    Some((entered, resumption)) => {
-                        activation = entered;
-                        resumption
-                    }
+                    Some(resumption) => resumption,
                     None => Resumption::Interpreted {
                         activation,
                         program_counter: arrived_at,
                     },
                 }
             }
-            Arrival::AtPoll => crate::jit::entered_at_poll(mutator, activation, register_base),
+            Arrival::Standing => crate::jit::frames_go_on(mutator),
         };
-        match resumption {
+        let transfer = match resumption {
             Resumption::Interpreted {
                 activation,
                 program_counter,
@@ -3426,63 +3620,123 @@ fn machine_code_switch<'gc>(
                 activation,
                 program_counter,
             } => {
-                return Switched::Safepoint(FrameRegisters::of_activation(
-                    mutator,
-                    activation,
-                    program_counter as usize,
-                ));
+                return Switched::Safepoint {
+                    running: FrameRegisters::of_standing(
+                        mutator,
+                        activation,
+                        program_counter as usize,
+                    ),
+                    at_loop_head: true,
+                };
             }
-            Resumption::Returned { value } => {
-                // Every return machine code makes divorces a reified frame
-                // itself, so that a frame it returns from anywhere -- a
-                // called one, which no run loop pops, among them -- is
-                // divorced as the interpreter's pop divorces it. Held here
-                // for the frame the run loop entered machine code at, and
-                // in `jit::call_through` for one an interpreter's send
-                // called.
-                debug_assert!(
-                    mutator.heap.activation_reified(activation).is_none(),
-                    "internal: machine code returned from a frame it left reified"
+            Resumption::Pushed {
+                activation,
+                counts_entry: true,
+            } => handoff.switch_to(mutator, activation, 0),
+            // A callee that is not counted runs interpreted, but it was pushed
+            // like any other: a debugger's stop is due before its first
+            // instruction, not after it ran.
+            Resumption::Pushed {
+                activation,
+                counts_entry: false,
+            } => {
+                return safepoint_or_run(
+                    mutator,
+                    FrameRegisters::of_activation(mutator, activation, 0),
                 );
+            }
+            Resumption::AtARow {
+                activation,
+                program_counter,
+            } => run_a_row(mutator, (activation, program_counter), floor, handoff),
+            Resumption::Unwinds => unwind_of_a_row(mutator, floor, handoff),
+            Resumption::Returned { value } => {
+                mutator.jit.count_returned(|counts| match arrives {
+                    Arrival::Pushed => &mut counts.at_a_push,
+                    Arrival::ReturnedTo => &mut counts.after_a_send,
+                    Arrival::BackEdge => &mut counts.at_a_loop_head,
+                    Arrival::Standing => &mut counts.after_standing,
+                });
                 let value = mutator.heap.machine_value(value);
-                match finish(mutator, activation, value, floor, handoff) {
-                    Transfer::Switched => {
-                        activation = handoff.activation;
-                        code = handoff
-                            .code
-                            .take()
-                            .expect("internal: a switch names its code");
-                        program_counter = handoff.program_counter;
-                        let resume = std::mem::take(&mut handoff.resume_in_machine_code);
-                        arrives = if resume {
-                            Arrival::ReturnedTo
-                        } else {
-                            Arrival::Pushed
-                        };
-                        // A switch is a safepoint: one requested meanwhile
-                        // is taken before machine code runs again.
-                        if mutator.heap.safepoint_requested()
-                            || !(resume || (program_counter == 0 && code.jit.push_is_armed()))
-                        {
-                            // Interpreted from here, even the frame that
-                            // stopped in machine code: its bit goes.
-                            if resume {
-                                mutator.heap.clear_compiled(activation);
-                            }
-                            return Switched::Run(FrameRegisters {
-                                activation,
-                                code,
-                                program_counter,
-                                feedback_base: handoff.feedback_base,
-                                register_base: mutator.heap.activation_register_base(activation),
-                            });
-                        }
+                let popped = mutator.heap.pop_returned();
+                let (then, counted) = (popped.then, popped.counted);
+                apply_continuation(mutator, then, counted, value, floor, handoff)
+            }
+            // The send of a frame that is the interpreter's -- its own, or
+            // one that left its code at the return --, whose callee's frame
+            // no one pushed, so that none is popped.
+            Resumption::ReturnedToSend { sender, value } => {
+                let value = mutator.heap.machine_value(value);
+                resume_caller(mutator, sender, value, handoff)
+            }
+        };
+        match transfer {
+            Transfer::Switched => {
+                activation = handoff.activation;
+                code = handoff
+                    .code
+                    .take()
+                    .expect("internal: a switch names its code");
+                program_counter = handoff.program_counter;
+                let resume = std::mem::take(&mut handoff.resume_in_machine_code);
+                arrives = if resume {
+                    Arrival::ReturnedTo
+                } else {
+                    Arrival::Pushed
+                };
+                // A switch is a safepoint: one requested meanwhile is
+                // taken before machine code runs again. A push is counted
+                // all the same where a stress mode alone holds the request, as
+                // the loop's own switch counts it, or a callee every call of
+                // machine code pushes from here would never be compiled.
+                let requested = if resume {
+                    mutator.heap.safepoint_requested()
+                } else {
+                    mutator.heap.real_safepoint_requested()
+                };
+                if requested || !(resume || (program_counter == 0 && code.jit.push_is_armed())) {
+                    // Interpreted from here, even the frame that stopped
+                    // in machine code: its bit goes.
+                    if resume {
+                        #[cfg(all(test, ns_jit))]
+                        crate::jit::inlining_tests::record_left_interpreted(
+                            mutator,
+                            activation,
+                            program_counter,
+                        );
+                        mutator.heap.clear_compiled(activation);
                     }
-                    Transfer::Exited => return Switched::Exited,
-                    Transfer::Next | Transfer::Stopped | Transfer::StoppedAtSafepoint => {
-                        unreachable!("internal: a return switches or exits")
-                    }
+                    let running = FrameRegisters {
+                        activation,
+                        code,
+                        program_counter,
+                        feedback_base: handoff.feedback_base,
+                        register_base: mutator.heap.activation_register_base(activation),
+                    };
+                    return safepoint_or_run(mutator, running);
                 }
+            }
+            Transfer::Exited => return Switched::Exited,
+            // Frames that stood below the one that returned went on, and an
+            // exit left them again.
+            Transfer::Stopped | Transfer::StoppedAtPush | Transfer::StoppedAtSafepoint => {
+                let frame = FrameRegisters::of_standing(
+                    mutator,
+                    handoff.activation,
+                    handoff.program_counter,
+                );
+                handoff.code = None;
+                return match transfer {
+                    Transfer::StoppedAtSafepoint => Switched::Safepoint {
+                        running: frame,
+                        at_loop_head: true,
+                    },
+                    Transfer::StoppedAtPush => safepoint_or_run(mutator, frame),
+                    _ => Switched::Run(frame),
+                };
+            }
+            Transfer::Next => {
+                unreachable!("internal: a return switches or exits")
             }
         }
     }
@@ -3498,7 +3752,11 @@ fn machine_code_switch<'gc>(
 /// instruction again interpreted, as it met the future. A breakpoint at
 /// the instruction lets it past again, since it went past it once
 /// (`interpreter::breakpoint::reexecuting`).
-fn reexecute<'gc>(mutator: &mut Mutator<'gc>, floor: usize, handoff: &mut Handoff) -> Transfer {
+fn reexecute<'gc>(
+    mutator: &mut Mutator<'gc>,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
     if mutator.heap.activation_stack_top() == floor {
         let error = crate::interpreter::future::host_passed_a_future();
         return handoff.exit(mutator.to_host(Err(error)));
@@ -3521,13 +3779,14 @@ fn reexecute<'gc>(mutator: &mut Mutator<'gc>, floor: usize, handoff: &mut Handof
 
 /// `AllocateInstance`: a fresh instance of the factory's receiver.
 #[inline(never)]
-pub(crate) fn allocate_instance_into<'gc>(
+fn allocate_instance_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
     destination: u16,
 ) -> Result<(), Signal<'gc>> {
-    let instance = mutator.allocate_instance(activation)?;
+    let receiver = mutator.heap.activation_receiver(activation);
+    let instance = mutator.allocate_instance(receiver)?;
     mutator
         .heap
         .set_register(register_base, destination, instance);
@@ -3559,7 +3818,7 @@ fn initialize_instance<Mode: RunMode>(
     argument_count: u16,
     instance: u16,
     call_site: CallSite,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let instance = mutator.heap.register(sender.register_base, instance);
@@ -3575,7 +3834,8 @@ fn initialize_instance<Mode: RunMode>(
         handoff,
         |mutator, arguments| {
             let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
-            mutator.initialize_instance(sender.activation, instance, arguments, slot)
+            let receiver = mutator.heap.activation_receiver(sender.activation);
+            mutator.initialize_instance(receiver, instance, arguments.len(), slot)
         },
     )
 }
@@ -3595,7 +3855,7 @@ fn initialize_superclass<Mode: RunMode>(
     argument_base: u16,
     argument_sources: &[u16],
     call_site: CallSite,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let window = ArgumentSlots::new(
@@ -3619,10 +3879,12 @@ fn initialize_superclass<Mode: RunMode>(
         |mutator, arguments| {
             let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
             mutator.decide_superclass_initializer_cached(
-                sender.activation,
+                mutator
+                    .heap
+                    .activation_receiver_and_current_class(sender.activation),
                 steps,
                 selector,
-                arguments,
+                arguments.len(),
                 slot,
             )
         },
@@ -3643,7 +3905,7 @@ fn initialize_applied_level<Mode: RunMode>(
     argument_base: u16,
     argument_sources: &[u16],
     call_site: CallSite,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let window = ArgumentSlots::new(
@@ -3667,9 +3929,11 @@ fn initialize_applied_level<Mode: RunMode>(
         |mutator, arguments| {
             let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
             mutator.decide_applied_level_initializer_cached(
-                sender.activation,
+                mutator
+                    .heap
+                    .activation_receiver_and_current_class(sender.activation),
                 steps,
-                arguments,
+                arguments.len(),
                 slot,
             )
         },
@@ -3700,7 +3964,7 @@ fn initialize_slot_refused<'gc>(
     source: u16,
     own_index: u32,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     // A receiver that no longer has the slot is refused whatever the
@@ -3714,18 +3978,8 @@ fn initialize_slot_refused<'gc>(
     match value_for_a_value_slot(mutator, value) {
         None => raise(mutator, program_counter, signal, floor, handoff),
         Some(Resolution::Value(resolved)) => {
-            let receiver = mutator.heap.activation_receiver(activation);
-            let base = mutator.heap.activation_slot_base(activation);
-            match check_value_slot(mutator, activation, receiver, own_index as usize, resolved) {
-                Ok(()) => {
-                    store_instance_field(
-                        &mut mutator.heap,
-                        receiver,
-                        base + own_index as usize,
-                        resolved,
-                    );
-                    Transfer::Next
-                }
+            match store_initial_value(mutator, activation, own_index, resolved) {
+                Ok(()) => Transfer::Next,
                 Err(signal) => raise(mutator, program_counter, signal, floor, handoff),
             }
         }
@@ -3747,7 +4001,7 @@ fn simultaneous_clause_instruction<'gc, Mode: RunMode>(
     activation: ActivationReference,
     program_counter: usize,
     slot: CompactInstruction,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> OutOfLine {
     let transfer = match slot {
@@ -3834,7 +4088,7 @@ fn make_future<'gc>(
     program_counter: usize,
     destination: u16,
     closure: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     match make_future_into(mutator, activation, destination, closure) {
@@ -3843,29 +4097,34 @@ fn make_future<'gc>(
     }
 }
 
-/// `MakeFuture`'s effect, shared with machine code's generic leaf
-/// (`jit::leaves`), which makes a future the inline bump does not: the
-/// future of the closure in `closure` into `destination`, or the error of
-/// an operand that is no closure, before anything is written.
-pub(crate) fn make_future_into<'gc>(
+/// `MakeFuture`'s effect: the future of the closure in `closure` into
+/// `destination`, or the error of an operand that is no closure, before
+/// anything is written.
+fn make_future_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     destination: u16,
     closure: u16,
 ) -> Result<(), Signal<'gc>> {
     let operand = read_local(&mutator.heap, activation, closure);
-    let closure = match operand.as_object() {
-        Some(object) if mutator.heap.is_closure(object) => object,
-        _ => return Err(not_a_closure(operand)),
-    };
-    let future = mutator.new_future(closure);
-    write_local(
-        &mut mutator.heap,
-        activation,
-        destination,
-        Value::object(future),
-    );
+    let future = future_of(mutator, operand)?;
+    write_local(&mut mutator.heap, activation, destination, future);
     Ok(())
+}
+
+/// The future `MakeFuture` makes of its operand, or the error of one that
+/// is no closure: shared with machine code's generic leaf (`jit::leaves`),
+/// which makes a future the inline bump does not.
+pub(crate) fn future_of<'gc>(
+    mutator: &mut Mutator<'gc>,
+    operand: Value<'gc>,
+) -> Result<Value<'gc>, Signal<'gc>> {
+    match operand.as_object() {
+        Some(object) if mutator.heap.is_closure(object) => {
+            Ok(Value::object(mutator.new_future(object)))
+        }
+        _ => Err(not_a_closure(operand)),
+    }
 }
 
 /// `ResolveFuture`: the value `source` holds, seen through a future:
@@ -3880,7 +4139,7 @@ fn resolve_future<'gc, Mode: RunMode>(
     program_counter: usize,
     destination: u16,
     source: u16,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     let value = read_local(&mutator.heap, activation, source);
@@ -3913,7 +4172,7 @@ fn load_own_slot_into<'gc>(
     program_counter: usize,
     destination: u16,
     own_index: u32,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     match load_own_slot(mutator, activation, own_index) {
@@ -3934,7 +4193,7 @@ fn initialize_slot_provisionally<'gc, Mode: RunMode>(
     program_counter: usize,
     source: u16,
     own_index: u32,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     if Mode::CHECKED
@@ -3969,7 +4228,7 @@ fn force_and_reexecute<'gc>(
     activation: ActivationReference,
     program_counter: usize,
     step: Step<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     mutator
@@ -3994,7 +4253,7 @@ fn raise<'gc>(
     mutator: &mut Mutator<'gc>,
     program_counter: usize,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     handoff.program_counter = program_counter;
@@ -4006,7 +4265,7 @@ fn raise<'gc>(
 fn raise_from_handoff<'gc>(
     mutator: &mut Mutator<'gc>,
     signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     mutator
@@ -4029,13 +4288,16 @@ fn raise_from_handoff<'gc>(
 fn unwind<'gc>(
     mutator: &mut Mutator<'gc>,
     mut signal: Signal<'gc>,
-    floor: usize,
+    floor: StackPosition,
     handoff: &mut Handoff,
 ) -> Transfer {
     loop {
         let next = match crate::interpreter::unwind::unwind_signal(mutator, signal, floor) {
             UnwindOutcome::Returned { target, value } => {
                 return finish(mutator, target, value, floor, handoff);
+            }
+            UnwindOutcome::Arrived { above, value } => {
+                return arrived(mutator, above, value, floor, handoff);
             }
             // Where the target starts again is the unwinder's to decide, and
             // it stored it; the loop resumes the target there. A frame an
@@ -4060,6 +4322,121 @@ fn unwind<'gc>(
         };
         return handoff.switch_to(mutator, next, 0);
     }
+}
+
+/// An unwind popped the frame it ends in where that one stood: `value` goes to
+/// the frame `above` names, now on top, as `finish` hands on a popped frame's.
+#[cold]
+#[inline(never)]
+fn arrived<'gc>(
+    mutator: &mut Mutator<'gc>,
+    above: ArrivedAbove,
+    value: Value<'gc>,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
+    match above {
+        ArrivedAbove::Standing => into_standing(mutator, value, floor, handoff),
+        ArrivedAbove::Interpreted => {
+            let caller = mutator
+                .heap
+                .top_activation()
+                .expect("internal: a compiled frame that stood was called by another");
+            resume_caller(mutator, caller, value, handoff)
+        }
+    }
+}
+
+/// Runs the mirror send at `program_counter` of `activation`, which machine code
+/// left at for the loop to run its row (`MachineCall::ByTheLoop`), and goes on
+/// behind it, or at its failure block, in the frame's machine code: an exit's
+/// frame would run interpreted to its end. The switch there is a safepoint: a
+/// collection the row asked for runs first, and the frame then goes on
+/// interpreted, as every caller does that a safepoint stops behind its send.
+#[cold]
+#[inline(never)]
+fn run_a_row(
+    mutator: &mut Mutator<'_>,
+    (activation, program_counter): (ActivationReference, u32),
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
+    let program_counter = program_counter as usize;
+    let code = mutator.heap.activation_code(activation);
+    let Instruction::SendMirror {
+        primitive,
+        mirror_register,
+        subject_register,
+        argument_base,
+        argument_sources,
+        destination,
+        failure,
+    } = code.instruction(program_counter)
+    else {
+        unreachable!("internal: a row is run at a mirror send");
+    };
+    let register_base = mutator.heap.walked_register_base(activation);
+    let next = match send_mirror::<Plain>(
+        mutator,
+        activation,
+        register_base,
+        program_counter,
+        primitive,
+        mirror_register,
+        subject_register,
+        argument_base,
+        &argument_sources,
+        destination,
+        floor,
+        handoff,
+    ) {
+        Some(Transfer::Next) => program_counter + 1,
+        Some(transfer) => return transfer,
+        None => failure as usize,
+    };
+    handoff.resume_in_machine_code = mutator.heap.activation_is_compiled(activation);
+    handoff.switch_with_code(mutator, activation, code, next)
+}
+
+/// The unwind a row ended in that machine code called, its frames standing
+/// (`jit::operations`): carried on as the interpreter's row's.
+#[cfg(ns_jit)]
+#[cold]
+#[inline(never)]
+fn unwind_of_a_row(
+    mutator: &mut Mutator<'_>,
+    floor: StackPosition,
+    handoff: &mut Handoff,
+) -> Transfer {
+    use crate::interpreter::mirror::RowUnwind;
+
+    let signal = match crate::jit::take_unwind(mutator) {
+        RowUnwind::Return(target, value) => {
+            if let Some(above) = mutator.uncover_for_unwind(Some(target), true) {
+                return arrived(mutator, above, value, floor, handoff);
+            }
+            Signal::Return(target, value)
+        }
+        RowUnwind::Restart(target) => {
+            mutator.uncover_for_unwind(Some(target), false);
+            Signal::Restart(target)
+        }
+        RowUnwind::Terminate(error) => {
+            mutator.uncover_for_unwind(None, false);
+            Signal::Terminate(error)
+        }
+    };
+    unwind(mutator, signal, floor, handoff)
+}
+
+/// Without a JIT no machine code calls a row.
+#[cfg(not(ns_jit))]
+fn unwind_of_a_row(
+    _mutator: &mut Mutator<'_>,
+    _floor: StackPosition,
+    _handoff: &mut Handoff,
+) -> Transfer {
+    unreachable!("internal: no row is called without a JIT")
 }
 
 /// The register a send writes its value to: where a callee's value goes when
@@ -4169,14 +4546,8 @@ fn make_value<'gc>(
         }
         Literal::BodyTooLarge(limit) => {
             let receiver = mutator.heap.activation_receiver(activation);
-            // The activation of an inlined block a leaf runs in names no
-            // closure yet: a block's body is named without it.
-            let named = if mutator.heap.activation_runs_a_block(activation) {
-                BLOCK_BODY
-            } else {
-                body_named(mutator.heap.activation_kind(activation))
-            };
-            return Err(body_too_large_error_named(named, receiver, *limit));
+            let kind = mutator.heap.activation_kind(activation);
+            return Err(body_too_large_error(kind, receiver, *limit));
         }
         Literal::Unbuilt(unbuilt) => {
             let receiver = mutator.heap.activation_receiver(activation);

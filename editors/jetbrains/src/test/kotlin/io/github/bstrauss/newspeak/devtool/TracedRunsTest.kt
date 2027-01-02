@@ -177,7 +177,7 @@ class TracedRunsTest : BasePlatformTestCase() {
     }
 
     fun testADirectoryDeletedWhileTheIdeRunsIsMadeAgain() {
-        val directory = Files.createTempDirectory("newspeak-trace").resolve("newspeak-trace")
+        val directory = temporaryDirectory("newspeak-trace", testRootDisposable).resolve("newspeak-trace")
         val files = TraceFiles(directory)
         files.sweepOnce()
         assertTrue(Files.isDirectory(directory))
@@ -190,7 +190,7 @@ class TracedRunsTest : BasePlatformTestCase() {
     }
 
     fun testTheSweepDeletesOnlyTheFilesNoLiveRunNames() {
-        val directory = Files.createTempDirectory("newspeak-trace")
+        val directory = temporaryDirectory("newspeak-trace", testRootDisposable)
         val left = directory.resolve("trace-left.jsonl")
         Files.writeString(left, "")
         val files = TraceFiles(directory)

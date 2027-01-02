@@ -51,9 +51,12 @@ fn encode_section(mixin: &Mixin) -> Vec<u8> {
             indices: HashMap::new(),
             names: Vec::new(),
         },
+        blocks: HashMap::new(),
     };
     write_mixin(&mut out, mixin);
-    let Out { writer, symbols } = out;
+    let Out {
+        writer, symbols, ..
+    } = out;
     let mut section = ByteWriter::new();
     section.length(symbols.names.len());
     for name in &symbols.names {
@@ -87,6 +90,9 @@ impl SymbolTable {
 struct Out {
     writer: ByteWriter,
     symbols: SymbolTable,
+    /// The blocks' bodies written so far, by address, each numbered as its
+    /// writing ended: one several bodies make is written once.
+    blocks: HashMap<usize, u32>,
 }
 
 fn write_mixin(out: &mut Out, mixin: &Mixin) {
@@ -185,7 +191,16 @@ fn write_mixin(out: &mut Out, mixin: &Mixin) {
     });
     out.span(*span);
     out.option(initializer_code.as_ref(), |out, code| out.code(code));
-    out.option(own_initializer_code.as_ref(), |out, code| out.code(code));
+    // One body in both places, as a class side's is, is written once: read as
+    // two, it would be two bodies in every listing and every table.
+    let own_is_full = initializer_code
+        .as_ref()
+        .zip(own_initializer_code.as_ref())
+        .is_some_and(|(full, own)| Rc::ptr_eq(full, own));
+    out.boolean(own_is_full);
+    if !own_is_full {
+        out.option(own_initializer_code.as_ref(), |out, code| out.code(code));
+    }
     out.option(standalone_initializer_code.as_ref(), |out, code| {
         out.code(code);
     });
@@ -387,6 +402,9 @@ impl Out {
             argument_count,
             register_count,
             statement_program_counter,
+            stands_in,
+            // Who runs the body: no evaluation's is in a module.
+            evaluation: _,
             // All three derived from the instructions by `from_builder`, as the
             // compiler derives them, so `outer_reach_of` and
             // `addresses_own_slots_of` decide them here too.
@@ -396,6 +414,7 @@ impl Out {
             outer_reach: _,
             addresses_own_slots: _,
             unwind_marker,
+            is_kernel_does_not_understand,
             inlined_lifetimes,
             source,
             // A heap's answer, valid only in that heap; the decoded body
@@ -406,7 +425,7 @@ impl Out {
             literal_base_cache: _,
             // What the collector asked of the body; the decoded body asks
             // afresh.
-            tainted_sets: _,
+            register_sets: _,
             // Derived from the mixin the body is attached to, as the
             // decoder attaches it (`Mixin::mark_declaration_code`).
             declaration_code: _,
@@ -416,6 +435,7 @@ impl Out {
         } = code.fields();
         self.u8(match kind {
             CodeKind::Method => 0,
+            CodeKind::Block if *stands_in => 4,
             CodeKind::Block => 1,
             CodeKind::Initializer => 2,
             CodeKind::SuperclassClause => 3,
@@ -433,6 +453,7 @@ impl Out {
         self.option(unwind_marker.as_ref(), |out, marker| {
             out.unwind_marker(*marker);
         });
+        self.u8(u8::from(*is_kernel_does_not_understand));
         self.length(inlined_lifetimes.len());
         for lifetime in inlined_lifetimes {
             self.u16(lifetime.registers.start);
@@ -444,6 +465,20 @@ impl Out {
         self.length(instructions.len());
         for instruction in &instructions {
             self.instruction(instruction);
+        }
+    }
+
+    /// The body of a block literal: written where the first `MakeClosure` of
+    /// it is, and named by its number wherever another body makes it too.
+    fn block(&mut self, code: &Rc<CompiledCode>) {
+        let address = Rc::as_ptr(code).addr();
+        let written = self.blocks.get(&address).copied();
+        self.option(written, |out, number| out.u32(number));
+        if written.is_none() {
+            self.code(code);
+            let number =
+                u32::try_from(self.blocks.len()).expect("internal: block count fits a u32");
+            self.blocks.insert(address, number);
         }
     }
 
@@ -636,7 +671,7 @@ impl Out {
                 for parameter in parameters.iter() {
                     self.symbol(*parameter);
                 }
-                self.code(code);
+                self.block(code);
                 self.registers(copied);
             }
             Instruction::MakeArray {

@@ -12,10 +12,12 @@ use std::rc::Rc;
 
 use super::metadata::again::declaration_path;
 use super::remote::{ClassName, InstanceCount, ModuleName, Referrer, Variable, VariableValue};
-use super::stack::{self, StackFrame, is_named_register};
+use super::stack::{self, RunFrames, StackFrame, is_named_register};
 use super::values::StopValues;
-use crate::heap::{ActivationReference, ClassReference, ObjectReference};
+use crate::heap::walk::{RunningScope, ScopeCursor};
+use crate::heap::{ClassReference, ObjectReference};
 use crate::interpreter::Mutator;
+use crate::jit::held;
 use crate::mixin::Mixin;
 use crate::{Root, Value};
 
@@ -199,33 +201,35 @@ pub(crate) fn instances<'gc>(
 /// value, which no word names.
 pub(crate) fn referrers(
     mutator: &mut Mutator<'_>,
-    frames: &[StackFrame],
+    frames: &mut RunFrames,
     values: &mut StopValues,
     target: &Root,
     start: usize,
     count: usize,
 ) -> Vec<Referrer> {
     let mut on_stack: Vec<Referrer> = Vec::new();
-    let mut running: Vec<ActivationReference> = Vec::new();
+    let mut running: Vec<RunningScope> = Vec::new();
     // The closures and frame objects the stack keeps alive -- a running
     // block's closure, held in its activation's header and perhaps
     // nowhere else, a suspended frame's object, and what a running
     // frame's variable holds -- which keep a returned frame object they
     // reach among the referrers.
     let mut frames_held: Vec<Root> = Vec::new();
-    // A frame of the stack suspended into its frame object -- the suspend
-    // stress mode suspends them at a safepoint -- is a frame of the stack
+    // A frame of the stack suspended into its frame object -- the stress mode
+    // `SUSPEND_FRAMES` suspends them at a safepoint -- is a frame of the stack
     // all the same, read as the variables view reads it: whether the
     // stack was suspended is the implementation's, and the answer is the
     // same either way.
     let mut suspended: Vec<Root> = Vec::new();
-    for (index, frame) in frames.iter().enumerate() {
+    let mut index = 0;
+    while let Some(frame) = frames.get(mutator, index) {
         match frame {
-            StackFrame::Running(activation) => {
-                if let Some(closure) = mutator.heap.activation_closure(*activation) {
+            StackFrame::Running(scope) => {
+                let read = frame.read(&mutator.heap);
+                if let Some(closure) = held::closure(mutator, read) {
                     frames_held.push(mutator.heap.stash(Value::object(closure)));
                 }
-                running.push(*activation);
+                running.push(*scope);
             }
             StackFrame::Suspended(frame_object) => {
                 frames_held.push(frame_object.clone());
@@ -234,9 +238,7 @@ pub(crate) fn referrers(
         }
         // Read afresh for each frame: reading one may compile its body's
         // metadata, across which no handle is held.
-        let Some((_, read)) = stack::frame_values(mutator, frames, index) else {
-            continue;
-        };
+        let (frame_name, read) = stack::frame_values(mutator, frame, values);
         let Some(object) = mutator.heap.fetch(target).as_object() else {
             return Vec::new();
         };
@@ -252,8 +254,13 @@ pub(crate) fn referrers(
             value?
                 .as_object()
                 .is_some_and(|held| held.same(object))
-                .then_some(Referrer::Stack { frame: index, name })
+                .then(|| Referrer::Stack {
+                    frame: index,
+                    frame_name: frame_name.clone(),
+                    name,
+                })
         }));
+        index += 1;
     }
     let mutator = &*mutator;
     let heap = &mutator.heap;
@@ -268,8 +275,8 @@ pub(crate) fn referrers(
     heap.each_object(|holder| {
         let married_to_the_stack = heap
             .object_frame(holder)
-            .and_then(|frame| heap.frame_activation(frame))
-            .is_some_and(|activation| running.iter().any(|other| other.same(activation)));
+            .and_then(|frame| heap.running_scope(frame))
+            .is_some_and(|scope| running.contains(&scope));
         let suspended_on_the_stack = suspended.iter().any(|frame| frame.same(holder));
         if !married_to_the_stack
             && !suspended_on_the_stack
@@ -325,9 +332,8 @@ fn unreferred_returned_frames<'gc>(
 ) -> Vec<ObjectReference<'gc>> {
     let heap = &mutator.heap;
     let returned_frame = |object: ObjectReference<'gc>| {
-        heap.object_frame(object).is_some_and(|frame| {
-            heap.frame_activation(frame).is_none() && !heap.frame_is_suspended(frame)
-        })
+        heap.object_frame(object)
+            .is_some_and(|frame| !heap.frame_is_running(frame))
     };
     let is_held = |object: ObjectReference<'gc>| held.iter().any(|other| other.same(object));
     // The closures and returned frame objects followed, the first of them
@@ -445,7 +451,8 @@ fn object_is_withheld<'gc>(
 /// numbers below the first scratch register -- holds `target`, read as
 /// the variables view reads a frame's: only a register the leftover
 /// analysis does not find tainted at the activation's program counter,
-/// since a tainted one may hold a word a callee or a popped frame left.
+/// since a tainted one may hold a word a callee or a popped frame left,
+/// and only one that was not dropped after its last read.
 fn registers_refer_to<'gc>(
     mutator: &Mutator<'gc>,
     holder: ObjectReference<'gc>,
@@ -455,20 +462,17 @@ fn registers_refer_to<'gc>(
     let Some(frame) = heap.object_frame(holder) else {
         return false;
     };
-    let Some(activation) = heap.frame_activation(frame) else {
+    let Some(running) = heap.running_scope(frame) else {
         return false;
     };
-    let code = heap.activation_code(activation);
-    let Ok(program_counter) = u32::try_from(heap.activation_program_counter(activation)) else {
-        return false;
-    };
-    let tainted = code.tainted_before(program_counter);
+    let scope = ScopeCursor::running(heap, running);
+    let code = scope.code(heap);
     (0..code.local_count)
         .filter(|register| is_named_register(&code, *register))
-        .filter(|register| !tainted.iter().any(|range| range.contains(register)))
         .any(|register| {
-            heap.frame_local(frame, register)
-                .as_object()
+            scope
+                .shown(heap, register)
+                .and_then(Value::as_object)
                 .is_some_and(|object| object.same(target))
         })
 }

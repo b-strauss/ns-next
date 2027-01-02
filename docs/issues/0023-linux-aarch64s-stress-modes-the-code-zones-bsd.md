@@ -1,5 +1,5 @@
 ---
-title: "Linux AArch64's stress modes, the code zone's BSD paths and a missing instruction-cache flush run under no gate"
+title: "The code zone's BSD paths run under no gate, and Apple's JIT under none that starts by itself"
 kind: missing-test
 areas: [jit, memory, tooling]
 priority: P2
@@ -11,16 +11,18 @@ related: [24, 25]
 
 ### What to do
 
-**Paths no gate runs** (2026-11-04): `images`, `caches` and the benchmark
+**Paths no gate runs** (2026-12-26): `images`, `caches` and the benchmark
 programs run on Linux x64 alone, on a pull request
-(`.github/workflows/tests.yml`); the stress modes run on Linux x64 at a pull
-request and on Linux x64, macOS on Apple silicon and Windows x64 nightly
-(`.github/workflows/stress.yml`), never on Linux AArch64, which the gate group
-`aarch64` reaches under QEMU, when the user asks, with no benchmark program. The
-code zone's BSD paths are checked by clippy alone (`memory`) and never ran;
-Apple's JIT runs on GitHub Actions' macOS runners, but QEMU models no incoherent
-instruction cache, so a missing flush on Linux AArch64 would pass the `aarch64`
-group.
+(`.github/workflows/tests.yml`). The code zone's BSD paths are checked by clippy
+alone (`memory`) and never ran. Apple's JIT runs on GitHub Actions' macOS
+runners only when started by hand, the commit gate and the stress modes alike,
+since those runners were too often not to be had (decided with the user on
+2026-12-26).
+
+Linux AArch64 runs the commit gate at every pull request and the stress modes
+nightly since then (`ubuntu-24.04-arm`), on hardware whose instruction cache is
+not coherent by itself, so that a missing flush can show there; QEMU, the gate
+group `aarch64`, models none.
 
 ### Where
 
@@ -31,5 +33,4 @@ group.
 
 ### Why
 
-A defect on one of these paths -- a missing instruction-cache flush among
-them -- passes every gate.
+A defect on one of these paths passes every gate that starts by itself.

@@ -299,6 +299,9 @@ fn commit_install<'gc>(
     if !mutator.answers_name_clause_classes(&entries, epoch, &superclasses) {
         return None;
     }
+    // An install gives classes other superclasses and applications, by which a
+    // frame that stands is read.
+    crate::jit::held::keep_classes(mutator);
     let answer = match mutator.commit_install(&entries, epoch, &superclasses) {
         Ok(installed) => {
             let mut results = Vec::with_capacity(installed.len());
@@ -340,6 +343,10 @@ fn forward_identity<'gc>(
 ) -> Option<Value<'gc>> {
     let old = forwardable_elements(mutator, subject)?;
     let new = forwardable_elements(mutator, arguments.first(&mutator.heap)?)?;
+    #[cfg(all(test, ns_jit, debug_assertions))]
+    crate::jit::operations::count_standing_at_a_forward(mutator);
+    // The class of an object a frame that stands runs on may be another one.
+    crate::jit::held::keep_classes(mutator);
     crate::heap::forward_identity(
         mutator,
         &old,
@@ -697,6 +704,7 @@ fn method_source<'gc>(
 
 #[cfg(test)]
 mod tests {
+    use crate::StressMode;
     use indoc::indoc;
 
     use crate::{HostResult, HostSignal, Interpreter, Mutator, Root, Symbol, Value, ValueKind};
@@ -2008,14 +2016,14 @@ mod tests {
     #[cfg(ns_jit)]
     crate::for_each_lowering! {
         /// The bulk forward frees every optimized copy there is: run under
-        /// the optimize stress mode, `swap:` and the `sum`s it sends have
-        /// copies by its third run, every one of which its forward frees,
+        /// the stress mode `OPTIMIZE_EARLY`, `swap:` and the `sum`s it sends
+        /// have copies by its third run, every one of which its forward frees,
         /// the answers unchanged.
         fn the_leaf_invalidates_all_optimized_code(lowering) {
             let (mut interpreter, fixture) = a_forward_fixture(lowering);
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
-            interpreter.set_optimize_stress(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
+            interpreter.set_stress(StressMode::OptimizeEarly, true);
             let mirror = the_vm_mirror(&mut interpreter);
             let mut invalidated = 0;
             for _ in 0..4 {
@@ -2033,21 +2041,18 @@ mod tests {
             // A stress mode that frees or recompiles code at its own
             // safepoints may leave the forward nothing to free.
             let freeing_stress = [
-                "MOVES",
-                "CACHES",
-                "COLLECT",
-                "SCAVENGE",
-                "SUSPEND",
-                "EXIT",
-                "ZONE",
-                "BREAKPOINTS",
-                "STEP",
+                StressMode::MoveObjects,
+                StressMode::ClearCaches,
+                StressMode::CollectHeap,
+                StressMode::CollectNursery,
+                StressMode::SuspendFrames,
+                StressMode::ExitLoops,
+                StressMode::CompactCode,
+                StressMode::PatchStatements,
+                StressMode::StepDebugger,
             ]
-            .iter()
-                .any(|mode| {
-                    std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
-                        .is_some_and(|value| !value.is_empty() && value != "0")
-                });
+            .into_iter()
+            .any(StressMode::is_on_in_environment);
             if !freeing_stress {
                 assert!(invalidated >= 1, "the forwards freed the copies installed before them");
             }
@@ -2193,7 +2198,7 @@ mod tests {
     ) -> ([i64; 2], [u64; 3]) {
         let mut interpreter = Interpreter::bootstrap_with(lowering);
         interpreter.set_jit_enabled(jit);
-        interpreter.set_jit_stress(jit);
+        interpreter.set_stress(StressMode::CompileEarly, jit);
         interpreter.set_jit_counting(jit);
         let class = interpreter.load_module(resolved);
         let fixture = expect_ok(interpreter.instantiate(&class, &[]), "Forwarding new");
@@ -2234,7 +2239,10 @@ mod tests {
             sums,
             [
                 after.machine_back_edges - before.machine_back_edges,
-                after.resumed_entries - before.resumed_entries,
+                // The loop's frame stood through the forward, and was entered
+                // again as its callee returned.
+                (after.resumed_entries + after.returns_into_standing)
+                    - (before.resumed_entries + before.returns_into_standing),
                 accessor_act_calls.get(),
             ],
         )
@@ -2253,11 +2261,7 @@ mod tests {
             let (interpreted, _) = sum_across_a_forward(lowering, false);
             assert_eq!(interpreted, [501 + 4990, 501 + 4990]);
             assert_eq!(compiled, interpreted);
-            let stressed = std::env::vars_os().any(|(name, value)| {
-                name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                    && !value.is_empty()
-                    && value != "0"
-            });
+            let stressed = StressMode::any_is_on_in_environment();
             if lowering == crate::Lowering::Optimized && !stressed {
                 assert!(resumed >= 1, "the loop resumed in machine code after the forward");
                 assert!(
@@ -2282,11 +2286,7 @@ mod tests {
             let (interpreted, _) =
                 sum_across_a_forward_of(SETTER_AND_PRIVATE_FORWARD, lowering, false);
             assert_eq!(compiled, interpreted);
-            let stressed = std::env::vars_os().any(|(name, value)| {
-                name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                    && !value.is_empty()
-                    && value != "0"
-            });
+            let stressed = StressMode::any_is_on_in_environment();
             if lowering == crate::Lowering::Optimized && !stressed {
                 assert!(
                     act_calls >= 1,
@@ -2575,7 +2575,7 @@ mod tests {
         fn a_compiled_lazy_getter_whose_receiver_was_forwarded_raises(lowering) {
             let (mut interpreter, fixture) = a_guard_fixture(lowering);
             interpreter.set_jit_enabled(true);
-            interpreter.set_jit_stress(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
             let mirror = the_vm_mirror(&mut interpreter);
             let lazy = send(&mut interpreter, &fixture, "aLazy");
             expect_ok(
@@ -2805,7 +2805,7 @@ mod tests {
         /// guarded getter's stub read the `Wide`'s own slot.
         fn a_compiled_private_slot_read_after_its_receiver_was_forwarded_raises(lowering) {
             let (mut interpreter, fixture) = an_accessor_guard_fixture(lowering);
-            interpreter.set_jit_stress(true);
+            interpreter.set_stress(StressMode::CompileEarly, true);
             let shell = send(&mut interpreter, &fixture, "shell");
             let reader = send(&mut interpreter, &shell, "reader");
             for _ in 0..3 {

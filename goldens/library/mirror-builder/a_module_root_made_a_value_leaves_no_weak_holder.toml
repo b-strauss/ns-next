@@ -1,0 +1,5 @@
+rules = ["runtime.install", "runtime.memory.weak"]
+stdout = '''
+true true true
+nil nil true
+'''

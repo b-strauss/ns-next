@@ -1,0 +1,175 @@
+/// Each loop's frame has an object before the loop, made for a block that names
+/// no register of it, and enters a copy that tests for no object at its
+/// returns. There `mixed` turns from a Boolean into a `Runner`, whose block
+/// names `sum` by reference: the copy makes no object of it and marks the frame.
+/// The arrays fill the nursery while the frame is marked.
+///
+/// `returned:` returns from the copy, whose frame also stands below callees that
+/// left their code. `kept:` has the runner keep the block of its last turn, which
+/// is called once the loop's frame is gone. `cut:` is returned from by the block
+/// the frame has its object for. A block called after its home returned finds
+/// that out.
+class AFrameMarkedInTheCopyItEnteredWithItsObject = Object new (
+  |
+    mixed ::= true.
+    escaped ::= nil.
+    escapes ::= false.
+    turning ::= 0.
+    size ::= 1.
+    numbers = {1. 2. 3}.
+    turned ::= 1.
+  |
+) (
+  class Runner = Object new (
+    |
+      public keeping ::= false.
+      public kept ::= nil.
+    |
+  ) (
+    public ifTrue: block = (
+      keeping ifTrue: [kept:: block].
+      ^block value.
+    )
+  )
+
+  class KeepingRunner = Object new (
+    |
+      public keeping ::= false.
+      public kept ::= nil.
+    |
+  ) (
+    public ifTrue: block = (
+      keeping ifTrue: [kept:: block].
+      ^block value.
+    )
+  )
+
+  answering = (
+    ^[:value | value].
+  )
+
+  /// Signals an error and takes it: machine code leaves the handler's search to
+  /// the interpreter, and the frame that sent this stands below it.
+  failing = (
+    ^[
+      numbers at: 7.
+      0.
+    ] on: Error do: [:error | error return: 1].
+  )
+
+  returned: count by: runner = (
+    |
+      sum ::= 0.
+      index ::= 0.
+    |
+    escapes ifTrue: [escaped:: [:value | ^value]].
+    [index < count] whileTrue: [
+      index = turning ifTrue: [
+        mixed:: runner.
+        size:: turned.
+      ].
+      mixed ifTrue: [sum:: sum + 1].
+      Array new: size.
+      index \\ 500 = 0 ifTrue: [self failing].
+      index:: index + 1.
+    ].
+    ^sum.
+  )
+
+  kept: count by: runner = (
+    |
+      sum ::= 0.
+      index ::= 0.
+    |
+    escapes ifTrue: [escaped:: [:value | ^value]].
+    [index < count] whileTrue: [
+      index = turning ifTrue: [
+        mixed:: runner.
+        size:: turned.
+      ].
+      index = (count - 1) ifTrue: [runner keeping: escapes].
+      mixed ifTrue: [
+        sum:: sum + 1.
+        sum.
+      ].
+      Array new: size.
+      index:: index + 1.
+    ].
+    ^sum.
+  )
+
+  cut: count by: runner = (
+    |
+      sum ::= 0.
+      index ::= 0.
+    |
+    escapes ifTrue: [
+      escaped:: [:value |
+        value = 59900 ifTrue: [^value].
+        value.
+      ].
+    ] ifFalse: [
+      escaped:: answering.
+    ].
+    [index < count] whileTrue: [
+      index = turning ifTrue: [
+        mixed:: runner.
+        size:: turned.
+      ].
+      mixed ifTrue: [sum:: sum + 1].
+      Array new: size.
+      escaped value: index.
+      index:: index + 1.
+    ].
+    ^sum.
+  )
+
+  late: value = (
+    ^[
+      escaped value: value.
+      'returned to'.
+    ] on: Error do: [:error | 'gone'].
+  )
+
+  /// What `loop` answers when its frame enters the copy its earlier runs left.
+  run: loop = (
+    turning:: 100.
+    size:: 1.
+    turned:: 1.
+    escapes:: false.
+    1 to: 20 do: [:each |
+      mixed:: true.
+      loop value: 20000.
+    ].
+    turning:: 25000.
+    turned:: 250.
+    escapes:: true.
+    mixed:: true.
+    ^loop value: 60000.
+  )
+
+  public main: platform args: arguments = (
+    |
+      show
+      runner
+      keeper
+      block
+    |
+    show:: [:value |
+      platform transcript
+          show: value printString;
+          newLine.
+    ].
+    runner:: Runner new.
+    show value: (run: [:count | returned: count by: runner]).
+    show value: (late: 59900).
+    keeper:: KeepingRunner new.
+    show value: (run: [:count | kept: count by: keeper]).
+    block:: keeper kept.
+    show value: block value.
+    show value: (late: 59900).
+    show value: block value + block value.
+    show value: (run: [:count | cut: count by: runner]).
+    show value: (late: 59900).
+  )
+)

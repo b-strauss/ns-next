@@ -22,14 +22,15 @@ use crate::types::{
 };
 use crate::{Mutator, Root, Symbol};
 
-/// How an item repeats or is present: `<type>*<field>`, `<type>?<field>`
-/// and `<type>?flag:<name>`.
+/// How an item repeats or is present: `<type>*<field>`, `<type>?<field>`,
+/// `<type>?flag:<name>` and `<type>?code-kind:<name>`.
 #[derive(Clone)]
 enum Occurrence {
     Once,
     Repeated(String),
     PresentWhen(String),
     PresentWithFlag(String),
+    PresentWithCodeKind(String),
 }
 
 /// One `<field>:<type>` of a row.
@@ -46,6 +47,8 @@ fn item(cell: &str) -> Item {
         .unwrap_or_else(|| panic!("`{cell}` is no `<field>:<type>` item"));
     let (kind, occurrence) = if let Some((kind, flag)) = rest.split_once("?flag:") {
         (kind, Occurrence::PresentWithFlag(flag.to_string()))
+    } else if let Some((kind, code_kind)) = rest.split_once("?code-kind:") {
+        (kind, Occurrence::PresentWithCodeKind(code_kind.to_string()))
     } else if let Some((kind, field)) = rest.split_once('?') {
         (kind, Occurrence::PresentWhen(field.to_string()))
     } else if let Some((kind, field)) = rest.split_once('*') {
@@ -379,6 +382,14 @@ impl<'bytes, 'grammar> Walker<'bytes, 'grammar> {
                 }
                 Occurrence::PresentWhen(field) => {
                     if earlier(self, field) != 0 {
+                        self.reached.insert(format!("{row} {}", item.field));
+                        self.value(&item.kind, &field_path);
+                    }
+                }
+                Occurrence::PresentWithCodeKind(code_kind) => {
+                    let kind_path = format!("code.body[{}].kind", earlier(self, "code"));
+                    let named = self.by_path.get(&kind_path);
+                    if named == Some(&Field::Text(code_kind.clone())) {
                         self.reached.insert(format!("{row} {}", item.field));
                         self.value(&item.kind, &field_path);
                     }
@@ -719,6 +730,7 @@ const EVERYTHING: &str = indoc! {"
       public held ::= nil.
       public block = [ 2 ].
       public nested = [ [ 3 ] ] value.
+      public fallback = Keeping new ifTrue: [ 6 ].
       public text = 'a string'.
       public symbol = #aSymbol.
       public constants = { true. false. nil. 7 }.
@@ -736,6 +748,7 @@ const EVERYTHING: &str = indoc! {"
       protected guarded = 9.
       private hidden = 10.
     |) (
+      class Keeping = Object new () ( public ifTrue: block = ( ^block ) )
       public class Marker = Object new (| public kept = [ 4 ]. |) () : (
         public make = ( ^self new )
       )
@@ -798,7 +811,7 @@ fn header<'gc>(
 /// each at a level a `<:` clause added that applies the body's mixin, as
 /// the runtime enters them, a superclass clause's, a factory's, a shipped
 /// method's, and two top-level frames, the one the other's sender, holding
-/// the kernel's module instance in a register.
+/// the kernel's module instance as its receiver.
 fn every_frame<'gc>(
     mutator: &mut Mutator<'gc>,
     module: ClassReference<'gc>,
@@ -911,10 +924,9 @@ fn every_frame<'gc>(
         .map(|header| Value::object(returned_frame(mutator, header)))
         .collect();
     let kernel = mutator.kernel.expect("the bootstrap made the kernel");
-    let sender =
-        mutator
-            .heap_mut()
-            .allocate_returned_top_level_frame(Value::nil(), &[kernel], None, None);
+    let sender = mutator
+        .heap_mut()
+        .allocate_returned_top_level_frame(kernel, &[], None, None);
     let top_level = mutator.heap_mut().allocate_returned_top_level_frame(
         Value::small_integer(8),
         &[],
@@ -968,7 +980,7 @@ fn everything() -> Sample {
         assert!(
             mutator
                 .heap_mut()
-                .weak_array_set_element(weak, 0, Value::object(module))
+                .weak_array_set_element(weak, 0, Value::object(marker))
         );
         held.push(Value::object(weak));
         let ephemeron_class = mutator.builtin_class(BuiltinClass::Ephemeron);
@@ -976,7 +988,7 @@ fn everything() -> Sample {
         assert!(
             mutator
                 .heap_mut()
-                .ephemeron_set_field(ephemeron, 0, Value::object(module))
+                .ephemeron_set_field(ephemeron, 0, Value::object(marker))
         );
         held.push(Value::object(ephemeron));
         let module_mixin = mutator
@@ -1323,9 +1335,9 @@ fn check_ranges_and_references(walker: &Walker, name: &str) {
     for object in 0..walker.number("graph.count") {
         let body = format!("graph.object[{object}].body");
         if text_at(walker, &format!("{body}.tag")) == "closure" {
-            assert_eq!(
-                body_kind(walker, &format!("{body}.code")),
-                "Block",
+            assert!(
+                ["Block", "FallbackBlock"]
+                    .contains(&body_kind(walker, &format!("{body}.code")).as_str()),
                 "{name}: `{body}`'s code"
             );
             assert_eq!(
@@ -1464,7 +1476,7 @@ fn every_image_is_laid_out_as_the_book_gives() {
     for sample in &samples {
         let walker = Walker::walk(&sample.bytes, &grammar, &body);
         let name = sample.name;
-        assert_eq!(walker.number("header.version"), 1, "{name}: the version");
+        assert_eq!(walker.number("header.version"), 2, "{name}: the version");
         assert_eq!(
             walker.number("header.flags"),
             u64::from(sample.flags),

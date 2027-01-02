@@ -13,8 +13,8 @@ origin: "Reviews of road step 8's third stage, 2026-10-28 and 2026-10-29, none o
 `Mutator::depth_reserve` is still `pub(crate)`, so that every change goes
 through `set_depth_reserve`, which writes `DepthLimit`, is a rule no type holds;
 the immediates' arrays are typed `[_; 5]` beside `IMMEDIATE_COUNT`; and
-`an_immediate_class_word_survives_a_compaction` says it covers the move stress
-mode's move, which it does not run.
+`an_immediate_class_word_survives_a_compaction` says it covers `MOVE_OBJECTS`'s
+move, which it does not run.
 
 ### Where
 

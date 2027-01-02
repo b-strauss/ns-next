@@ -23,6 +23,15 @@ use crate::heap::{FrameReference, ObjectReference, Word};
 use crate::types::*;
 
 pub(crate) trait Tracer {
+    /// Whether the trace leaves the registers of a frame that only blocks may
+    /// still read to the blocks: a marking's, which alone decides whether
+    /// such a block lives (`heap/shared_registers.rs`). Every other traces
+    /// them as the frame's.
+    const LEAVES_SHARED_REGISTERS: bool = false;
+    /// Takes the registers `registers` of the frame object the word `frame`
+    /// names, which the trace leaves: only where `LEAVES_SHARED_REGISTERS`.
+    fn leave_shared_registers(&mut self, _frame: Word, _registers: &[std::ops::Range<u16>]) {}
+
     fn object(&mut self, handle: &mut ObjectReference<'_>);
     /// A frame, which every tracer treats as the frame object it names.
     fn frame(&mut self, handle: &mut FrameReference<'_>);
@@ -55,7 +64,10 @@ impl Trace for ActivationKind<'_> {
 impl Trace for Continuation<'_> {
     fn trace<T: Tracer>(&mut self, tracer: &mut T) {
         match self {
-            Continuation::Deliver | Continuation::Reexecute | Continuation::Evaluated => {}
+            Continuation::Deliver
+            | Continuation::Reexecute
+            | Continuation::Evaluated
+            | Continuation::IntoStanding => {}
             Continuation::NestedClass(state) => state.trace(tracer),
             Continuation::ClauseEvaluation(state) => state.trace(tracer),
             Continuation::Unwind(pending) | Continuation::ExitEvaluated(pending) => {

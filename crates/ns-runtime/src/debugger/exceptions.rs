@@ -22,10 +22,11 @@ use std::sync::PoisonError;
 
 use super::metadata::again::{Member, declaration_path};
 use super::remote::{ClassName, StopReason};
-use super::stack::{self, StackFrame};
+use super::stack::{self, RunFrames, StackFrame};
 use super::stepping;
 use crate::builtins::object_class::identical;
 use crate::heap::DEBUGGER_STOP;
+use crate::heap::walk::ScopeCursor;
 use crate::interpreter::Mutator;
 use crate::interpreter::core_library::KERNEL_MODULE;
 use crate::mixin::Mixin;
@@ -119,14 +120,14 @@ pub(crate) fn unhandled<'gc>(mutator: &mut Mutator<'gc>, exception: Value<'gc>) 
 
 /// The search found `handler`, the handler of the `on:do:` activation
 /// `activation`, for `exception`, and is about to run it: with a debugger
-/// attached, what the safepoint does with it is recorded for the next
-/// poll -- a step in progress hears of it there, and the stop the
-/// caught-exception breakpoint asks for waits there for the handler's
-/// first instruction (`serve`). Run by the mirror send that reads the
-/// handler (`exceptionCaught:at:ifFail:`), which machine code exits for
-/// and which reads the handler off the `on:do:` activation's frame
-/// itself: only flooding a step's frame, which frees machine code, and the
-/// step's reading of the handler's frame wait for the safepoint.
+/// attached, what the safepoint does with it is recorded for the next poll -- a
+/// step in progress hears of it there, and the stop the caught-exception
+/// breakpoint asks for waits there for the handler's first instruction
+/// (`serve`). Run by the mirror send that reads the handler
+/// (`exceptionCaught:at:ifFail:`) off the `on:do:` activation's frame itself,
+/// and which machine code exits for while a debugger is attached: only flooding
+/// a step's frame, which frees machine code, and the step's reading of the
+/// handler's frame wait for the safepoint.
 pub(crate) fn caught<'gc>(
     mutator: &mut Mutator<'gc>,
     exception: Value<'gc>,
@@ -222,15 +223,10 @@ fn in_handler(mutator: &Mutator<'_>, handler: &Root) -> bool {
             if !identical(heap, heap.activation_receiver(top), handler) {
                 return false;
             }
-            let sender = match heap.activation_suspended_sender(top) {
-                Some(frame) => {
-                    StackFrame::Suspended(heap.stash(Value::object(heap.frame_object(frame))))
-                }
-                None => match heap.activation_sender(top) {
-                    Some(sender) => StackFrame::Running(sender),
-                    None => return false,
-                },
+            let Some(sender) = ScopeCursor::standing(top).sender(heap) else {
+                return false;
             };
+            let sender = StackFrame::of_scope(heap, sender);
             stack::is_block(heap, &sender)
                 && kernel_method(mutator, &sender)
                     .is_some_and(|selector| selector.as_str() == "invokeHandlerAt:disabling:")
@@ -250,7 +246,7 @@ fn still_searching(mutator: &Mutator<'_>, handler: Option<&Root>) -> bool {
     let Some(top) = heap.top_activation() else {
         return false;
     };
-    let Some(selector) = kernel_method(mutator, &StackFrame::Running(top)) else {
+    let Some(selector) = kernel_method(mutator, &StackFrame::running(top)) else {
         return false;
     };
     let Some(handler) = handler else {
@@ -370,31 +366,49 @@ fn reason<'gc>(mutator: &Mutator<'gc>, exception: Value<'gc>, caught: bool) -> S
 /// filters do not filter (decision 16). A stack without that machinery
 /// hides nothing, and one whose frames below it are all filtered shows
 /// the first below it.
-pub(crate) fn first_shown(mutator: &Mutator<'_>, frames: &[StackFrame]) -> usize {
-    let kernel_method = |frame: &StackFrame| kernel_method(mutator, frame);
-    let searching = |frame: &StackFrame| {
-        kernel_method(frame)
+pub(crate) fn first_shown(mutator: &mut Mutator<'_>, frames: &mut RunFrames) -> usize {
+    let searching = |mutator: &Mutator<'_>, frame: &StackFrame| {
+        kernel_method(mutator, frame)
             .is_some_and(|selector| selector == Symbol::SIGNAL || selector.as_str() == "pass")
     };
-    let raising = |frame: &StackFrame| {
-        kernel_method(frame).is_some_and(|selector| {
+    let raising = |mutator: &Mutator<'_>, frame: &StackFrame| {
+        kernel_method(mutator, frame).is_some_and(|selector| {
             selector == Symbol::SIGNAL
                 || selector == Symbol::DOES_NOT_UNDERSTAND
                 || selector.as_str() == "signal:"
         })
     };
-    let Some(search) = frames.iter().position(searching) else {
+    // Each walks only as far as it has to.
+    let Some(search) = first_from(mutator, frames, 0, searching) else {
         return 0;
     };
-    let below = frames[search + 1..]
-        .iter()
-        .position(|frame| !raising(frame))
-        .map_or(frames.len(), |offset| search + 1 + offset);
-    let unfiltered = frames[below..]
-        .iter()
-        .position(|frame| !stepping::is_filtered(mutator, frame))
-        .map_or(below, |offset| below + offset);
-    unfiltered.min(frames.len().saturating_sub(1))
+    let Some(below) = first_from(mutator, frames, search + 1, |mutator, frame| {
+        !raising(mutator, frame)
+    }) else {
+        return frames.count(mutator).saturating_sub(1);
+    };
+    first_from(mutator, frames, below, |mutator, frame| {
+        !stepping::is_filtered(mutator, frame)
+    })
+    .unwrap_or(below)
+}
+
+/// The index of the first of `frames` from the `start`th on that `is_one`
+/// answers for.
+fn first_from(
+    mutator: &mut Mutator<'_>,
+    frames: &mut RunFrames,
+    start: usize,
+    is_one: impl Fn(&Mutator<'_>, &StackFrame) -> bool,
+) -> Option<usize> {
+    let mut index = start;
+    loop {
+        let frame = frames.get(mutator, index)?;
+        if is_one(mutator, frame) {
+            return Some(index);
+        }
+        index += 1;
+    }
 }
 
 /// The frames an exception's stop hides: at an uncaught exception's and a
@@ -407,8 +421,8 @@ pub(crate) fn first_shown(mutator: &Mutator<'_>, frames: &[StackFrame]) -> usize
 /// passed here as an uncaught one's (`caught` false), every frame above
 /// the one `first_shown` answers hidden.
 pub(crate) fn hidden(
-    mutator: &Mutator<'_>,
-    frames: &[StackFrame],
+    mutator: &mut Mutator<'_>,
+    frames: &mut RunFrames,
     caught: bool,
 ) -> std::ops::Range<usize> {
     let first = first_shown(mutator, frames);

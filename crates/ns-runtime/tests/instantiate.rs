@@ -3,9 +3,16 @@
 //! See `docs/design/object-model.md`'s "Instantiation" section for the six
 //! numbered steps this exercises.
 
+use std::rc::Rc;
+
 use indoc::{formatdoc, indoc};
+use ns_runtime::mixin::{
+    AccessorKind, Factory, MethodEntry, Mixin, MixinMethod, PrimitiveMethod, SlotAccessor,
+    factory_entry,
+};
 use ns_runtime::{
-    HostResult, HostSignal, Interpreter, Lowering, Mutator, Root, Symbol, Value, ValueKind,
+    BuiltinClass, HostResult, HostSignal, Interpreter, Lowering, Mutator, NewClass, Root, Symbol,
+    Value, ValueKind,
 };
 
 /// Parses+resolves a one-class module and loads it (via a freshly
@@ -325,6 +332,321 @@ fn a_factory_arity_mismatch_is_a_newspeak_error_not_a_panic() {
         }
         Err(HostSignal::Return) => panic!("unexpected HostSignal::Return escaping `instantiate`"),
     }
+}
+
+/// A class whose mixin a host builds by hand, with `factory` and the one entry
+/// `member`.
+fn hand_built_class(
+    interpreter: &mut Interpreter,
+    factory: Factory,
+    member: Option<(Symbol, MethodEntry)>,
+) -> Root {
+    let class_side = Rc::new(Mixin {
+        methods: std::iter::once(factory_entry(Some(factory))).collect(),
+        ..Mixin::empty(Symbol::CLASS_SIDE)
+    });
+    let mixin = Rc::new(Mixin {
+        factory: Some(factory),
+        class_side: Some(Rc::clone(&class_side)),
+        methods: member.into_iter().collect(),
+        ..Mixin::empty(Symbol::intern("Made"))
+    });
+    interpreter.enter(|mutator| {
+        let metaclass_class = mutator.builtin_class(BuiltinClass::Metaclass);
+        let mut applied = |mixin: &Rc<Mixin>, header, superclass| {
+            let superclass = mutator.builtin_class(superclass);
+            let above = mutator.heap().class_application(superclass);
+            let application = mutator.apply_mixin(mixin, above.as_ref());
+            mutator.heap_mut().allocate_class(
+                header,
+                NewClass {
+                    application,
+                    enclosing: None,
+                    declaring_class: None,
+                    superclass: Some(superclass),
+                    builtin: None,
+                },
+            )
+        };
+        let metaclass = applied(&class_side, metaclass_class, BuiltinClass::Class);
+        let class = applied(&mixin, metaclass, BuiltinClass::Object);
+        mutator.stash(Value::object(class))
+    })
+}
+
+/// A program sends `make:` to a class a host built by hand, which the host
+/// itself instantiates first, so that the factory's body is compiled before
+/// the program's send meets it.
+fn makes_of_a_hand_built_class(argument_count: usize) {
+    let source = indoc! {"
+        class Maker = Object new () (
+          make: number of: made = (
+            ^made make: number
+          )
+
+          public makes: made = (
+            | raised ::= 0. |
+            1 to: 100 do: [:index |
+              [self make: index of: made] on: Error do: [:error |
+                raised:: raised + 1.
+                error return: nil]].
+            ^raised
+          )
+        ) : ()
+    "};
+    let (mut interpreter, maker) = load(source);
+    let maker = expect_ok(interpreter.instantiate(&maker, &[]), "instantiate");
+    let factory = Factory {
+        selector: Symbol::intern("make:"),
+        argument_count,
+    };
+    let made = hand_built_class(&mut interpreter, factory, None);
+    let number = interpreter.stash(Value::small_integer(1));
+    for _ in 0..3 {
+        let arguments = vec![number.clone(); argument_count];
+        expect_ok(interpreter.instantiate(&made, &arguments), "instantiate");
+    }
+    let makes = Symbol::intern("makes:");
+    let answer = expect_ok(interpreter.send(&maker, makes, &[made]), "makes:");
+    interpreter.enter(|mutator| {
+        assert_eq!(mutator.fetch(&answer).as_small_integer(), Some(0));
+    });
+}
+
+/// A factory takes as many arguments as its selector, and a send of it runs
+/// its body, whoever built the class.
+// spec: vm.activation.push-checks-arity
+#[test]
+fn a_hand_built_class_runs_its_factory() {
+    makes_of_a_hand_built_class(1);
+}
+
+/// A factory of another count is refused as the heap first names its mixin:
+/// its body, compiled by the host's own instantiations, would be entered by
+/// the program's sends on the wrong arguments.
+#[should_panic(
+    expected = "the mixin class side: entry `make:` takes 0 argument(s), but its selector takes 1"
+)]
+// spec: vm.activation.push-checks-arity
+#[test]
+fn a_hand_built_factory_of_another_count_than_its_selectors_is_refused() {
+    makes_of_a_hand_built_class(0);
+}
+
+/// What a heap answers when it first names a mixin with `entry` filed under
+/// `selector`: its refusal's text, or `None` when it takes the mixin.
+fn refusal_of_an_entry(
+    interpreter: &mut Interpreter,
+    selector: &str,
+    entry: MethodEntry,
+) -> Option<String> {
+    let mixin = Rc::new(Mixin {
+        methods: std::iter::once((Symbol::intern(selector), entry)).collect(),
+        ..Mixin::empty(Symbol::intern("Made"))
+    });
+    let named = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        interpreter.enter(|mutator| {
+            mutator.apply_mixin(&mixin, None);
+        });
+    }));
+    named.err().map(|payload| {
+        let text = payload.downcast::<String>();
+        *text.expect("a panic with a formatted text")
+    })
+}
+
+/// Each kind of entry is held to the selector it is filed under: a method by
+/// its own count, its body's and its fast path's leaf's, a factory by its
+/// body's, a slot's getter and setter by their kind and a primitive by its
+/// mirror row.
+// spec: vm.activation.push-checks-arity
+#[test]
+fn every_kind_of_entry_takes_what_its_selector_does() {
+    use ns_runtime::builtins::primitive::{ObjectPrimitive, Primitive, mirror_primitive_named};
+
+    let (mut interpreter, class) = load(indoc! {"
+        class Written = Object new () (
+          public none = (
+            ^0
+          )
+
+          public one: argument = (
+            ^0
+          )
+        ) : ()
+    "});
+    let written = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let none = method_of(&mut interpreter, &written, "none");
+    let one = method_of(&mut interpreter, &written, "one:");
+    let compiled = |method: &MixinMethod| MethodEntry::Compiled(Rc::new(method.clone()));
+    let accessor = |kind| {
+        MethodEntry::SlotAccessor(SlotAccessor {
+            selector: Symbol::intern("slot"),
+            access: none.access,
+            own_index: 0,
+            kind,
+        })
+    };
+    let primitive = |primitive| {
+        MethodEntry::Primitive(PrimitiveMethod {
+            primitive,
+            access: none.access,
+        })
+    };
+    // `Object>>==` forwards to a mirror row, whose leaf its sends run, but
+    // where `NS_NEXT_NO_PRIMITIVE_METHODS` leaves every fast path to a row out.
+    let identity = interpreter.enter(|mutator| {
+        let object = mutator.builtin_class(BuiltinClass::Object);
+        let application = mutator.heap().class_application(object);
+        let application = application.expect("Object's application");
+        let method = application.mixin.compiled_method(Symbol::intern("=="));
+        method.expect("Object>>==").as_ref().clone()
+    });
+    let row = mirror_primitive_named("object:identicalTo:ifFail:").expect("a row");
+    let of_factory = |argument_count| {
+        factory_entry(Some(Factory {
+            selector: Symbol::intern("none"),
+            argument_count,
+        }))
+        .1
+    };
+
+    let taken = [
+        ("none", compiled(&none)),
+        ("one:", compiled(&one)),
+        ("+", compiled(&one)),
+        ("same:", compiled(&identity)),
+        ("slot", accessor(AccessorKind::Getter)),
+        ("slot:", accessor(AccessorKind::Setter)),
+        ("none", of_factory(0)),
+        ("a:b:c:", primitive(Primitive::Mirror(row))),
+    ];
+    for (selector, entry) in taken {
+        let refusal = refusal_of_an_entry(&mut interpreter, selector, entry);
+        assert_eq!(refusal, None, "{selector}");
+    }
+
+    let mut another_body = none.clone();
+    another_body.code = Rc::clone(&one.code);
+    let mut another_count = none.clone();
+    another_count.argument_count = 1;
+    let mut another_leaf = identity.clone();
+    another_leaf.argument_count = 0;
+    another_leaf.code = Rc::clone(&none.code);
+    let mut refused = vec![
+        ("one:", compiled(&none), 0, 1),
+        ("none", compiled(&one), 1, 0),
+        ("+", compiled(&none), 0, 1),
+        ("none", compiled(&another_body), 1, 0),
+        ("none", compiled(&another_count), 1, 0),
+        ("slot:", accessor(AccessorKind::Getter), 0, 1),
+        ("slot", accessor(AccessorKind::Setter), 1, 0),
+        ("one:", of_factory(0), 0, 1),
+        ("one:", primitive(Primitive::Mirror(row)), 3, 1),
+    ];
+    if identity.recognized_fast_path().is_some() {
+        refused.push(("none", compiled(&another_leaf), 1, 0));
+    }
+    for (selector, entry, count, arity) in refused {
+        assert_eq!(
+            refusal_of_an_entry(&mut interpreter, selector, entry),
+            Some(format!(
+                "the mixin Made: entry `{selector}` takes {count} argument(s), but its selector takes {arity}"
+            ))
+        );
+    }
+    let no_row = primitive(Primitive::Object(ObjectPrimitive::Identical));
+    let refusal = refusal_of_an_entry(&mut interpreter, "+", no_row);
+    assert!(
+        refusal.is_some_and(|text| text.contains("names no row of the VM mirror")),
+        "a primitive that is no row of the mirror"
+    );
+}
+
+/// The method `selector` of the class of `instance`.
+fn method_of(interpreter: &mut Interpreter, instance: &Root, selector: &str) -> MixinMethod {
+    interpreter.enter(|mutator| {
+        let class = (mutator.heap()).object_class(object(mutator, instance));
+        let application = mutator.heap().class_application(class);
+        let application = application.expect("an application");
+        let method = application.mixin.compiled_method(Symbol::intern(selector));
+        method.expect("the method").as_ref().clone()
+    })
+}
+
+/// A program sends `filed_under` with one argument to an instance of a class a
+/// host built by hand, which files there the method `reply`, without a
+/// parameter, or `reply:`. The host sends it first, so that its body is
+/// compiled before the program's send meets it.
+fn replies_of_a_hand_built_class(written_as: &str) {
+    let source = indoc! {"
+        class Asker = Object new () (
+          public reply = (
+            ^0
+          )
+
+          public reply: number = (
+            ^0
+          )
+
+          ask: made for: number = (
+            ^made reply: number
+          )
+
+          public asks: made = (
+            | raised ::= 0. |
+            1 to: 100 do: [:index |
+              [self ask: made for: index] on: Error do: [:error |
+                raised:: raised + 1.
+                error return: nil]].
+            ^raised
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let asker = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let method = method_of(&mut interpreter, &asker, written_as);
+    let number = interpreter.stash(Value::small_integer(1));
+    let arguments = vec![number; method.argument_count];
+    for _ in 0..50 {
+        let written_as = Symbol::intern(written_as);
+        expect_ok(interpreter.send(&asker, written_as, &arguments), "reply");
+    }
+    let factory = Factory {
+        selector: Symbol::NEW,
+        argument_count: 0,
+    };
+    let member = (
+        Symbol::intern("reply:"),
+        MethodEntry::Compiled(Rc::new(method)),
+    );
+    let made = hand_built_class(&mut interpreter, factory, Some(member));
+    let made = expect_ok(interpreter.instantiate(&made, &[]), "instantiate");
+    let asks = Symbol::intern("asks:");
+    let answer = expect_ok(interpreter.send(&asker, asks, &[made]), "asks:");
+    interpreter.enter(|mutator| {
+        assert_eq!(mutator.fetch(&answer).as_small_integer(), Some(0));
+    });
+}
+
+/// A method takes as many arguments as the selector it is filed under, and a
+/// send of it runs its body, whoever built the class.
+// spec: vm.activation.push-checks-arity
+#[test]
+fn a_hand_built_class_runs_its_method() {
+    replies_of_a_hand_built_class("reply:");
+}
+
+/// A method filed under a selector of another count is refused as the heap
+/// first names its mixin: its body, compiled by the host's sends of its own
+/// selector, would be entered by the program's on the wrong arguments.
+#[should_panic(
+    expected = "the mixin Made: entry `reply:` takes 0 argument(s), but its selector takes 1"
+)]
+// spec: vm.activation.push-checks-arity
+#[test]
+fn a_hand_built_method_under_a_selector_of_another_count_is_refused() {
+    replies_of_a_hand_built_class("reply");
 }
 
 #[test]

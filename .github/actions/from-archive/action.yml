@@ -16,11 +16,11 @@ runs:
 
     - uses: taiki-e/install-action@v2
       with:
-        tool: cargo-nextest
+        tool: cargo-nextest@0.9.150
 
     - uses: actions/download-artifact@v8
       with:
-        name: suite-${{ runner.os }}
+        name: suite-${{ runner.os }}-${{ runner.arch }}
 
     # An artifact keeps no file modes.
     - name: Make the tasks' binary executable

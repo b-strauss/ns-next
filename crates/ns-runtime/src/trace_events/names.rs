@@ -325,8 +325,8 @@ impl BodyNames {
     /// Names every body of `side` -- its methods, its factory, its
     /// initializer bodies, its superclass clause -- and the blocks each
     /// creates, transitively, after it, adding to `named` each root body
-    /// it named. A body already named keeps its name: the current
-    /// version's, named first.
+    /// it named, the methods in the source's order. A body already named keeps
+    /// its name: the current version's, named first.
     fn name_side(&mut self, mutator: &Mutator<'_>, side: &Rc<Mixin>, named: &mut Vec<NamedRoot>) {
         #[cfg(test)]
         {
@@ -335,12 +335,12 @@ impl BodyNames {
         let owner = crate::debugger::metadata::again::qualified_name(mutator, side)
             .unwrap_or_else(|| side.reflected_name());
         let mut roots: Vec<(Rc<CompiledCode>, String, Member)> = Vec::new();
-        for (selector, entry) in &side.methods {
+        for (selector, entry) in side.methods_in_source_order() {
             match entry {
                 MethodEntry::Compiled(method) => roots.push((
                     Rc::clone(&method.code),
                     format!("{owner}>>{selector}"),
-                    Member::Method(*selector),
+                    Member::Method(selector),
                 )),
                 MethodEntry::Factory(factory) => roots.push((
                     Rc::clone(&factory.code),
@@ -763,7 +763,7 @@ mod tests {
         };
         crate::debugger::stack::frame_name(
             &mutator.heap,
-            crate::types::ActivationKind::Initializer(level, kind),
+            crate::heap::walk::ActivatedFor::Initializer(level, kind),
             Some(&origin),
             crate::debugger::metadata::again::qualified_name(mutator, mixin),
             None,

@@ -1,0 +1,12 @@
+rules = ["vm.machine.switch-into-optimized-code", "vm.activation.divorce-on-pop", "vm.machine.standing-frames"]
+stress_modes = ["OPTIMIZE_EARLY", "INTERPRET_CALLEES"]
+stdout = '''
+60000
+'gone'
+60000
+60001
+'gone'
+120005
+59900
+'gone'
+'''

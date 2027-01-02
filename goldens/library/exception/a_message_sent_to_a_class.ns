@@ -1,0 +1,41 @@
+/// A message sent to a class by `sendTo:` instantiates it with the message's
+/// arguments, as the send written out does, and refuses a factory of another
+/// count.
+class AMessageSentToAClass = Object new () (
+  class Point x: across y: down = Object new (
+    |
+      public x = across.
+      public y = down.
+    |
+  ) (
+    public printString = (
+      ^x printString , '@' , y printString.
+    )
+  )
+
+  class Empty = Object new () (
+    public printString = (
+      ^'empty'.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      Message = platform kernel Message.
+      Error = platform kernel Error.
+      point = (Message selector: #x:y: arguments: {3. 4}) sendTo: Point.
+      empty = (Message selector: #new arguments: {}) sendTo: Empty.
+    |
+    transcript
+        show: point printString;
+        newLine;
+        show: empty printString;
+        newLine.
+    [(Message selector: #x:y: arguments: {3}) sendTo: Point] on: Error do: [:error |
+      transcript
+          show: error messageText;
+          newLine.
+    ].
+  )
+)

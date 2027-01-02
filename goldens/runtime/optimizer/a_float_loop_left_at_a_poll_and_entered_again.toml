@@ -1,4 +1,5 @@
 rules = ["vm.machine.switch-into-optimized-code", "vm.machine.back-into-optimized-code", "vm.machine.raw-area"]
+stress_modes = ["OPTIMIZE_EARLY", "FORCE_DEOPTS", "COLLECT_NURSERY"]
 stdout = '''
 7500.0
 30000

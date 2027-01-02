@@ -22,6 +22,7 @@
 use std::rc::Rc;
 
 use crate::bytecode::CompiledCode;
+use crate::bytecode::leftovers::KeptSets;
 use crate::hash::IdentityMap;
 use crate::heap::FreeIndices;
 use crate::mixin::{Mixin, MixinApplication, MixinMethod};
@@ -206,6 +207,8 @@ pub(crate) struct Tables {
     /// holders inside the tables -- across collections while this stays
     /// (`interpreter::reclaim`, `MixinReclaimMemo`).
     pub(crate) mixin_generation: u64,
+    /// The bodies' answers kept for the collector, and what bounds them.
+    pub(crate) kept_sets: KeptSets,
 }
 
 impl Tables {

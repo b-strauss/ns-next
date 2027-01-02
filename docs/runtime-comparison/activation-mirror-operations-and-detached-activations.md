@@ -33,8 +33,10 @@ No measurement applies; this is a capability.
 Nothing for a program that reaches no activation: frames stay words on
 the activation stack and are reified only on demand
 (`Heap::reify`; `docs/design/execution.md`, "Activations"). A reached
-activation is a frame object -- its registers, its header, the object's
-two header words -- which the collector traces while a mirror holds it.
+activation is a frame object -- ten fields and the object's two header
+words -- which the collector traces while a mirror holds it; what an
+activation keeps of its registers off the stack lies in an `Array` or in
+further fields of that object.
 Detaching the frames of an ended run costs one reification per frame
 that something still references, at the end of that run, and nothing
 when nothing references any. A write through a mirror sends the frame

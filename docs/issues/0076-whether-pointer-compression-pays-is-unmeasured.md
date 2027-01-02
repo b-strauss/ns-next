@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-10-11
 origin: "Noted with the user on 2026-10-11, last on the road, after road step 9"
-related: [46]
+related: [46, 468]
 ---
 
 ### The direction

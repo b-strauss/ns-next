@@ -1,9 +1,9 @@
 /// A loop with a `Float` accumulator that allocates enough that the
 /// nursery fills while its optimized code runs: a poll finds the
-/// scavenge requested, the frame leaves there, its accumulator boxed
-/// into its frame word, and once the safepoint is served it goes back
-/// into the code at that poll, the accumulator decoded again. The sum
-/// and the arrays kept are the interpreter's.
+/// scavenge requested and the frame stands there, its accumulator raw.
+/// Where a stress mode has it leave, the exit boxes the accumulator into
+/// its frame word, and the switch at the loop's next backward jump
+/// decodes it again. The sum and the arrays kept are the interpreter's.
 class AFloatLoopLeftAtAPollAndEnteredAgain = Object new () (
   run: count = (
     |

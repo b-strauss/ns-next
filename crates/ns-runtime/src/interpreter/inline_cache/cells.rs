@@ -191,6 +191,17 @@ impl GlobalRow {
     }
 }
 
+/// Whose cell machine code went through (`Cells::entry_of_cell`).
+#[cfg(ns_jit)]
+pub(crate) enum CellOf {
+    /// A site's own.
+    Site(usize),
+    /// A slot's of a polymorphic block.
+    Block { block: usize, slot: usize },
+    /// A row's of the global cache.
+    Row(usize),
+}
+
 pub(crate) const CELL_WORDS: usize = 4;
 pub(crate) const CELL_BYTES: usize = CELL_WORDS * 8;
 pub(crate) const BLOCK_BYTES: usize = CELL_BYTES * POLYMORPHIC_WIDTH;
@@ -437,6 +448,31 @@ impl Cells {
             .ok()?
             .checked_sub(self.reservation.base_address() + self.sites.start)?;
         (offset < self.sites.committed && offset % CELL_BYTES == 0).then_some(offset / CELL_BYTES)
+    }
+
+    /// The entry whose cell or global row a compiled send went through that
+    /// left `address` in `Roles::send_cells`: a cell's own, or one inside a row
+    /// (`jit::targets`'s `emit_hit`). `None` for an address that is neither, 0
+    /// among them.
+    #[cfg(ns_jit)]
+    #[inline]
+    pub(crate) fn entry_of_cell(&self, address: u64) -> Option<CellOf> {
+        let within = |region: &Region, bytes: usize| {
+            let offset = usize::try_from(address)
+                .ok()?
+                .checked_sub(self.reservation.base_address() + region.start)?;
+            (offset < region.committed).then_some(offset / bytes)
+        };
+        if let Some(site) = within(&self.sites, CELL_BYTES) {
+            return Some(CellOf::Site(site));
+        }
+        if let Some(cell) = within(&self.blocks, CELL_BYTES) {
+            return Some(CellOf::Block {
+                block: cell / POLYMORPHIC_WIDTH,
+                slot: cell % POLYMORPHIC_WIDTH,
+            });
+        }
+        within(&self.global, ROW_BYTES).map(CellOf::Row)
     }
 
     /// The address of polymorphic block `block`'s four cells, in the order

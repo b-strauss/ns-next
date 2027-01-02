@@ -1,0 +1,5 @@
+rules = ["vm.machine.leaving-frames"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''
+11 12
+'''

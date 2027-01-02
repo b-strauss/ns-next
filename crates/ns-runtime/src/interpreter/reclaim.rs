@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
-use super::Mutator;
+use super::{FeedbackBase, Mutator};
 use crate::hash::{IdentityBuildHasher, IdentityMap};
 use crate::heap::reclaim::{
     BitSet, FreedIds, GatheredIds, InsideCounts, StackRoots, mixin_row_number,
@@ -29,12 +29,13 @@ impl Mutator<'_> {
     ///
     /// The steps run in order, each releasing the `Rc`s the next one
     /// counts: the applications, the caches that hold them, the mixins
-    /// the applications applied, the code ids, and the feedback ranges.
+    /// the applications applied, the code ids, and the feedback ranges,
+    /// whose starts it answers, ascending.
     pub(crate) fn reclaim_ids(
         &mut self,
         mut gathered: GatheredIds,
         carried_budgets: &mut IdentityMap<usize, i64>,
-    ) {
+    ) -> Vec<FeedbackBase> {
         let ReclaimBuffers {
             mut live,
             mut work,
@@ -44,6 +45,8 @@ impl Mutator<'_> {
             mut held,
         } = std::mem::take(&mut self.reclaim_buffers);
         self.heap.stack_roots_into(&mut stack);
+        #[cfg(ns_jit)]
+        crate::jit::standing::roots_into(self, &mut stack);
         // A running activation names its body by id, beside the marked
         // closures and frames: step 3 asks which bodies run, step 4 frees
         // the rest.
@@ -51,6 +54,9 @@ impl Mutator<'_> {
         // And a live copy of optimized code names every body it inlined,
         // which no activation may run (`jit::inlined_code_ids`).
         gathered.running_codes(&crate::jit::inlined_code_ids(self));
+        // And machine code that was unlinked names its own body, in which a
+        // frame may still stand (`jit::unlinked_code_ids`).
+        gathered.running_codes(&crate::jit::unlinked_code_ids(self));
         // And a breakpoint's patched body, which the table holds by the
         // body itself: its id stays the one it was patched under, which
         // machine code and the optimized copies that inlined it know it
@@ -61,11 +67,11 @@ impl Mutator<'_> {
         // an activation recorded -- a receiver forwarded under it must
         // never meet the guard reused -- and, transitively, superclass
         // links and successors; then what a live customized copy relied
-        // on, once its key lives without it.
+        // on, once its key lives without it, and what an unlinked one did.
         let rows = self.heap.application_rows();
         // The buffers of the last collection, emptied when it ended: a
-        // collection at every safepoint, as the collect stress mode makes,
-        // would otherwise allocate them afresh each time.
+        // collection at every safepoint, as the stress mode `COLLECT_HEAP`
+        // makes, would otherwise allocate them afresh each time.
         live.clear();
         live.resize(rows, false);
         work.clear();
@@ -126,7 +132,10 @@ impl Mutator<'_> {
                     .is_some_and(|index| live.get(index.index()).copied().unwrap_or(false))
             };
             copies.retain(|copy| {
-                if !(lives(copy.receiver) && lives(copy.entered)) {
+                if copy
+                    .rooted_by
+                    .is_some_and(|key| !(lives(key.receiver) && lives(key.entered)))
+                {
                     return true;
                 }
                 work.extend(
@@ -228,7 +237,9 @@ impl Mutator<'_> {
         // a body steps 3 and 4 let go of can end a family on its own.
         let mut live_bases = gathered.feedback_bases;
         live_bases.extend(stack.feedback_bases.iter().map(|base| base.raw()));
-        self.caches.forget_families(&live_bases);
+        let freed_ranges = self.caches.forget_families(&live_bases);
+        #[cfg(all(ns_jit, debug_assertions))]
+        crate::jit::standing::verify_named_ids(self, &freed_ranges);
         // Empty between collections: no id of this one outlives it.
         live.clear();
         work.clear();
@@ -244,6 +255,7 @@ impl Mutator<'_> {
             reified,
             held,
         };
+        freed_ranges
     }
 
     /// Step 3: frees every module's tree of mixin ids nothing names any
@@ -401,7 +413,7 @@ impl Mutator<'_> {
     /// afresh. A debug build holds a kept one to the tables' lengths at
     /// every collection, and to a memo derived afresh at its first reuse
     /// and every `MIXIN_MEMO_CHECK_PERIOD`th, so that a change that raised no
-    /// generation is found under the collect stress mode.
+    /// generation is found under the stress mode `COLLECT_HEAP`.
     fn current_mixin_memo(&mut self) -> MixinReclaimMemo {
         let generation = self.mixin_generations();
         #[cfg_attr(
@@ -520,9 +532,8 @@ struct Witnesses {
 }
 
 /// How often a debug build derives a kept `MixinReclaimMemo` afresh to
-/// compare: every collection would cost what the memo saves, and the
-/// collect stress mode's collections at every safepoint make every
-/// eighth plenty.
+/// compare: every collection would cost what the memo saves, and
+/// `COLLECT_HEAP`'s collections at every safepoint make every eighth plenty.
 #[cfg(debug_assertions)]
 const MIXIN_MEMO_CHECK_PERIOD: u64 = 8;
 
@@ -555,6 +566,8 @@ mod tests {
         )
     )]
 
+    #[cfg(debug_assertions)]
+    use crate::StressMode;
     use crate::heap::MixinId;
     use crate::interpreter::edit::{Edit, MemberEdit};
     use crate::interpreter::{HostResult, HostSignal, Interpreter, Mutator};
@@ -582,16 +595,16 @@ mod tests {
 
     fn load_with(lowering: Lowering, source: &str) -> (Interpreter, Root) {
         let mut interpreter = Interpreter::bootstrap_with(lowering);
-        // What a collection reclaims is what these pin: the breakpoint
-        // stress mode's patches keep every body they patched, and its code
-        // id, for as long as the mode is on.
+        // What a collection reclaims is what these pin: `PATCH_STATEMENTS`'s
+        // patches keep every body they patched, and its code id, for as long as
+        // the mode is on.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_breakpoints(false);
-        // The step stress mode is off for the same reason: a step's one-shot
-        // breakpoints keep the bodies they patch, and their code ids, while the
-        // step lasts.
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        // The stress mode `STEP_DEBUGGER` is off for the same reason: a step's
+        // one-shot breakpoints keep the bodies they patch, and their code ids,
+        // while the step lasts.
         #[cfg(debug_assertions)]
-        interpreter.set_stress_step(false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
         let class = load_into(&mut interpreter, source);
         (interpreter, class)
     }
@@ -795,6 +808,8 @@ mod tests {
     /// instance caches `Maker`, never an `A`. `drive` leaves `probe:`
     /// monomorphic on `A`, `poly:` polymorphic on `A`, `B` and `D`, and
     /// `mega:` megamorphic, so that the global cache holds `A`'s entry.
+    /// `drive` answers `a` so that `A` lives until it returns: a collection
+    /// inside it would free the guard, and a later class of it mint it.
     const GUARDS: &str = indoc! {"
         Newspeak3
         'Test'
@@ -863,6 +878,7 @@ mod tests {
             mega: D new.
             mega: E new.
             mega: F new.
+            ^a
           )
         )
     "};
@@ -949,11 +965,7 @@ mod tests {
                 .as_ref()
                 .expect("Made's initializer runs its slot's");
             // A stress mode may vacate the cell at any safepoint since.
-            let stressed = std::env::vars_os().any(|(name, value)| {
-                name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                    && !value.is_empty()
-                    && value != "0"
-            });
+            let stressed = StressMode::any_is_on_in_environment();
             assert!(stressed || mutator.caches.initializer_records_holding(code) == 1);
             (mutator.heap.mixin_id(&mixin), Rc::downgrade(code))
         });
@@ -1094,10 +1106,10 @@ mod tests {
     #[test]
     fn a_dead_module_with_optimized_code_is_reclaimed() {
         let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
+        interpreter.set_stress(StressMode::PatchStatements, false);
+        interpreter.set_stress(StressMode::StepDebugger, false);
         interpreter.set_jit_enabled(true);
-        interpreter.set_optimize_stress(true);
+        interpreter.set_stress(StressMode::OptimizeEarly, true);
         for _ in 0..3 {
             let hot = load_into(&mut interpreter, HOT);
             let instance = expect_ok(interpreter.instantiate(&hot, &[]), "a Hot");
@@ -1464,12 +1476,10 @@ mod tests {
     fn a_return_address_never_names_a_body_that_took_a_freed_id() {
         let (mut interpreter, outer) = load(OUTER);
         interpreter.set_jit_enabled(true);
-        interpreter.set_jit_stress(true);
-        // The ids minted again are what this pins; the collect stress
-        // mode's slide at every collection with a range free would free
-        // the code of every body whose family moved, so that no live body
-        // would be left to name one. Its collections stay.
-        interpreter.world.set_eager_slides(false);
+        interpreter.set_stress(StressMode::CompileEarly, true);
+        // Its rounds free the optimized copies of bodies that live, whose
+        // return addresses then answer nothing.
+        interpreter.set_stress(StressMode::DiscardOptimized, false);
         let instance = expect_ok(interpreter.instantiate(&outer, &[]), "an Outer");
         let id = id_of(&mut interpreter, &outer);
         // Every body each id was answered for, by its allocation.
@@ -1492,7 +1502,7 @@ mod tests {
             drop(answer);
             interpreter.collect_now();
             interpreter.enter(|mutator| {
-                for (return_address, body, free) in mutator.jit.installed_bodies_for_test() {
+                for (return_address, body) in mutator.jit.installed_bodies_for_test() {
                     let answered = mutator.jit.body_at(return_address, &mut mutator.heap);
                     match (body, answered) {
                         (Some(body), Some((code_id, _))) => {
@@ -1505,19 +1515,16 @@ mod tests {
                             }
                         }
                         (None, None) => died += 1,
-                        // A slide of the site ranges frees the code of a
-                        // live body whose base moved, and its returns.
-                        (Some(_), None) if free => {}
                         (Some(_), None) => panic!("a live body's return address answers nothing"),
                         (None, Some(_)) => panic!("a dead body's return address answers a body"),
                     }
                 }
             });
         }
-        // The zone stress mode's compactions free a dead body's code, which
+        // `COMPACT_CODE`'s compactions free a dead body's code, which
         // no installed body then names.
         assert!(
-            died > 0 || crate::jit::stress_zone_from_env(),
+            died > 0 || StressMode::CompactCode.is_on_in_environment(),
             "edited-away bodies die with their mixin"
         );
         assert!(
@@ -1717,8 +1724,9 @@ mod tests {
             // on the live `Guards` would keep `A`'s application, whose
             // type-case arm it tests, and with it the guard this reuses
             // (`jit::copied_applications`).
-            // Off, it turns the deopt, invalidate and switch modes off too.
-            interpreter.set_optimize_stress(false);
+            // Off, it turns `FORCE_DEOPTS`, `DISCARD_OPTIMIZED` and
+            // `REENTER_LOOPS` off too.
+            interpreter.set_stress(StressMode::OptimizeEarly, false);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "a Guards");
             let instance_of_a = send(&mut interpreter, &instance, "newA");
             let guard = interpreter.enter(|mutator| mutator.heap.dispatch_id(mutator.fetch(&instance_of_a)));

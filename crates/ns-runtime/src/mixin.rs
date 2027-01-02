@@ -434,6 +434,106 @@ impl MethodEntry {
             }
         }
     }
+
+    /// What keeps the entry from being filed under `selector`: something a
+    /// send of it runs takes another count of arguments than the selector. A
+    /// method may run its body or the leaf its fast path names, so both are
+    /// asked; the other fast paths read no argument past the method's count.
+    fn defect_under(&self, selector: Symbol) -> Option<EntryDefect> {
+        use crate::builtins::primitive::{Primitive, mirror_entry};
+
+        let arity = selector.arity();
+        let unlike = |taken: usize| {
+            (taken != arity).then_some(EntryDefect::ArgumentCount {
+                selector,
+                argument_count: taken,
+                arity,
+            })
+        };
+        // A body saturates a count past what a `u16` holds.
+        let of_body = |code: &CompiledCode| {
+            if code.argument_count == crate::compiler::saturated_count(arity) {
+                arity
+            } else {
+                usize::from(code.argument_count)
+            }
+        };
+        let (taken, also_taken) = match self {
+            MethodEntry::Compiled(method) => {
+                if let Some(MethodFastPath::Mirror(row)) = method.recognized_fast_path {
+                    let leaf = unlike(mirror_entry(row).leaf_arity());
+                    if leaf.is_some() {
+                        return leaf;
+                    }
+                }
+                (method.argument_count, of_body(&method.code))
+            }
+            MethodEntry::Factory(factory) => (factory.argument_count, of_body(&factory.code)),
+            MethodEntry::SlotAccessor(accessor) => {
+                let taken = match accessor.kind {
+                    AccessorKind::Getter => 0,
+                    AccessorKind::Setter => 1,
+                };
+                (taken, taken)
+            }
+            MethodEntry::Primitive(method) => {
+                // No other primitive says how many arguments it reads, and
+                // none stands in a method table.
+                let Primitive::Mirror(row) = method.primitive else {
+                    return Some(EntryDefect::NoMirrorRow { selector });
+                };
+                // The subject and the failure block besides the leaf's.
+                let taken = mirror_entry(row).leaf_arity() + 2;
+                (taken, taken)
+            }
+        };
+        unlike(taken).or_else(|| unlike(also_taken))
+    }
+}
+
+/// Why a mixin may not hold an entry of its method table
+/// (`Mixin::entry_defect`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryDefect {
+    /// The entry takes `argument_count` arguments, and the selector it is
+    /// filed under takes `arity`, which is what a send passes it.
+    ArgumentCount {
+        selector: Symbol,
+        argument_count: usize,
+        arity: usize,
+    },
+    /// A primitive entry that names no row of the VM mirror, and so says
+    /// nothing about the arguments it reads.
+    NoMirrorRow { selector: Symbol },
+}
+
+impl EntryDefect {
+    fn selector(self) -> Symbol {
+        match self {
+            EntryDefect::ArgumentCount { selector, .. } | EntryDefect::NoMirrorRow { selector } => {
+                selector
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for EntryDefect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EntryDefect::ArgumentCount {
+                selector,
+                argument_count,
+                arity,
+            } => write!(
+                f,
+                "entry `{selector}` takes {argument_count} argument(s), but its selector takes {arity}"
+            ),
+            EntryDefect::NoMirrorRow { selector } => write!(
+                f,
+                "entry `{selector}` is a primitive that names no row of the VM mirror"
+            ),
+        }
+    }
 }
 
 /// The one entry a metaclass mixin holds beyond the class side's own
@@ -1165,6 +1265,14 @@ pub fn source_text(text: &str, span: Span) -> Option<&str> {
     text.get(start..end)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often the thread put a mixin's methods into the source's order, for
+    /// the tests that hold a question asked of each frame to its own cost.
+    pub(crate) static METHOD_TABLES_WALKED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 impl Mixin {
     /// Marks a body-less declaration's own code -- its full initializer
     /// and every block created in it -- as such
@@ -1219,6 +1327,38 @@ impl Mixin {
     /// lives; `None` for a module's root and a builtin's mixin.
     pub fn enclosing_mixin(&self) -> Option<Rc<Mixin>> {
         self.enclosing.get().and_then(Weak::upgrade)
+    }
+
+    /// What is wrong with an entry of the method table: each must take as
+    /// many arguments as the selector it is filed under, since machine code
+    /// enters an entry's body, has it pushed or runs its leaf without
+    /// counting what the send passed (`r[vm.activation.push-checks-arity]`).
+    /// Of several defects the one whose selector comes first is answered, so
+    /// that a refusal does not depend on the table's order.
+    ///
+    /// The one rule for both who ask it: the heap, which panics
+    /// (`assert_entries_take_their_selectors`), and the image decoder, which
+    /// answers it as an error before any heap names the mixin
+    /// (`image::decode::verify_mixins`). What an entry must hold to goes
+    /// here, never into one of them, or a crafted image reaches the panic.
+    ///
+    /// A nested class's accessor is no entry of the table: it takes no
+    /// argument and reads none.
+    pub(crate) fn entry_defect(&self) -> Option<EntryDefect> {
+        self.methods
+            .iter()
+            .filter_map(|(selector, entry)| entry.defect_under(*selector))
+            .min_by_key(|defect| defect.selector().as_str())
+    }
+
+    /// Panics for a mixin with an `entry_defect`, as its heap first names it
+    /// (`Heap::mixin_id`). Source gives every entry what its pattern or its
+    /// slot's name says, and the image decoder has asked `entry_defect`
+    /// itself, so that only a host that builds a mixin by hand fails here.
+    pub(crate) fn assert_entries_take_their_selectors(&self) {
+        if let Some(defect) = self.entry_defect() {
+            panic!("the mixin {}: {defect}", self.reflected_name());
+        }
     }
 
     /// Whether this mixin is a class side, declared or synthesized: every
@@ -1302,7 +1442,31 @@ impl Mixin {
         self.methods.get(&selector).and_then(MethodEntry::compiled)
     }
 
-    /// Every compiled method of the table, in no particular order.
+    /// The method table's entries as the source writes them: the entries with
+    /// no text of their own -- slot accessors, the factory -- first, the
+    /// compiled methods by their position, and by selector where that is
+    /// alike, as it is for one body an image names twice. The table's own
+    /// order is that of its symbols' numbers, which whatever was interned on
+    /// the thread before decides, a boot that compiled the shipped source
+    /// among it: whoever lists the methods or answers the first that fits
+    /// asks for this order (`r[vm.compiler.boot-path-invisible]`).
+    pub(crate) fn methods_in_source_order(&self) -> Vec<(Symbol, &MethodEntry)> {
+        #[cfg(test)]
+        METHOD_TABLES_WALKED.set(METHOD_TABLES_WALKED.get() + 1);
+        let mut entries: Vec<(Symbol, &MethodEntry)> = self
+            .methods
+            .iter()
+            .map(|(selector, entry)| (*selector, entry))
+            .collect();
+        entries.sort_by_cached_key(|(selector, entry)| {
+            let start = entry.compiled().map(|method| method.code.source.start);
+            (start, selector.as_str())
+        });
+        entries
+    }
+
+    /// Every compiled method of the table, in no particular order
+    /// (`methods_in_source_order`).
     pub fn compiled_methods(&self) -> impl Iterator<Item = &Rc<MixinMethod>> {
         self.methods.values().filter_map(MethodEntry::compiled)
     }

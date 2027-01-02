@@ -1,0 +1,53 @@
+/// A block given to an inlined method that reads it no more, and then rarely
+/// makes a block over its own variable.
+class ABlockReadBeforeAnotherIsMadeIsDroppedThere = Object new (
+  |
+    passing = Passing new.
+    leaver = Leaver new.
+  |
+) (
+  class Passing = Object new () (
+    public ifTrue: action = (
+      ^action value.
+    )
+  )
+
+  class Leaver = Object new () (
+    public act: block with: condition = (
+      |
+        own ::= 1.
+      |
+      condition = 7 ifTrue: [^block value].
+      condition ifTrue: [own:: own + 1].
+      ^own.
+    )
+  )
+
+  turning: start with: round = (
+    |
+      sum ::= start.
+      index ::= 0.
+      condition
+    |
+    [index < 100] whileTrue: [
+      index:: index + 1.
+      condition:: index + round \\ 7 = 3 ifTrue: [passing] ifFalse: [index \\ 2 = 0].
+      sum:: sum + (leaver act: [^sum] with: condition).
+    ].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      round ::= 0.
+      total ::= 0.
+    |
+    [round < 3000] whileTrue: [
+      round:: round + 1.
+      total:: total + (self turning: round \\ 10 with: round).
+    ].
+    platform transcript
+        show: total printString;
+        newLine.
+  )
+)

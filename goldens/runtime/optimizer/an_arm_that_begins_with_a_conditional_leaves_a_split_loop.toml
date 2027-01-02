@@ -1,0 +1,5 @@
+rules = ["vm.machine.shared-variable-in-its-slot", "vm.machine.way-into-merge-has-room"]
+stress_modes = ["OPTIMIZE_EARLY"]
+stdout = '''
+144994
+'''

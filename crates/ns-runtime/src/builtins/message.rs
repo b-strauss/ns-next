@@ -54,6 +54,33 @@ pub(crate) fn execute<'gc>(
     }
 }
 
+/// `execute`'s step for a `sendTo:` machine code calls, its frames standing:
+/// what the send decides, as long as that is an activation to push or a value
+/// some leaf machine code calls answers. `Some(None)`, nothing changed, for a
+/// send that does anything else, an error's included, which the interpreter
+/// makes again from its start: a message may name a method that is a row the run
+/// loop alone may run. The caller has made sure that the depth limit is not
+/// near, whose reserve a `doesNotUnderstand:` takes.
+#[cfg(ns_jit)]
+pub(crate) fn decide_for_machine_code<'gc>(
+    mutator: &mut Mutator<'gc>,
+    subject: Value<'gc>,
+    arguments: Arguments<'_, 'gc>,
+) -> Option<Option<Step<'gc>>> {
+    let receiver = arguments.first(&mutator.heap)?;
+    let (selector, message_arguments) = message_parts(mutator, subject)?;
+    let delivered = Arguments::Values(&message_arguments.as_slice());
+    let decided = match mutator.heap.symbol_value(selector) {
+        Some(interned) if interned.arity() == message_arguments.len() => {
+            crate::interpreter::inline_cache::decide_public_for_machine_code(
+                mutator, receiver, interned, delivered,
+            )
+        }
+        _ => (mutator.decide_not_understood_send(receiver, selector, delivered)).ok(),
+    };
+    Some(decided.map(|step| owning_the_message_arguments(step, message_arguments)))
+}
+
 /// The selector, a Symbol, and the arguments `subject` holds, read from
 /// the slots of the kernel's `Message` level of its class, a subclass's
 /// instance included.
@@ -78,32 +105,22 @@ fn message_parts<'gc>(
 /// the message's here, not the arguments of the `sendTo:` send the run loop
 /// delivers the step for.
 fn owning_the_message_arguments<'gc>(
-    step: Step<'gc>,
+    mut step: Step<'gc>,
     message_arguments: Vec<Value<'gc>>,
 ) -> Step<'gc> {
-    match step {
-        Step::Method {
-            receiver,
-            method,
-            defining_class,
-            arguments: StepArguments::Send,
-            feedback_base,
-        } => Step::Method {
-            receiver,
-            method,
-            defining_class,
-            arguments: StepArguments::Owned(message_arguments),
-            feedback_base,
-        },
-        Step::Block {
-            closure,
-            arguments: StepArguments::Send,
-            then,
-        } => Step::Block {
-            closure,
-            arguments: StepArguments::Owned(message_arguments),
-            then,
-        },
-        other => other,
+    let arguments = match &mut step {
+        Step::Method { arguments, .. }
+        | Step::Block { arguments, .. }
+        | Step::Factory { arguments, .. }
+        | Step::Initializer { arguments, .. } => arguments,
+        // These hold what they are activated with, and take none of a send's.
+        Step::Value(_)
+        | Step::SuperclassClause(_)
+        | Step::ClauseEvaluation(_)
+        | Step::MethodThen(_) => return step,
+    };
+    if matches!(arguments, StepArguments::Send) {
+        *arguments = StepArguments::Owned(message_arguments);
     }
+    step
 }

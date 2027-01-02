@@ -30,7 +30,7 @@ pub const GRAMMAR_CHAPTER: &str = "docs/spec/language/grammar.md";
 pub const LEXICAL_CHAPTER: &str = "docs/spec/language/lexical-structure.md";
 
 /// The chapters whose regions the model prints.
-const CHAPTERS: [&str; 2] = [GRAMMAR_CHAPTER, LEXICAL_CHAPTER];
+pub const CHAPTERS: [&str; 2] = [GRAMMAR_CHAPTER, LEXICAL_CHAPTER];
 
 /// The chapter a rule's region belongs to: a lexical rule's the lexical
 /// chapter, every other the grammar chapter.
@@ -473,7 +473,7 @@ mod tests {
                 if path.is_dir() {
                     directories.push(path);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
-                    texts.push_str(&std::fs::read_to_string(&path).expect("a source"));
+                    texts.push_str(&crate::checkout::text(&path));
                 }
             }
         }

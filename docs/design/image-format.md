@@ -30,8 +30,8 @@
 > the encoder writes, the rules the decoder checks, numbered, the bounds
 > of a load, and the operations *LoadImage* and *WriteImage*; this
 > document keeps the mechanism, the reasoning and the history. The
-> decoder refuses a send, and a method record, whose argument count is
-> not its selector's ("Verification").
+> decoder refuses a send, a method record and a row's factory whose
+> argument count is not its selector's ("Verification").
 > An image cannot suspend a running program and resume it ("Suspend and
 > resume" names the issue).
 > **Code:** `crates/ns-runtime/src/image/` — `mod.rs` (`package`, `snapshot`,
@@ -78,9 +78,10 @@ one than source can: that number is bounded by how deeply blocks nest, which
 the decoder caps at the parser's own ceiling ("Verification" below); see
 [execution.md](execution.md), "The depth limit". Nor does a leaf meet
 an argument it was not given: the decoder refuses a send whose argument
-count is not its selector's, and a method record whose argument count is
-not its selector's ("A send passes as many arguments as its selector
-takes" in "Verification" below; decided with the user on 2026-11-26,
+count is not its selector's, and a method record or a row's factory whose
+argument count is not its selector's ("A send passes as many arguments as
+its selector takes" in "Verification" below; decided with the user on
+2026-11-26,
 [specification.md](specification.md), "The fourth batch's decisions").
 Without it a crafted `==` with no argument would reach `Object`'s
 identity leaf, which reads its argument through an access that panics,
@@ -179,12 +180,19 @@ one is refused (`r[image.verify.started-image-roots]`,
 `DecodeError::StartedImageRootCount`), since it leaves the host nothing, or
 nothing certain, to start.
 
-`FORMAT_VERSION` is 1 and is not bumped. The project has no external users, so
-images predating a change are disposable and no migration path is owed to them.
-The guarantee that still has to hold is the untrusted-input one, and that comes
-from validating ids and lengths, not from a version field. What the version
-cannot say -- that the image was written by a binary whose shipped world is
-the loading one's -- the fingerprint says (`r[image.header.fingerprint]`;
+`FORMAT_VERSION` is 2, and an image of another version is refused
+(`an_image_of_the_old_version_is_refused`). It says which register numbers
+the image's code is written in: version 2 numbers a body's registers past a
+frame header of fourteen words, version 1 past one of thirteen, and the same
+number under the other names another register, which no tag tells. The version
+rises for such a change, one that gives an old image's bytes another meaning,
+and for no other: a new or retired instruction has its tag, which tells it ("A
+tag is assigned once" below). The project has no external users, so images of
+an older version are disposable and no migration path is owed to them. The
+untrusted-input guarantee does not rest on the version: it comes from
+validating ids and lengths. What the version cannot say -- that the image was
+written by a binary whose shipped world is the loading one's -- the
+fingerprint says (`r[image.header.fingerprint]`;
 `DecodeError::ShippedWorldMismatch`).
 
 ## What is *not* serialized
@@ -319,14 +327,14 @@ in memory.
 (`r[bytecode.wire.tag-assigned-once]`, `r[image.tags]`): a new instruction
 takes the next free number, a removed one retires its number.
 
-That is a stronger promise than the rest of this format makes, and it is
-deliberate. Images are disposable and `FORMAT_VERSION` is never bumped, so a
-stale image is not refused for being stale. If a tag changed meaning, the stale
-bytes would not fail — they would decode into a **different, perfectly valid
-program**, and it would run. The untrusted-input guarantee does not cover that
-case: it promises no panic, not no misreading. Retiring numbers instead means
-stale bytes hit an unknown tag and are refused, which is the outcome that can be
-noticed.
+That holds whatever `FORMAT_VERSION` says, and it is deliberate. The version
+does not rise when an instruction comes or goes ("Layout"), so an image
+written before such a change is not refused for being stale. If a tag
+changed meaning, the stale bytes would not fail — they would decode into a
+**different, perfectly valid program**, and it would run. The untrusted-input
+guarantee does not cover that case: it promises no panic, not no misreading.
+Retiring numbers instead means stale bytes hit an unknown tag and are refused,
+which is the outcome that can be noticed.
 
 The instructions are numbered in the order `bytecode::Instruction` declares
 them, and the frame kinds in the order `types::FrameKind` does.
@@ -346,7 +354,8 @@ Instructions:
 - 4 `StoreLocal`: writes a register into a local variable of the running
   activation; reading one needs no instruction, since its register is its value.
 - 5 `LoadOuterLocal`: reads a local variable of an enclosing activation, `depth`
-  steps out along the chain of captured frames.
+  steps out along the chain of captured frames, no frame counted that runs a
+  fallback closure's body ([execution.md](execution.md), "Fallback blocks").
 - 6 `StoreOuterLocal`: writes a local variable of an enclosing activation,
   reached the same way.
 - 7–11, 21–28, 44 and 45: retired. 7–10 were the sends while a call site was a
@@ -738,13 +747,8 @@ superclass clause, each of kind `SuperclassClause` taking no argument
 `r[image.verify.initializers]`), a count past the row's clauses refused as
 it is read, before anything is reserved for it. One body per clause
 because each clause is evaluated on its own (decided with the user on
-2026-12-20, issue 430). An image written before the list, disposable by
-the format's rule and not refused by `FORMAT_VERSION`, is refused nowhere
-in particular: its old optional field reads as the first bytes of a
-count, which a row's clauses may or may not bound, and what follows is
-misaligned, so the row is refused wherever its bytes stop making sense,
-or misread as no tag change would be ("A tag is assigned once" above),
-never with a panic.
+2026-12-20, issue 430). An image written before the list is of version 1,
+which its header refuses.
 After the clauses, one boolean says whether the declaration writes a body
 (`Mixin::has_body`): a declaration that ends in a dot is the mixin
 application itself, and its row has clauses and no member, no class side
@@ -950,8 +954,12 @@ and the values it was handed when it was created: a `u16` count and that many
 encoded values. It encodes neither its parameter names, which nothing reads —
 the one thing anything asked of them was how many there were, and that is its
 body's `argument_count` — nor its home, which `Heap::closure_home` derives
-from the captured frame. That is a different record shape, so the closure
-body tag 4 is retired (`opcodes::RETIRED_OBJECT_BODIES`) and the record is 6.
+from the captured frame. A closure of a fallback closure's body, whose code kind
+has a tag of its own (`opcodes::CODE_KIND_FALLBACK_BLOCK`), names its variables
+frame after the captured one, and `verify_closure` holds it to the one the
+runtime would have given it (`VariablesFrameMismatch`). That is a different
+record shape, so the closure body tag 4 is retired
+(`opcodes::RETIRED_OBJECT_BODIES`) and the record is 6.
 
 **A value cut short keeps its mark.** An instance of a value class whose
 construction was cut short -- its initializer handed `self` out and a
@@ -989,8 +997,8 @@ class-carrying kinds — then the body that runs in it, a `FRAME_BODY_*` tag
 index into that body;
 `uncontinuable`; the receiver; the `sender` and the `home`, each a presence
 flag and an object id; the `current_class`, a presence flag and a class tag;
-then a `u32` register count and that many values — every register the frame
-object has, `nil` where its activation copied none. A reference to a frame —
+then a `u32` register count and that many values — every register of the
+frame's body but the header's numbers, `nil` where its activation kept none. A reference to a frame —
 a closure's captured frame, a frame's sender or home — is an object id that
 must name a frame record (`NotAFrameReference`), checked as it is read, since
 every placeholder exists by then; that a closure frame's kind names a closure
@@ -1080,27 +1088,25 @@ naming `Kernel WeakArray`; and `OBJECT_EPHEMERON` (13), a `u32` field count
 and that many values, the key first, under a header naming `Kernel
 Ephemeron`. **The encoder writes what a collection would keep**
 (`r[image.write.weak]`; `GraphTable::build`, `GraphTable::weakly_held` in
-`encode.rs`). The exception is what takes no record: a weak word holding an
-immediate, a
-shipped name or an object written by value -- a `LargeInteger`, a boxed
-`Float`, a `Fraction` -- is written as it is whether or not anything else
-reaches it, since a collection's timing is unspecified and keeping more
-than one would is never wrong. An ephemeron's key holds none of them in a
-program: `Ephemeron>>key:` refuses a value, and every shipped object a
-key could otherwise name is one -- a module's instance, since every
-shipped root is `= Value`, and a shipped class, whose enclosing object
-that instance is; the encoder would write one as it is all the same. What a weak
-array's slot or an ephemeron's key holds is still met by the walk, so an
-unnamed shipped class or the VM mirror there refuses the image as a
-strongly held one does; an ephemeron's value and finalizer are met only
-once its key is reached, so one that only a mourned ephemeron holds there
-refuses nothing, and nothing of it is written either way. The decoder
-holds each record to its header both ways (`r[image.verify.weak-records]`:
-`WeakArrayRecordMismatch`, `WeakArrayInstanceFieldCount`,
-`EphemeronRecordMismatch`, `EphemeronFieldCount`). Nothing is cleared
-at load (`r[image.load.weak]`), since the decoder never collects ("The image
-under generations"), and `inspect` prints the records as "weak array [...]" and
-"ephemeron {...}" ([core-library.md](core-library.md), "Weak
+`encode.rs`): a weak word whose object has a record names it, and every
+other is `nil`. What takes no record is a value, `nil` apart -- an
+immediate, a `LargeInteger`, a boxed `Float`, a `Fraction`, and every
+object a shipped name names, a module's instance since every shipped root
+is `= Value` and a shipped class since that instance is its enclosing
+object --, and neither a `WeakArray`'s slot nor an `Ephemeron`'s key holds
+one (`r[runtime.memory.weak]`). So the walk passes a weak word by. An
+ephemeron's value and finalizer are met only once its key is reached, so
+one that only a mourned ephemeron holds there refuses nothing, and nothing
+of it is written either way. The decoder holds each record to its header both
+ways (`r[image.verify.weak-records]`: `WeakArrayRecordMismatch`,
+`WeakArrayInstanceFieldCount`, `EphemeronRecordMismatch`,
+`EphemeronFieldCount`), and refuses a weak word that holds a value or a
+future, judged by the classes as the image makes them once they are linked and
+before any decoded code runs (`check_weakly_held`: `WeakSlotHoldsAValue`,
+`EphemeronKeyIsAValue`), so that whatever the encoder writes, loads. Nothing
+is cleared at load (`r[image.load.weak]`), since the decoder never collects
+("The image under generations"), and `inspect` prints the records as "weak
+array [...]" and "ephemeron {...}" ([core-library.md](core-library.md), "Weak
 references").
 
 **A reified mixin is a record of its own**, `OBJECT_MIXIN` (body tag 14;
@@ -1282,9 +1288,11 @@ calling `image::snapshot` between sends, with the Rust call stack already
 unwound and the activation stack empty; the one writer refuses to
 encode otherwise — so every frame in it is dead:
 divorced when its activation returned, or decoded from an earlier image and never
-run. Such a frame has no sender, and holds its registers' values only when
-something could still read them by reference -- its other registers are
-`nil`, written as one byte each -- so a closure brings in the frames it
+run. Such a frame has no sender, and its record holds of its registers' objects
+only those a closure of the image names by reference -- its other registers are
+`nil`, written as one byte each, which the writer decides as a marking does
+(`GraphTable::held_register`; [memory.md](memory.md), "What the collector
+traces") -- so a closure brings in the frames it
 names, the values it copied, and nothing of the call chain that created
 them, and the table never holds a suspended computation.
 
@@ -1416,9 +1424,10 @@ lexical sends start from the declaration's scope, so a row that names it
 as any other body -- another row's, or another of its own -- is refused
 (`SharedDeclarationCode`;
 `a_body_less_declarations_initializer_named_as_another_body_is_refused`).
-A block it creates needs no such check, since a block has one creator
-(`SharedBlockBody`) and no row names a block. `load` reads the text table, when the
-image carries source (`texts::decode`, each text checked against itself),
+A block it creates needs no such check, since every maker of a block places it
+in the same body (`BlockMakersDisagree`) and no row names a block. `load` reads
+the text table, when the image carries source (`texts::decode`, each text
+checked against itself),
 then the mixin table (`mixins::read`, which checks the rows and finds the
 trees), then the module section (`modules::decode_modules`), then builds
 the mixins (`mixins::build`, which first holds the texts to the rows, then
@@ -1492,8 +1501,42 @@ read (`mixins::read_row`, `MethodArityMismatch`), since every send of
 the selector passes its arity and the body is held to the record's
 count (`a_send_whose_argument_count_is_not_its_selectors_is_refused`,
 `a_method_record_whose_argument_count_is_not_its_selectors_is_refused`;
-`r[bytecode.verify.send-arity]`, `r[bytecode.verify.attachment]`). `inspect`
-runs no `verify_code_table`, so it shows such a send.
+`r[bytecode.verify.send-arity]`, `r[bytecode.verify.attachment]`). So is a
+row's factory (`FactoryArityMismatch`, `r[image.verify.mixin-rows]`), whose
+body the decoder synthesizes for the row's count: machine code enters that
+body without counting, and a host's `instantiate`, which passes what the
+factory takes and not what its selector does, can have it compiled before a
+program sends the selector
+(`a_factory_whose_argument_count_is_not_its_selectors_is_refused`).
+
+**A row's names take no argument, and the heap is never the stricter**
+(`r[image.verify.mixin-rows]`). Three names of a row are found by a send
+without being a method record. A slot's is its getter's selector, and with a
+`:` its setter's (`SlotNameTakesArguments`); a row's own is the selector of
+the accessor the enclosing declaration gives it
+(`DeclarationNameTakesArguments`); and `class side` is how a mixin is known
+for a class side, which an install that replaces one rests on
+(`ClassSideNameMismatch`). A lazy slot's getter is a method record of the
+slot's name besides (`LazySlotWithoutGetter`). A clause's message needs no such
+check: its selector is only compared with the factory's of the class the clause
+named, which raises an error where they differ, its flag for arguments only says
+whether the initializers must run, and the arguments the body passes are counted
+there.
+
+The heap panics on a mixin with an entry of another count than its selector's,
+which a host can build by hand. What it asks is `Mixin::entry_defect`, and
+`verify_mixins` asks the same function of every rebuilt mixin before a heap
+names any (`DecodeError::EntryDefect`), after the refusals above, which name
+most of it sooner. A rule for entries therefore goes into that function, or a
+crafted image meets the panic (`the_decoder_refuses_every_mixin_a_heap_refuses`,
+`no_overwritten_name_of_an_image_panics`).
+
+A name's count of arguments is read, not computed, at each of these checks: the
+interner counts it once for each text (`Symbol::arity`), since an image may
+refer to one long name as often as it has room for
+(`a_load_reads_a_name_once_for_its_arity_however_often_it_is_named`).
+
+`inspect` runs no `verify_code_table`, so it shows a send of another count.
 
 **A program class's instances hold to its layout**
 (`r[image.verify.program-instances]`). Every object of a
@@ -1570,7 +1613,7 @@ and lines and the trace's descriptions place a frame's instruction index
 by it (`a_statement_map_leaving_its_body_is_refused`).
 
 **The inlined lifetimes name the body's named locals.** The collector's
-pre-pass nils an inlined lifetime's registers wherever a frame stands
+pre-pass drops an inlined lifetime's registers wherever a frame stands
 outside every stretch of theirs, so each lifetime's registers must be named
 locals -- past the arguments, the header's numbers and the copied values,
 below `local_count`, where no callee's header lies -- and its instructions
@@ -1582,10 +1625,11 @@ would be taken for another's (`InlinedLifetimeOutOfRange`,
 `inlined_lifetimes_out_of_canonical_order_are_refused`), one block's
 stretches neither overlapping nor touching, since two that touch are one
 and the lowering writes it once. And no instruction reads such a register
-where the pre-pass may have nilled it -- outside every stretch of its, or
-in one a path entered without a write of it: a debug build poisons what
-the pre-pass nils and refuses its read, so an image that read one would
-panic a debug build where a release build read `nil`. The leftover
+where the pre-pass may have dropped it -- outside every stretch of its, or
+in one a path entered without a write of it: the pre-pass writes a word
+there that no value is (`Word::DEAD_REGISTER`), so an image that read one
+would panic a debug build, which refuses that word, where a release build
+took it for a value. The leftover
 analysis checks it in its one pass (`EndedTemporaryRead`;
 `a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused`).
 
@@ -1622,6 +1666,17 @@ run by a callee lying on its home's slots could store over that callee's
 caller word or register count, which its pop reads
 (`a_block_storing_into_its_homes_scratch_under_a_live_callee_is_refused_at_load`).
 
+**No instruction names an inlined block's register by reference.** Such a
+register is dead outside its inlined lifetimes, where the pre-pass drops it,
+and a block that names it can be stored and run there, so an outer load or
+store of one is refused wherever it or its `MakeClosure` stands
+(`OuterLocalInlined`; `r[bytecode.verify.outer-locals]`;
+`an_inlined_register_named_by_reference_is_refused`). A declaration's code
+names none: a block is handed the temporary or its vector
+([compiler.md](compiler.md), "Control-flow inlining"). The register is found
+by a binary search of the lifetimes, which are in canonical order, so the
+check allocates nothing and costs a logarithm of their number an access.
+
 **No instruction writes an argument register.** Parameters are immutable
 (§3.6), so no compiled body writes one, and an argument register is its
 sender's slot, which a setter's sender reads back after the send: a
@@ -1647,7 +1702,10 @@ values, or scratch the value was produced in.
 **No instruction reads what its body did not write.** A send's callee is
 laid on its slots, so once it returns every register of the sender's above
 the slots holds what the callee left there -- its header's words, its
-temporaries, and in a shipped method's scratch the VM mirror -- and a
+temporaries, and in a shipped method's scratch the VM mirror --, after an
+initializer's invocation the slots may hold it too, since an initializer
+that takes none of the arguments lies on them
+(`an_image_reading_a_slot_after_an_initializers_invocation_is_refused`), and a
 scratch register the body has not written holds whatever the push left
 there. No compiled body reads either ([compiler.md](compiler.md), "What a
 callee leaves"), so `verify_body` runs the leftover analysis
@@ -1668,12 +1726,13 @@ cross, a jump into a loop past its head -- is refused
 bitsets, 2.02 MiB, of one body at a time, and 3.02 MiB in a debug build
 ([memory.md](memory.md), "The amplification bound of a rejected load").
 
-**A frame record's register file matches its body.** Every reified frame is
-allocated with its code's full register file but the header's numbers -- its
-arguments, then its registers above the header
-([object-model.md](object-model.md), "The object layout") -- and the encoder
-writes every register it has, `nil` where its activation copied none
-([execution.md](execution.md), "Lifecycle"), so `verify_graph` refuses a
+**A frame record's register file matches its body.** The encoder writes a word
+for every register of a frame's body but the header's numbers -- its
+arguments, then its registers above the header -- wherever the heap has them
+([object-model.md](object-model.md), "The object layout"), `nil` where its
+activation kept none ([execution.md](execution.md), "Lifecycle";
+`Heap::frame_record`), and the decoder fills them into fields of the frame
+object itself, so `verify_graph` refuses a
 frame record whose register count is anything but its body's
 `argument_count` plus its registers above the header
 (`r[image.verify.frames]`; `CompiledCode::frame_register_count`;
@@ -1686,10 +1745,9 @@ past the register ceiling whose arguments leave no number above the header
 has frames of its arguments alone, which decode
 (`a_frame_of_a_body_whose_arguments_fill_the_register_ceiling_verifies`).
 
-A frame record with a field for each of the header's numbers, as a stale
-image written while frame objects held them carries, is refused by the same
-check, never read with its registers shifted: it holds thirteen fields more
-than its body's register file, whatever the body
+A frame record with a field for each of the header's numbers is refused by
+the same check, never read with its registers shifted: it holds fourteen
+fields more than its body's register file, whatever the body
 (`a_frame_with_fields_for_the_header_numbers_is_refused`). That is why the
 frame record's tag (`OBJECT_FRAME`) needs no new number for the layout
 ("A wire tag is assigned once" in `image/opcodes.rs`).
@@ -2099,7 +2157,9 @@ its applying row;
 [issue 296](../issues/0296-an-own-index-bound-is-unchecked-at-load.md),
 an `own_index` bound is unchecked at load;
 [issue 352](../issues/0352-decoder-refusal-of-wrongly-sized-class-placeholder-has.md),
-the decoder's refusal of a wrongly sized class placeholder has no test.
+the decoder's refusal of a wrongly sized class placeholder has no test;
+[issue 470](../issues/0470-the-image-decoder-is-not-searched-for-work-that-grows-faster-than-the-image.md),
+the decoder is not searched for work that grows faster than the image.
 
 ## Reading an artifact
 
@@ -2837,8 +2897,7 @@ application built under the reference lowering carries its own code. A mismatch 
 `ShippedWorldMismatch` (`an_image_of_another_shipped_world_is_refused`). It
 replaced retiring a builtin tag per removed class, and it closes a coupling
 nothing else checks: a frame of a kernel method is reconciled against the
-loading binary's body of that method. `FORMAT_VERSION` stays 1; images are
-disposable ("Layout"). `inspect` prints it (`shipped world …`).
+loading binary's body of that method. `inspect` prints it (`shipped world …`).
 
 **What may be named where** (`r[image.shipped.positions]`) is a static rule,
 computed from the declarations
@@ -3235,8 +3294,20 @@ shipped world.
   register list read as a base and a shorter list would be a different,
   valid program; under the retired numbers it meets an unknown tag
   ([execution.md](execution.md), "Overlapping register windows").
-- **`FORMAT_VERSION` is not bumped**, because there are no external users and the
-  safety property does not depend on it.
+- **`FORMAT_VERSION` rises only where an old image's bytes would mean something
+  else and no tag tells**: to 2 when a frame's header grew to fourteen words,
+  which every register number counts. A change a tag tells leaves it, because
+  there are no external users and the safety property does not depend on it.
+- **A shared block body is one record, and a fallback closure's body has a code
+  kind of its own** (2026-12-26). A block that several bodies make is written
+  once and named by each of them. The decoder accepts that where every maker
+  places it in one body (`lexical_parents`, one pass from the last body to the
+  first, a step for each `MakeClosure`), and numbers its call sites once, so a
+  table that shares at every level costs no more than its bytes. The closure of
+  a fallback closure's body names a second frame, which code kind 13 announces;
+  the bytes of an image from before it, whose fallback bodies were ordinary
+  blocks counting every frame, mean what they meant, so `FORMAT_VERSION` did
+  not rise.
 - **Artifacts are readable but not writable as text.** A dump serves inspection;
   a loadable text format would be a second codec to keep in step, and the need
   that would justify it is already met by corrupting real images.
@@ -3250,7 +3321,7 @@ shipped world.
   free body tag, `OBJECT_FRAME` (10), and the frame table, its count and the
   activation record (9, retired, not reused) went (the record took 15 on
   2026-10-19, when it came to name its body, below); every frame is written
-  with its full register file, so its record's count is its size like any
+  with a word for each register of its body, so its record's count is its size like any
   other's. A placeholder sized from its own record's bytes makes each byte
   count once, so the bound of a rejected load is the largest of the per-record
   and per-value ratios rather than their sum; the wire stays id-based and
@@ -3293,10 +3364,7 @@ shipped world.
   the object or the key, as Primordial Soup's serializer does
   (`prior-art/primordialsoup/newspeak/Serialization.ns:548-561, 718-726,
   793-795`), so a snapshot carries no object only weak references hold.
-  What takes no record -- an immediate, a shipped name, a value written by
-  value -- is kept whether or not anything else reaches it: keeping more
-  than a collection would is never wrong, since a collection's timing is
-  unspecified.
+  What takes no record is a value, which no weak word holds.
 - **A reified mixin is a record naming its mixin, not its id** (designed
   with the user on 2026-10-17, built on 2026-10-18; "A reified mixin is a
   record of its own"): `OBJECT_MIXIN` (14), the next free body tag, the
@@ -3352,10 +3420,10 @@ shipped world.
   scope, so that only those records grow and the amplification bound does
   not move. The clause messages' bodies are gone: code kind 4 and frame
   kinds 5 and 6 are retired, and the five instructions took 41 to 45, the
-  three initializer frame kinds 3, 7 and 8 and the factory's 9. Images stay
-  at `FORMAT_VERSION` 1, being disposable; the embedded shipped code's own
-  format version moved, so a stale artifact falls back to compiling the
-  source.
+  three initializer frame kinds 3, 7 and 8 and the factory's 9. The
+  tags tell the change, so `FORMAT_VERSION` did not rise for it; the
+  embedded shipped code's own format version moved, so a stale artifact
+  falls back to compiling the source.
 
 ## Open questions
 

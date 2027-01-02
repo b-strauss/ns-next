@@ -131,7 +131,7 @@ known so far:
   debugger would read that old value. A graph with spill slots stores
   only what lives past the send. The same saving is open to the
   frame-bound graph: an interrupt point's metadata naming the registers
-  dead there, the collector's pre-pass nilling them as it nils what the
+  dead there, the collector's pre-pass dropping them as it drops what the
   leftover analysis taints, and the exit describing a dead register's
   value for the debugger as it describes a value in a machine register
   -- to be weighed against what a debugger promises to show of a local
@@ -158,8 +158,8 @@ known so far:
   with stack maps
   spills any tagged value to a slot of its own the map describes. Neither
   may recompute a tagging in place of a spill: a new box is another
-  object, which `==` and a `WeakArray` see -- the reason the shadow
-  exists (execution.md, "Numbers", decision 8).
+  allocation, one a turn in a loop, which is what the cached word of a
+  `Float64` is kept to avoid (execution.md, "Numbers", decision 8).
 - **Callee-saved registers** in machine code's convention would let a
   value live across a send in a register with no store and no load, in
   either graph; whether they pay -- a callee saves what it uses, an exit

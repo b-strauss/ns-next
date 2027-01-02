@@ -28,8 +28,7 @@ mod tests {
     }
 
     fn prefixes() -> Vec<String> {
-        let text = std::fs::read_to_string(root().join(".github/runtime-paths.txt"))
-            .expect("the runtime paths are listed");
+        let text = crate::checkout::text(root().join(".github/runtime-paths.txt"));
         listed_prefixes(&text)
     }
 
@@ -46,8 +45,7 @@ mod tests {
         if !found.insert(directory.to_string()) {
             return;
         }
-        let manifest = std::fs::read_to_string(root().join(directory).join("Cargo.toml"))
-            .expect("a crate's manifest");
+        let manifest = crate::checkout::text(root().join(directory).join("Cargo.toml"));
         let manifest: toml::Table = manifest.parse().expect("a manifest is TOML");
         for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
             let mut tables: Vec<&toml::Table> = Vec::new();
@@ -149,6 +147,7 @@ mod tests {
     /// every pull request's runtime gates off unseen.
     #[test]
     fn every_line_is_its_own_trimmed_form() {
+        // As the checkout has it, which `checkout::text` would hide.
         let text = std::fs::read_to_string(root().join(".github/runtime-paths.txt"))
             .expect("the runtime paths are listed");
         assert!(!text.contains('\r'), "the list has LF line ends only");

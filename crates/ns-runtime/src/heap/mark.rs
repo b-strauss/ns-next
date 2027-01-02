@@ -8,6 +8,7 @@
 //! twice costs one extra pop, which finds the object already marked.
 
 use crate::heap::reclaim::GatheredIds;
+use crate::heap::shared_registers::FramesLeft;
 use crate::heap::{FrameReference, ObjectReference, Word};
 use crate::trace::Tracer;
 use std::num::NonZeroU64;
@@ -35,16 +36,20 @@ pub(crate) struct Marker {
     /// (`GatheredIds`), for the reclamation between marking and
     /// compaction; the main marking and the ephemeron fixpoint both fill it.
     pub(super) gathered: GatheredIds,
+    /// The registers only blocks may still read, and the closures that name
+    /// some.
+    pub(super) frames_left: FramesLeft,
 }
 
 impl Marker {
-    pub(crate) fn new(gathered: GatheredIds) -> Marker {
+    pub(super) fn new(gathered: GatheredIds, frames_left: FramesLeft) -> Marker {
         Marker {
             work: Vec::new(),
             weak_objects: Vec::new(),
             ephemerons: Vec::new(),
             reached: Vec::new(),
             gathered,
+            frames_left,
         }
     }
 
@@ -68,6 +73,14 @@ impl Marker {
 }
 
 impl Tracer for Marker {
+    const LEAVES_SHARED_REGISTERS: bool = true;
+
+    fn leave_shared_registers(&mut self, frame: Word, registers: &[std::ops::Range<u16>]) {
+        if let Some(frame) = frame.object_offset() {
+            self.frames_left.leave(frame, registers);
+        }
+    }
+
     fn object(&mut self, handle: &mut ObjectReference<'_>) {
         self.push(handle.offset);
     }

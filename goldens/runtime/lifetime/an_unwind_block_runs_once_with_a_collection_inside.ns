@@ -1,0 +1,78 @@
+/// A block of an `ensure:` or an `ifCurtailed:` runs exactly once however
+/// its receiver ends, although a collection runs inside it: what the
+/// unwinder reads of the marker's frame -- the block and whether it ran --
+/// is kept to the frame's end. The way out is a `^` out of the protected
+/// block, a handler's `return:` and the depth limit, each asked fifty
+/// times but the last, whose recursion is as deep as the stack.
+class AnUnwindBlockRunsOnceWithACollectionInside = Object new (
+  |
+    runs ::= 0.
+    kernel.
+  |
+) (
+  /// What each marker's block does: it counts its run between two
+  /// collections.
+  clean = (
+    kernel garbageCollect.
+    runs:: runs + 1.
+    kernel garbageCollect.
+  )
+
+  curtailedByAReturn = (
+    [^1] ifCurtailed: [self clean].
+    ^0.
+  )
+
+  curtailedByAHandler = (
+    ^[[Error signal: 'out'] ifCurtailed: [self clean]] on: Error do: [:error | error return: 2].
+  )
+
+  curtailedByTheDepthLimit = (
+    ^[[self recurse] ifCurtailed: [self clean]] on: Error do: [:error | error return: 3].
+  )
+
+  ensuredByAReturn = (
+    [^1] ensure: [self clean].
+    ^0.
+  )
+
+  ensuredByAHandler = (
+    ^[[Error signal: 'out'] ensure: [self clean]] on: Error do: [:error | error return: 2].
+  )
+
+  ensuredByTheDepthLimit = (
+    ^[[self recurse] ensure: [self clean]] on: Error do: [:error | error return: 3].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    kernel:: platform kernel.
+    self report: 'ensure: by ^' times: 50 of: [self ensuredByAReturn] on: transcript.
+    self report: 'ensure: by return:' times: 50 of: [self ensuredByAHandler] on: transcript.
+    self report: 'ensure: by the depth limit' times: 1 of: [
+      self ensuredByTheDepthLimit.
+    ] on: transcript.
+    self report: 'ifCurtailed: by ^' times: 50 of: [self curtailedByAReturn] on: transcript.
+    self report: 'ifCurtailed: by return:' times: 50 of: [self curtailedByAHandler] on: transcript.
+    self report: 'ifCurtailed: by the depth limit' times: 1 of: [
+      self curtailedByTheDepthLimit.
+    ] on: transcript.
+  )
+
+  recurse = (
+    ^self recurse + 1.
+  )
+
+  report: name times: count of: block on: transcript = (
+    |
+      answers ::= 0.
+    |
+    runs:: 0.
+    1 to: count do: [:round | answers:: answers + block value].
+    transcript
+        show: name , ' -- ran ' , runs printString , ', answered ' , answers printString;
+        newLine.
+  )
+)

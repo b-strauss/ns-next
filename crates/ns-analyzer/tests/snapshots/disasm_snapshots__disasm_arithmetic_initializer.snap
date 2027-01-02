@@ -2,29 +2,29 @@
 source: crates/ns-analyzer/tests/disasm_snapshots.rs
 expression: "disasm(\"library/number/integer/arithmetic\", &[\"--initializer\"])"
 ---
-initializer Arithmetic initializer (args 0, registers 17)
-   0   stmt 0  InitializeSuperclass r13 <- steps 1 #new () @0
-   1   stmt 1  LoadLiteral r13, 6
-   2   stmt 1  LoadLiteral r14, 7
-   3   stmt 1  IntegerBinary Multiply r15 <- r13, r14 else -> 5
+initializer Arithmetic initializer (args 0, registers 18)
+   0   stmt 0  InitializeSuperclass r14 <- steps 1 #new () @0
+   1   stmt 1  LoadLiteral r14, 6
+   2   stmt 1  LoadLiteral r15, 7
+   3   stmt 1  IntegerBinary Multiply r16 <- r14, r15 else -> 5
    4   stmt 1  Jump -> 6
-   5   stmt 1  SendPublic r15 <- r13 #* (r14) @1
-   6   stmt 1  InitSlot own 0 <- r15
-   7        -  LoadSelf r16
-   8        -  ImplicitReturn r16
+   5   stmt 1  SendPublic r16 <- r14 #* (r15) @1
+   6   stmt 1  InitSlot own 0 <- r16
+   7        -  LoadSelf r17
+   8        -  ImplicitReturn r17
 
-initializer Arithmetic initializer, own part (args 0, registers 17)
-   0   stmt 0  LoadLiteral r13, 6
-   1   stmt 0  LoadLiteral r14, 7
-   2   stmt 0  IntegerBinary Multiply r15 <- r13, r14 else -> 4
+initializer Arithmetic initializer, own part (args 0, registers 18)
+   0   stmt 0  LoadLiteral r14, 6
+   1   stmt 0  LoadLiteral r15, 7
+   2   stmt 0  IntegerBinary Multiply r16 <- r14, r15 else -> 4
    3   stmt 0  Jump -> 5
-   4   stmt 0  SendPublic r15 <- r13 #* (r14) @0
-   5   stmt 0  InitSlot own 0 <- r15
-   6        -  LoadSelf r16
-   7        -  ImplicitReturn r16
+   4   stmt 0  SendPublic r16 <- r14 #* (r15) @0
+   5   stmt 0  InitSlot own 0 <- r16
+   6        -  LoadSelf r17
+   7        -  ImplicitReturn r17
 
-method Arithmetic factory new (args 0, registers 15)
-   0   stmt 0  AllocateInstance r13
-   1   stmt 0  InitializeInstance r14 <- r13 (arguments) @0
-   2   stmt 0  CompleteInstance r13
-   3   stmt 0  Return r13
+method Arithmetic factory new (args 0, registers 16)
+   0   stmt 0  AllocateInstance r14
+   1   stmt 0  InitializeInstance r15 <- r14 (arguments) @0
+   2   stmt 0  CompleteInstance r14
+   3   stmt 0  Return r14

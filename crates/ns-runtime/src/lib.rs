@@ -19,6 +19,11 @@
 //! applications, and the source-free image format.
 //! See `docs/design/` -- start at its `README.md`.
 
+// A test includes `ns-cli`'s `src/target_runner.rs`, which names this crate
+// as its other users do.
+#[cfg(all(test, debug_assertions))]
+extern crate self as ns_runtime;
+
 mod arbitrary_integer;
 pub mod builtins;
 pub mod bytecode;
@@ -40,6 +45,7 @@ pub mod resolver;
 pub mod shipped_code;
 #[cfg(test)]
 mod spec_tables;
+mod stress;
 pub mod symbol;
 pub mod tool_names;
 pub(crate) mod trace;
@@ -114,15 +120,16 @@ pub use interpreter::{
     CacheStatistics, CachedTarget, CachedTargetKind, CallSiteCell, CallSiteState, HostError,
     HostResult, HostSignal, Interpreter, MethodSide, Mutator,
 };
-pub use jit::JitStatistics;
 #[doc(hidden)]
 pub use jit::LAST_VERSION;
+pub use jit::{EntryCounts, HAS_A_JIT, JitStatistics};
 pub use mixin::{DispatchId, DispatchIds, Mixin, MixinApplication};
 /// The record of what a test's process reaches (`ns_memory::reach`),
 /// re-exported so that the crates above the runtime record their own
 /// platform-dependent code without depending on the memory layer.
 pub use ns_memory::reach;
 pub use resolver::{resolve, resolve_for_editor, root_class_is_value};
+pub use stress::{StressMode, stress_variables_refusal};
 pub use symbol::Symbol;
 pub use trace_events::{
     Printing, TraceCategories, TraceCategory, TraceEvent, TraceEventKind, TraceFilter,

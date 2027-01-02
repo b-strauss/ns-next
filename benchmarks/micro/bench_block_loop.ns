@@ -1,7 +1,11 @@
-/// A long loop that makes a block every turn and keeps it: the block
-/// escapes into a slot, so that the loop's frame is reified from its first
-/// turn and runs its body's optimized code only through the copy's
-/// optimized twin.
+/// A long loop that makes a block at every turn and keeps it in a slot, and
+/// calls a short method. The block outlives the turn, so that the loop's frame
+/// becomes an object at the first one and the loop goes on in the optimized code
+/// made for such a frame, which allocates every block and takes the method in.
+/// The blocks are never called but for the last. A slowdown means that making a
+/// block over the running frame or storing it became dearer, or that a frame
+/// that is an object is kept out of optimized code. `bench_kept_block` calls its
+/// blocks too.
 class BenchBlockLoop = Object new (
   |
     last.

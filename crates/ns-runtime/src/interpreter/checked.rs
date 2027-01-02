@@ -54,11 +54,11 @@ use std::rc::Rc;
 use crate::builtins::effect::{Effect, Written};
 use crate::builtins::primitive::{MirrorPrimitive, Primitive, mirror_entry};
 use crate::debugger::evaluation::SIDE_EFFECT;
+use crate::heap::walk::ScopeCursor;
 use crate::heap::{ActivationReference, AllocationMarks, FrameReference, ObjectReference};
 use crate::interpreter::future::FutureState;
 use crate::interpreter::locals::outer_frame_written;
 use crate::interpreter::nested::would_make;
-use crate::interpreter::unwind::WalkedActivation;
 use crate::interpreter::{Mutator, Signal};
 use crate::mixin::Mixin;
 use crate::types::*;
@@ -235,7 +235,7 @@ fn frame_is_the_evaluations<'gc>(
 /// Exact in both directions, however the frame is reached -- a block
 /// whose home is suspended included: the running activations of a run,
 /// live and suspended alike, form one chain of senders from the top
-/// (`WalkedActivation::sender`). A resumed activation returns to its
+/// (`ScopeCursor::sender`). A resumed activation returns to its
 /// suspended sender, and each suspended frame names the frame it returns
 /// to, down to the run's floor (`Heap::suspend_activations`), which lies
 /// below the evaluation's base, since the evaluation runs within the run
@@ -249,9 +249,9 @@ fn frame_is_the_evaluations<'gc>(
 /// program's stack.
 fn lies_above_the_base<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> bool {
     let heap = &mutator.heap;
-    let mut walked = heap.top_activation().map(WalkedActivation::Live);
+    let mut walked = ScopeCursor::innermost(heap);
     while let Some(activation) = walked {
-        if activation.is_activation_of(heap, frame) {
+        if activation.is_scope_of(heap, frame) {
             return true;
         }
         if activation.is_evaluation_base(heap) {

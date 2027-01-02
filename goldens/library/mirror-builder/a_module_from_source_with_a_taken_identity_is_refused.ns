@@ -53,5 +53,8 @@ class AModuleFromSourceWithATakenIdentityIsRefused = Object new () ()') install.
         show: ' ';
         print: second declaration;
         newLine.
+    /// The read that keeps `first`, and so the module it declared, until
+    /// the second install was refused.
+    first isNil.
   )
 )

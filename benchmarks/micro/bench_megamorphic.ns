@@ -1,3 +1,9 @@
+/// Fifty thousand sends of one selector from one place to objects of five
+/// classes in turn, one class more than an inline cache tells apart. The loop is
+/// optimized, but this send is not taken into it: each goes through a stub that
+/// looks the method up by the receiver's class, and calls it. A slowdown that
+/// `bench_send` does not show means that this lookup or the call behind it
+/// became dearer.
 class BenchMegamorphic = Object new (
   |
     n ::= 0.

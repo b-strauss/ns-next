@@ -13,6 +13,8 @@
 
 use std::path::{Path, PathBuf};
 
+use ns_runtime::StressMode;
+
 #[path = "../../src/target_runner.rs"]
 pub mod target_runner;
 
@@ -100,6 +102,7 @@ pub fn benchmark_runs() -> Vec<BenchmarkRun> {
                     arguments: vec![name],
                     reaches_a_table_limit: None,
                     rules: Vec::new(),
+                    stress_modes: Vec::new(),
                 },
             });
         }
@@ -394,6 +397,86 @@ pub struct Expectation {
     /// and read by `cargo xtask spec`; nothing reads them at run time.
     #[serde(default)]
     pub rules: Vec<String>,
+    /// The stress modes the golden is written for, on one line: a debug
+    /// build's default suite runs it once more for each entry
+    /// (`run_goldens`, `golden::stress::<entry>::<name>`), against this same
+    /// outcome.
+    #[serde(default, deserialize_with = "entries_of_stress_modes")]
+    pub stress_modes: Vec<StressEntry>,
+}
+
+/// The entries of a `stress_modes` that is written: one that names none is
+/// refused, since the golden would lose its run unseen.
+fn entries_of_stress_modes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<StressEntry>, D::Error> {
+    let entries: Vec<StressEntry> = serde::Deserialize::deserialize(deserializer)?;
+    if entries.is_empty() {
+        return Err(serde::de::Error::custom(
+            "`stress_modes` is empty: a golden written for no mode leaves it out",
+        ));
+    }
+    Ok(entries)
+}
+
+/// An entry of a golden's `stress_modes`: a mode, or several joined by `+`,
+/// all on at once.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub struct StressEntry {
+    pub modes: Vec<StressMode>,
+}
+
+impl StressEntry {
+    /// The entry as the `.toml` writes it and its trial's name holds it.
+    pub fn name(&self) -> String {
+        let names: Vec<&str> = self.modes.iter().map(|mode| mode.name()).collect();
+        names.join("+")
+    }
+
+    /// Whether both entries switch on the same modes, in whichever order, what
+    /// a mode implies included.
+    fn is_the_run_of(&self, other: &StressEntry) -> bool {
+        StressMode::ALL
+            .into_iter()
+            .all(|mode| self.switches_on(mode) == other.switches_on(mode))
+    }
+
+    fn switches_on(&self, mode: StressMode) -> bool {
+        self.modes.contains(&mode)
+            || (mode == StressMode::OptimizeEarly
+                && self
+                    .modes
+                    .iter()
+                    .any(|named| named.implies_optimize_early()))
+    }
+}
+
+impl TryFrom<String> for StressEntry {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<StressEntry, String> {
+        if text.trim().is_empty() {
+            return Err("an entry of `stress_modes` is empty: it names no mode".to_string());
+        }
+        let mut modes = Vec::new();
+        for name in text.split('+') {
+            let Some(mode) = StressMode::ALL.into_iter().find(|mode| mode.name() == name) else {
+                let known: Vec<&str> = StressMode::ALL.iter().map(|mode| mode.name()).collect();
+                return Err(format!(
+                    "`{name}` in the entry `{text}` of `stress_modes` is no stress mode; they are {}",
+                    known.join(", ")
+                ));
+            };
+            if modes.contains(&mode) {
+                return Err(format!(
+                    "the entry `{text}` of `stress_modes` names {name} twice"
+                ));
+            }
+            modes.push(mode);
+        }
+        Ok(StressEntry { modes })
+    }
 }
 
 impl Expectation {
@@ -448,6 +531,16 @@ pub fn expectation_of(source: &Path) -> Expectation {
             path.display()
         );
     }
+    for (index, entry) in recorded.stress_modes.iter().enumerate() {
+        assert!(
+            !recorded.stress_modes[..index]
+                .iter()
+                .any(|earlier| earlier.is_the_run_of(entry)),
+            "{}: the entry `{}` of `stress_modes` is the run of an entry before it",
+            path.display(),
+            entry.name()
+        );
+    }
     Expectation {
         status: recorded.status,
         stdout: recorded.stdout.replace("\r\n", "\n"),
@@ -456,6 +549,7 @@ pub fn expectation_of(source: &Path) -> Expectation {
         arguments: recorded.arguments,
         reaches_a_table_limit: recorded.reaches_a_table_limit,
         rules: recorded.rules,
+        stress_modes: recorded.stress_modes,
     }
 }
 
@@ -605,13 +699,40 @@ pub fn ns_next(arguments: &[&std::ffi::OsStr]) -> (bool, String, String) {
 /// it, and a program's stderr that ends without a newline is fused with
 /// it, which leaves the program's part in place.
 pub fn take_collector_statistics(output: &mut std::process::Output) -> Option<String> {
+    take_statistics(output, "collector: ", " table collections")
+}
+
+/// Removes `--stress-statistics`'s line from `output`'s stderr as
+/// `take_collector_statistics` does its own, and answers it.
+pub fn take_stress_statistics(output: &mut std::process::Output) -> Option<String> {
+    take_statistics(output, "stress: ", " times")
+}
+
+/// Removes the line `output`'s stderr begins with where the JIT is off though
+/// it was wanted, which says nothing of the program.
+pub fn take_jit_warning(output: &mut std::process::Output) {
+    if output.stderr.starts_with(b"warning: the JIT is off") {
+        let end = output.stderr.iter().position(|byte| *byte == b'\n');
+        output
+            .stderr
+            .drain(..end.map_or(output.stderr.len(), |end| end + 1));
+    }
+}
+
+/// Removes the last line of `output`'s stderr that starts with `beginning`
+/// and ends with `end`, and answers it.
+fn take_statistics(
+    output: &mut std::process::Output,
+    beginning: &str,
+    end: &str,
+) -> Option<String> {
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     let start = stderr
-        .match_indices("collector: ")
+        .match_indices(beginning)
         .map(|(start, _)| start)
         .filter(|start| {
             let line = stderr[*start..].lines().next().unwrap_or_default();
-            line.ends_with(" table collections")
+            line.ends_with(end)
         })
         .last()?;
     let line_end = stderr[start..]

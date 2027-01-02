@@ -6,6 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-21
 origin: "Found by the final review of `feature/newspeaknext-syntax`, 2026-12-21; older than the branch, filed at the user's word"
+related: [453]
 ---
 
 ### What to do

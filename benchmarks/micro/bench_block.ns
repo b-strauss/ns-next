@@ -1,3 +1,10 @@
+/// Fifty thousand calls of a method that makes a block, calls it once and reads
+/// the variable the block has assigned. The optimized code takes the method and
+/// the block into the loop and makes no object of the block; the variable the
+/// two share stays an object, one allocated at every turn. A slowdown means that
+/// the block is made after all, or that the shared variable or the slots the
+/// loop counts in became dearer. `bench_assigning_block` has the block in the
+/// loop itself.
 class BenchBlock = Object new (
   |
     n ::= 0.

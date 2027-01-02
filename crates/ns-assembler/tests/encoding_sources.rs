@@ -327,9 +327,21 @@ const FRAME_POINTER: u32 = 29;
     assert_eq!(violations("aarch64.rs", "aarch64", &document_root).len(), 1);
 }
 
+/// A directory below the system's temporary directory, removed when it is
+/// dropped, by a failing test's unwinding too.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn an_encoder_split_into_a_directory_is_checked_too() {
-    let root = std::env::temp_dir().join(format!("ns-assembler-sources-{}", std::process::id()));
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("ns-assembler-sources-{}", std::process::id())));
+    let root = &scratch.0;
     let directory = root.join("aarch64");
     std::fs::create_dir_all(&directory).expect("a temporary directory");
     std::fs::write(root.join("lib.rs"), "const IGNORED: u8 = 0x12;\n").expect("lib.rs");
@@ -338,8 +350,7 @@ fn an_encoder_split_into_a_directory_is_checked_too() {
         "const NO_SOURCE: u32 = 0x1400_0000;\n",
     )
     .expect("branches.rs");
-    let found = violations_in(&root);
-    std::fs::remove_dir_all(&root).expect("cleanup");
+    let found = violations_in(root);
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].contains("branches.rs:1"), "{found:#?}");
 }

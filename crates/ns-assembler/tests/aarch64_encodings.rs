@@ -13,8 +13,8 @@
 
 use ns_assembler::{
     Aarch64, Assembled, Assembler, AssemblyError, BranchForm, BranchKind, Condition, Encoder,
-    FloatArithmetic, FloatRegister, Label, LabelReference, Memory, Register, Rounding, Width,
-    aarch64,
+    FloatArithmetic, FloatRegister, Label, LabelReference, Memory, Register, Rewritable, Rounding,
+    Width, aarch64,
 };
 use yaxpeax_arch::{Decoder, U8Reader};
 use yaxpeax_arm::armv8::a64::{InstDecoder, Instruction};
@@ -1380,8 +1380,45 @@ fn a_call_saves_and_a_return_restores_the_link_register() {
             format!("br {register}")
         );
     }
-    assert_eq!(text(Assembler::enter_called), "str x30, [sp, #-0x10]!");
-    assert_eq!(text(Assembler::return_), "ldr x30, [sp], #0x10\nret");
+    let place = Memory {
+        base: aarch64::X19,
+        displacement: -24,
+    };
+    assert_eq!(
+        text(|assembler| assembler.enter_called(place)),
+        "stur x30, [x19, #-0x18]"
+    );
+    assert_eq!(
+        text(|assembler| assembler.restore_return_address(place)),
+        "ldur x30, [x19, #-0x18]"
+    );
+    assert_eq!(text(Assembler::return_), "ret");
+    for target in allowed() {
+        assert_eq!(
+            text(|assembler| assembler.load_return_address(target)),
+            format!("mov {}, x30", name(target))
+        );
+    }
+}
+
+/// An address is computed by `add` and `sub`, which keep the flags, into a
+/// register or the stack pointer.
+#[test]
+fn an_address_is_an_add_that_keeps_the_flags() {
+    let address_of = |target, displacement| {
+        text(|assembler| {
+            assembler.load_address(
+                target,
+                Memory {
+                    base: aarch64::X19,
+                    displacement,
+                },
+            );
+        })
+    };
+    assert_eq!(address_of(aarch64::X0, 16), "add x0, x19, #0x10");
+    assert_eq!(address_of(aarch64::X0, -16), "sub x0, x19, #0x10");
+    assert_eq!(address_of(aarch64::SP, -16), "sub sp, x19, #0x10");
 }
 
 #[test]
@@ -1399,34 +1436,53 @@ fn a_push_and_a_pop_move_the_stack_pointer_by_a_slot() {
     }
 }
 
+/// The word at the stack pointer.
+const STACK_WORD: Memory = Memory {
+    base: aarch64::SP,
+    displacement: 0,
+};
+
+/// A save that takes several instructions is skipped whole.
 #[test]
-fn a_jump_into_a_called_address_skips_its_save() {
-    // The save is one instruction, the four bytes the jump skips.
-    assert_eq!(bytes(Assembler::enter_called).len(), 4);
-    for target in allowed() {
-        assert_eq!(
-            text(|assembler| assembler.jump_into_called(target)),
-            format!("add x16, {}, #0x4\nbr x16", name(target))
-        );
+fn a_call_into_a_body_skips_a_save_far_from_its_base() {
+    let far = Memory {
+        base: aarch64::X19,
+        displacement: -0x12_3458,
+    };
+    let saved = bytes(|assembler| assembler.enter_called(far)).len();
+    assert!(saved > 4, "the place is far");
+    let mut assembler = Assembler::<Aarch64>::new();
+    let after = assembler.label();
+    assembler.call_unentered(aarch64::X0, far);
+    assembler.bind(after);
+    assembler.return_();
+    match assembler.finish() {
+        Ok(assembled) => assert_eq!(
+            assembled.label_offsets[after.index()],
+            u32::try_from(saved + 12).ok()
+        ),
+        Err(error) => panic!("assembly failed: {error}"),
     }
+    let text = text(|assembler| assembler.call_unentered(aarch64::X0, far));
+    assert!(
+        text.starts_with(&format!("bl $+0x8\nb $+{:#x}\n", saved + 8)),
+        "{text}"
+    );
 }
 
 #[test]
 fn a_call_into_a_body_saves_the_return_address_itself() {
     for target in allowed() {
         assert_eq!(
-            text(|assembler| assembler.call_unentered(target)),
-            format!(
-                "bl $+0x8\nb $+0xc\nstr x30, [sp, #-0x10]!\nbr {}",
-                name(target)
-            )
+            text(|assembler| assembler.call_unentered(target, STACK_WORD)),
+            format!("bl $+0x8\nb $+0xc\nstr x30, [sp]\nbr {}", name(target))
         );
     }
     // The callee's `ret` lands on the `b`, which goes on at the operation
     // after the call, 16 bytes past its start.
     let mut assembler = Assembler::<Aarch64>::new();
     let after = assembler.label();
-    assembler.call_unentered(aarch64::X0);
+    assembler.call_unentered(aarch64::X0, STACK_WORD);
     assembler.bind(after);
     assembler.return_();
     match assembler.finish() {
@@ -1438,19 +1494,13 @@ fn a_call_into_a_body_saves_the_return_address_itself() {
 #[test]
 #[should_panic(expected = "reserved")]
 fn a_call_into_a_body_through_a_scratch_register_is_refused() {
-    text(|assembler| assembler.call_unentered(aarch64::X16));
+    text(|assembler| assembler.call_unentered(aarch64::X16, STACK_WORD));
 }
 
 #[test]
 #[should_panic(expected = "stack pointer")]
 fn a_call_into_a_body_through_the_stack_pointer_is_refused() {
-    text(|assembler| assembler.call_unentered(aarch64::SP));
-}
-
-#[test]
-#[should_panic(expected = "stack pointer")]
-fn a_jump_into_a_body_through_the_stack_pointer_is_refused() {
-    text(|assembler| assembler.jump_into_called(aarch64::SP));
+    text(|assembler| assembler.call_unentered(aarch64::SP, STACK_WORD));
 }
 
 #[test]
@@ -1810,4 +1860,136 @@ fn the_stops_are_undefined_instructions() {
 #[should_panic(expected = "multiple of 4")]
 fn a_stop_fill_of_part_of_an_instruction_is_refused() {
     Aarch64.fill_with_stops(6, &mut Vec::new());
+}
+
+/// The offsets and values at the edges of each architecture's forms.
+const REWRITABLE_NUMBERS: [u32; 10] = [
+    0,
+    1,
+    0xFFF,
+    0x1000,
+    0xFFFF,
+    0x1_0000,
+    0xFF_FFFF,
+    0x100_0000,
+    0x1234_5678,
+    0x7FFF_FFFF,
+];
+
+/// Two adds hold an offset below 2^24, whichever of its halves is zero;
+/// any other takes the scratch register.
+#[test]
+fn a_rewritable_add_has_two_adds_or_the_scratch_register() {
+    for target in allowed() {
+        for base in allowed() {
+            for offset in REWRITABLE_NUMBERS {
+                let code = bytes(|assembler| assembler.add_rewritable(target, base, offset));
+                assert_eq!(
+                    Aarch64.rewritable_value(Rewritable::Add, &code),
+                    Some(offset)
+                );
+                let (target, base) = (name(target), name(base));
+                let lines = if offset < 1 << 24 {
+                    format!(
+                        "add {target}, {base}, #{:#x}, lsl #12\nadd {target}, {target}, #{:#x}",
+                        offset >> 12,
+                        offset & 0xFFF
+                    )
+                } else {
+                    format!(
+                        "mov x16, #{:#x}\nmovk x16, #{:#x}, lsl #16\nadd {target}, {base}, x16",
+                        offset & 0xFFFF,
+                        offset >> 16
+                    )
+                };
+                assert_eq!(disassemble(&code), lines);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rewritable_move_has_two_halfwords_of_any_value() {
+    for target in allowed() {
+        for value in REWRITABLE_NUMBERS.into_iter().chain([u32::MAX]) {
+            let code = bytes(|assembler| assembler.move_rewritable(target, value));
+            assert_eq!(
+                Aarch64.rewritable_value(Rewritable::Move, &code),
+                Some(value)
+            );
+            let target = name(target);
+            assert_eq!(
+                disassemble(&code),
+                format!(
+                    "mov {target}, #{:#x}\nmovk {target}, #{:#x}, lsl #16",
+                    value & 0xFFFF,
+                    value >> 16
+                )
+            );
+        }
+    }
+}
+
+/// An operation holds every number at most the one it was assembled with,
+/// in its own form, and what follows it stays.
+#[test]
+fn a_rewritten_operation_holds_the_new_number_in_its_own_length() {
+    for old in REWRITABLE_NUMBERS {
+        for new in REWRITABLE_NUMBERS {
+            let add = |offset| {
+                bytes(|assembler| {
+                    assembler.add_rewritable(aarch64::X3, aarch64::X3, offset);
+                    assembler.add_immediate(aarch64::X0, 1);
+                })
+            };
+            let mut code = add(old);
+            let before = code.clone();
+            let fits = old >= 1 << 24 || new < 1 << 24;
+            assert!(fits || new > old);
+            assert_eq!(Aarch64.rewrite(Rewritable::Add, &mut code, new), fits);
+            if fits {
+                assert_eq!(
+                    Aarch64.rewritable_value(Rewritable::Add, &code),
+                    Some(new),
+                    "{old:#x} to {new:#x}"
+                );
+                assert_eq!(code.len(), before.len());
+                assert_eq!(code[code.len() - 4..], before[before.len() - 4..]);
+            } else {
+                assert_eq!(code, before);
+            }
+            let moved = |value| bytes(|assembler| assembler.move_rewritable(aarch64::X9, value));
+            let mut code = moved(old);
+            assert!(Aarch64.rewrite(Rewritable::Move, &mut code, new));
+            assert_eq!(code, moved(new), "{old:#x} to {new:#x}");
+        }
+    }
+}
+
+#[test]
+fn no_other_operation_is_taken_for_a_rewritable_one() {
+    let memory = Memory {
+        base: aarch64::X1,
+        displacement: 8,
+    };
+    let add =
+        |offset| bytes(|assembler| assembler.add_rewritable(aarch64::X0, aarch64::X1, offset));
+    let others = [
+        bytes(|assembler| assembler.load(Width::Word64, aarch64::X0, memory)),
+        bytes(|assembler| {
+            assembler.load_address(aarch64::X0, memory);
+            assembler.load_address(aarch64::X0, memory);
+        }),
+        bytes(|assembler| assembler.move_immediate(aarch64::X0, 7)),
+        Vec::new(),
+        add(5)[..4].to_vec(),
+        add(1 << 24)[..8].to_vec(),
+    ];
+    for mut code in others {
+        let before = code.clone();
+        assert_eq!(Aarch64.rewritable_value(Rewritable::Add, &code), None);
+        assert!(!Aarch64.rewrite(Rewritable::Add, &mut code, 0));
+        assert_eq!(code, before);
+    }
+    assert_eq!(Aarch64.rewritable_value(Rewritable::Move, &add(5)), None);
 }

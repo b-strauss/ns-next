@@ -1,0 +1,32 @@
+/// A loop that makes a block at every turn, keeps it in a slot and calls it
+/// from there, so that the block is an object each time. A slowdown means
+/// that allocating a block, storing it or calling one the compiler does not
+/// see became dearer.
+class BenchKeptBlock = Object new (
+  |
+    kept ::= nil.
+  |
+) (
+  looping: limit = (
+    |
+      index ::= 0.
+      total ::= 0.
+    |
+    [index < limit] whileTrue: [
+      kept:: [:value | value + index].
+      total:: total + (kept value: 0).
+      index:: index + 1.
+    ].
+    ^total.
+  )
+
+  public main: platform args: arguments = (
+    |
+      sum ::= 0.
+    |
+    sum:: looping: 5000000.
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)

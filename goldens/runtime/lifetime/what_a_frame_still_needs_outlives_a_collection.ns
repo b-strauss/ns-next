@@ -1,0 +1,77 @@
+/// What a collection may not take although nothing names it any more: the
+/// receiver of a method that runs, which a debugger and `self` can always
+/// name; a value a running block captured, which the block keeps until it
+/// returns, past its own last read; and the value of an assignment through
+/// a setter method, whose argument the setter needs no more while the
+/// statement that assigned still reads it. Each object is held weakly by a
+/// WeakArray and by nothing else, and each question is asked fifty times,
+/// so that a method the tiers compile answers it as well.
+class WhatAFrameStillNeedsOutlivesACollection = Object new () (
+  class Holder in: heldBy with: collector = (
+    |
+      weak = heldBy.
+      kernel = collector.
+    |
+  ) (
+    /// Whether the value of an assignment lives through a collection the
+    /// setter it is made through asks for after its last use of it.
+    public assignedValueLives = (
+      ^(kept:: Object new) == (weak at: 1).
+    )
+
+    kept: value = (
+      weak at: 1 put: value.
+      kernel garbageCollect.
+    )
+
+    /// Whether the receiver lives through a collection this method asks
+    /// for after its last use of `self`.
+    public livesThroughItsOwnMethod = (
+      |
+        slots = weak.
+        collecting = kernel.
+      |
+      slots at: 1 put: self.
+      collecting garbageCollect.
+      ^(slots at: 1) isNil not.
+    )
+  )
+
+  /// Whether a value a block captured lives until the block returns.
+  capturedIn: weak kernel: kernel = (
+    |
+      object = Object new.
+      block = [
+        weak at: 1 put: object.
+        kernel garbageCollect.
+        (weak at: 1) isNil not.
+      ].
+    |
+    ^block value.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      weak = kernel WeakArray new: 1.
+      receivers ::= 0.
+      captured ::= 0.
+      assigned ::= 0.
+    |
+    1 to: 50 do: [:round |
+      (Holder in: weak with: kernel) livesThroughItsOwnMethod ifTrue: [receivers:: receivers + 1].
+      (self capturedIn: weak kernel: kernel) ifTrue: [captured:: captured + 1].
+      (Holder in: weak with: kernel) assignedValueLives ifTrue: [assigned:: assigned + 1].
+    ].
+    transcript
+        show: 'receivers: ' , receivers printString;
+        newLine.
+    transcript
+        show: 'captured values: ' , captured printString;
+        newLine.
+    transcript
+        show: 'assigned values: ' , assigned printString;
+        newLine.
+  )
+)

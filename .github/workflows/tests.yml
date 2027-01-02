@@ -1,33 +1,41 @@
-# Runs the commit gate (`cargo xtask gates commit`; CLAUDE.md, "The
-# gates") on Linux x64, Windows x64 and macOS on Apple silicon at every push
-# to master and every pull request -- the last the one place the AArch64
-# JIT runs natively rather than under QEMU -- and, on a pull request that
-# changes the runtime or the plugin, the end-of-batch gates the
-# development machine ran before (decided with the user on 2026-11-30):
+# Runs the commit gate, of which the development machine runs what a commit
+# can break (CLAUDE.md, "The gates"): the whole on Linux x64 (`cargo xtask
+# gates commit-full`), and what can differ there (`commit-platform`) on Linux
+# on AArch64, where the AArch64 JIT runs natively, and Windows x64, at every
+# push to master and every pull request. Each platform builds the suites once
+# into a nextest archive (`archive.yml`), and its gate's two halves, the front
+# end's and the runtime's, run from it at once (`commit-gate.yml`; decided with
+# the user on 2026-12-28)
+# -- on macOS on Apple silicon only by hand, since GitHub's macOS runners
+# were too often not to be had (decided with the user on 2026-12-26) --
+# and, on a pull request that changes the runtime or the plugin, the
+# end-of-batch gates the development machine ran before (decided with the
+# user on 2026-11-30):
 #
 # - `changes` says which: a changed path under `.github/runtime-paths.txt`'s
 #   prefixes is the runtime, one under `editors/jetbrains/` the plugin.
-# - The runtime's: the suites built once into a nextest archive
-#   (`archive.yml`), then from it each stress mode a job -- its suite
-#   under the optimized lowering only (`stress-optimized`; the nightly
-#   `stress.yml` runs both lowerings), run-corpus under both -- and the
-#   image round trips, the cache contention and the benchmark programs;
-#   the release checks and the codegen budgets build profiles of their
-#   own. All on Linux: none of them depends on the
-#   host, and the commit gate runs the platform-dependent code on all three.
+# - The runtime's: from Linux x64's archive, the one its commit gate runs
+#   from, each of the seven stress runs a job, thinly paced from a constant seed (`stress`; the nightly `stress.yml`
+#   paces them densely from a fresh one), and the image round trips, the
+#   cache contention and the benchmark programs;
+#   the release checks, in two jobs, and the codegen budgets build profiles
+#   of their own. All on Linux x64: none of them depends on the
+#   host, and the commit gate runs the platform-dependent code on each.
 # - The plugin's: its verification against several IDEs.
 #
 # A push to master runs the commit gate and the release checks and codegen
 # budgets, the last two so that their builds are cached on master; a run
-# by hand runs the commit gate alone; the pull request ran the rest on the
+# by hand runs the commit gate alone, on the runner its input `os` names
+# (`gh workflow run tests.yml --ref <branch> -f os=macos-latest`) or on all
+# four; the pull request ran the rest on the
 # same tree, and the nightly stress runs cover master. Every cache is
 # saved on master only and only read on a pull request (decided with the
 # user on 2026-11-30): the repository's caches are held to 10 GB, the
 # least recently used evicted first, and a pull request's copies of what
 # master holds pushed master's own entries out. Each xtask step is a step of its own (`--only`), so that
-# the log shows each one's time and outcome. Each timeout is three times
-# or more the job's length measured on PR #14 (2026-11-30;
-# `docs/design/README.md`, "The gates in the CI", has the lengths).
+# the log shows each one's time and outcome. Each timeout is about three times
+# the job's length (`docs/design/README.md`, "The gates in the CI", has the
+# lengths).
 
 name: Tests
 
@@ -40,6 +48,12 @@ on:
     paths-ignore:
       - "**/*.md"
   workflow_dispatch:
+    inputs:
+      os:
+        description: The runner the commit gate runs on.
+        type: choice
+        default: macos-latest
+        options: [macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-latest, all]
 
 # Debug builds here carry line tables only, not the full debug info a
 # developer's debugger reads: measured on PR #14 (2026-11-30), it takes a
@@ -63,153 +77,82 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  commit-gate:
-    name: commit gate (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
+  # Each platform's build, which writes the suites into a nextest archive, and
+  # its commit gate, which runs from it in two jobs. A pair of jobs a platform
+  # rather than a matrix over them, because a matrix leg cannot wait for its own
+  # platform's archive alone. On master the build is what is saved into the
+  # caches. A gate runs whatever became of its archive, and fails without one:
+  # skipped, it would count as passed.
+  # Linux x64's one build, from which the stress runs, the image round trips,
+  # the cache contention and the benchmark programs run too.
+  archive-linux:
+    name: archive
+    if: ${{ github.event_name != 'workflow_dispatch' || contains(fromJSON('["all", "ubuntu-latest"]'), inputs.os) }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: ubuntu-latest
+      save: ${{ github.ref == 'refs/heads/master' }}
 
-      # rust-toolchain.toml pins the toolchain; rustup installs it here.
-      - name: Install the pinned toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+  commit-gate-linux:
+    name: commit gate
+    needs: archive-linux
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all", "ubuntu-latest"]'), inputs.os)) }}
+    uses: ./.github/workflows/commit-gate.yml
+    with:
+      os: ubuntu-latest
+      built: ${{ needs.archive-linux.result }}
 
-      # Saved on master only, after a failing job too, so that a gate that
-      # finds something does not cost the next run its whole build. The
-      # archive (`archive.yml`) restores the same build by its shared key.
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: debug-build
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+  archive-linux-arm:
+    name: archive
+    if: ${{ github.event_name != 'workflow_dispatch' || contains(fromJSON('["all", "ubuntu-24.04-arm"]'), inputs.os) }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: ubuntu-24.04-arm
+      save: ${{ github.ref == 'refs/heads/master' }}
 
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+  commit-gate-linux-arm:
+    name: commit gate
+    needs: archive-linux-arm
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all", "ubuntu-24.04-arm"]'), inputs.os)) }}
+    uses: ./.github/workflows/commit-gate.yml
+    with:
+      os: ubuntu-24.04-arm
+      built: ${{ needs.archive-linux-arm.result }}
 
-      # Only Linux renders the specification's book (the step
-      # "Specification" below), so only Linux installs mdBook: on Windows its
-      # archive is a zip, which the action unpacks with an `unzip` the
-      # runner image no longer carries (2026-12-09).
-      - uses: taiki-e/install-action@v2
-        if: ${{ runner.os == 'Linux' }}
-        with:
-          tool: mdbook@0.5.4
+  archive-windows:
+    name: archive
+    if: ${{ github.event_name != 'workflow_dispatch' || contains(fromJSON('["all", "windows-latest"]'), inputs.os) }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: windows-latest
+      save: ${{ github.ref == 'refs/heads/master' }}
 
-      # The plugin's Gradle build asks for a JDK 21 toolchain.
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
+  commit-gate-windows:
+    name: commit gate
+    needs: archive-windows
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || contains(fromJSON('["all", "windows-latest"]'), inputs.os)) }}
+    uses: ./.github/workflows/commit-gate.yml
+    with:
+      os: windows-latest
+      built: ${{ needs.archive-windows.result }}
 
-      # v5, not v6, decided with the user on 2026-12-01: v6's default
-      # caching is a proprietary component under Gradle's Terms of Use, and
-      # its MIT alternative (`cache-provider: basic`) keys one entry on the
-      # build files alone, so the plugin's test results would stop coming
-      # from the cache once the runtime changed; v5 is MIT and caches as v6's
-      # proprietary one does. Once v5 is no longer maintained: v6's basic
-      # provider beside an `actions/cache` of Gradle's build cache per commit.
-      - uses: gradle/actions/setup-gradle@v5
+  # By hand only.
+  archive-macos:
+    name: archive
+    if: ${{ github.event_name == 'workflow_dispatch' && contains(fromJSON('["all", "macos-latest"]'), inputs.os) }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: macos-latest
+      save: ${{ github.ref == 'refs/heads/master' }}
 
-      # The tests' scratch directory (CARGO_TARGET_TMPDIR) comes back from
-      # the cache pruned to half-written state -- a directory of shipped
-      # sources without its fingerprint file -- which a test must never
-      # inherit.
-      - name: Clear the tests' scratch directory
-        shell: bash
-        run: rm -rf target/tmp
-
-      # The embedded shipped code (gitignored), keyed by what its code
-      # fingerprint covers (`shipped_code/fingerprint.rs`). Restored before
-      # the first build, so that `build.rs` embeds it at once rather than in
-      # a second build of the runtime once the gate wrote it; one that does
-      # not match is written anew, as the gate checks its fingerprint.
-      - name: Restore the shipped code
-        id: shipped-code
-        uses: actions/cache/restore@v6
-        with:
-          path: crates/ns-runtime/core-library/shipped-code.bin
-          key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
-
-      # `cargo xtask` builds the tasks, and the runtime they depend on, with
-      # `--quiet`; built here first, that build shows its progress.
-      - name: Build the tasks
-        id: build
-        run: cargo build --package xtask
-
-      # The commit group one step at a time (`--only`), each a check of its
-      # own on the pull request; the group stays defined once, in xtask.
-      # Formatting, the specification's book, the issues and the corpus's parse ask
-      # the platform nothing, so they run on Linux alone; the lint, the
-      # suite, the doctests and the plugin's tests run on all three, since
-      # each compiles or runs code a platform decides (the memory layer,
-      # the JIT, starting a process).
-      # Every call but formatting runs the shipped-code step first, at once
-      # when current.
-      # Each step runs however the ones before it ended, once the tasks are
-      # built, so that a run reports every check, not only the first failure.
-      - name: Format
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
-        run: cargo xtask gates commit --only format
-
-      # Formatting rewrites the sources in place; a diff means a commit
-      # that was not formatted.
-      - name: Sources are formatted
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
-        run: git diff --exit-code
-
-      - name: Shipped code
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only "shipped code"
-
-      - name: Save the shipped code
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.shipped-code.outputs.cache-hit != 'true' && hashFiles('crates/ns-runtime/core-library/shipped-code.bin') != '' }}
-        uses: actions/cache/save@v6
-        with:
-          path: crates/ns-runtime/core-library/shipped-code.bin
-          key: ${{ steps.shipped-code.outputs.cache-primary-key }}
-
-      - name: Lint
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only lint
-
-      # The workspace type-checked without debug assertions, where code
-      # under `cfg(not(debug_assertions))` compiles, on every platform as
-      # the lint, since what compiles differs by platform.
-      - name: Release type check
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only "release type check"
-
-      - name: Suite
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        # The default profile, run past a failure (`.config/nextest.toml`).
-        env:
-          NEXTEST_PROFILE: ci
-        run: cargo xtask gates commit --only suite
-
-      - name: Doctests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only doctests
-
-      - name: Specification
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
-        run: cargo xtask gates commit --only "spec book"
-
-      - name: Issues
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
-        run: cargo xtask gates commit --only issues
-
-      - name: Corpus parse
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
-        run: cargo xtask gates commit --only "corpus parse"
-
-      - name: Plugin
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates commit --only plugin
+  commit-gate-macos:
+    name: commit gate
+    needs: archive-macos
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && contains(fromJSON('["all", "macos-latest"]'), inputs.os) }}
+    uses: ./.github/workflows/commit-gate.yml
+    with:
+      os: macos-latest
+      built: ${{ needs.archive-macos.result }}
 
   # What a pull request changed: the runtime -- a path under one of
   # `.github/runtime-paths.txt`'s prefixes -- or the plugin. It fails
@@ -260,46 +203,32 @@ jobs:
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
           echo "plugin=$plugin" >> "$GITHUB_OUTPUT"
 
-  archive-linux:
-    name: archive
-    needs: changes
-    if: ${{ needs.changes.outputs.runtime == 'true' }}
-    uses: ./.github/workflows/archive.yml
-    with:
-      os: ubuntu-latest
-
-  # Each stress mode, and the run without the JIT, a job: the suite under
-  # it from the archive, then run-corpus under it.
+  # Each stress run a job: the suite under it from the archive, thinly paced
+  # from the constant seed, then run-corpus under its modes.
   stress:
     name: stress ${{ matrix.run }}
-    needs: archive-linux
+    needs: [changes, archive-linux]
+    if: ${{ needs.changes.outputs.runtime == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
+        # `xtask/src/stress.rs`'s STRESS_RUNS.
         run:
-          - MOVES
-          - CACHES
-          - COLLECT
-          - SCAVENGE
-          - WIDE
-          - SUSPEND
-          - JIT
-          - EXIT
-          - ZONE
-          - OPTIMIZE
-          - DEOPT
-          - INVALIDATE
-          - PAUSE
-          - BREAKPOINTS
-          - STEP
-          - INSTALL
-          - SWITCH
-          - NO_JIT
+          - moving-code
+          - suspended-frames
+          - debugger-pauses
+          - debugger-steps
+          - patched-code
+          - tier-changes
+          - interpreter-only
     runs-on: ubuntu-latest
-    # About three times the longest run's measured length: COLLECT took
-    # 18 minutes (PR #25), and a slower runner took over 30.
-    timeout-minutes: 55
+    # About three times the longest of three pull request runs of 2026-12-28,
+    # between 6 and 24 minutes.
+    timeout-minutes: '${{ fromJSON(''{"moving-code": 75, "suspended-frames": 35, "debugger-pauses": 55, "debugger-steps": 50, "patched-code": 35, "tier-changes": 20, "interpreter-only": 25}'')[matrix.run] }}'
+    # The commit the summary names: a pull request runs its merge's, which no
+    # branch has.
+    env:
+      STRESS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
     defaults:
       run:
         shell: bash
@@ -307,16 +236,21 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
-        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "stress ${{ matrix.run }}"
-      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+      - name: Corpus under ${{ matrix.run }}
         if: ${{ !cancelled() }}
-        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "run-corpus under ${{ matrix.run }}"
+      # Once a platform, in the shortest run's job.
+      - name: Corpus
+        if: ${{ !cancelled() && matrix.run == 'interpreter-only' }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only run-corpus
 
   # The end-of-batch gates that run the debug build's tests, from the
   # archive.
   from-archive:
     name: ${{ matrix.group }}
-    needs: archive-linux
+    needs: [changes, archive-linux]
+    if: ${{ needs.changes.outputs.runtime == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -351,7 +285,10 @@ jobs:
   # The end-of-batch gates that build profiles of their own: the suite
   # without debug assertions and the lints for targets no runner here is,
   # and the hot path's machine code for the target its budgets were
-  # measured for.
+  # measured for. The release checks are two jobs: the editor's work sweep
+  # over every damaged text keeps four cores busy for eight minutes, half of
+  # the suite's work, so it runs in one of its own with the rest of
+  # ns-syntax, whose build needs no runtime.
   own-build:
     name: ${{ matrix.group }}
     needs: changes
@@ -364,14 +301,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - group: release-checks
+          - group: release-checks-syntax
+            cache: release-checks
+            tools: cargo-nextest@0.9.150
+          - group: release-checks-rest
+            cache: release-checks
             targets: aarch64-pc-windows-msvc aarch64-apple-darwin
-            tools: cargo-nextest
+            tools: cargo-nextest@0.9.150
           - group: codegen
+            cache: codegen
             targets: x86_64-pc-windows-msvc
             tools: cargo-show-asm
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # About three times what each is expected to take, by the pull request
+    # runs of 2026-12-28: 12 to 16, 13 to 20 and 8 minutes, the longer on
+    # a slow runner.
+    timeout-minutes: '${{ fromJSON(''{"release-checks-syntax": 40, "release-checks-rest": 45, "codegen": 25}'')[matrix.group] }}'
     defaults:
       run:
         shell: bash
@@ -380,13 +325,16 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: Add the targets
+        if: ${{ matrix.targets }}
         run: rustup target add ${{ matrix.targets }}
-      # A cache of its own, since the profile is, saved on master only.
+      # A cache of its own, since the profile is, saved on master only. The
+      # release checks' halves share one, saved by the half that builds the
+      # whole workspace and the lints.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ matrix.group }}
+          shared-key: ${{ matrix.cache }}
           cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.ref == 'refs/heads/master' && matrix.group != 'release-checks-syntax' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: ${{ matrix.tools }}
@@ -400,22 +348,25 @@ jobs:
       - name: Build the tasks
         id: build
         run: cargo build --package xtask
+      # By the tasks' binary, not `cargo xtask`, which would build it and the
+      # runtime again as soon as the shipped code is written, since the runtime
+      # embeds it.
       - name: Shipped code
         id: shipped-code
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates ${{ matrix.group }} --only "shipped code"
+        run: target/debug/xtask gates ${{ matrix.group }} --only "shipped code"
       - name: Release checks
-        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'release-checks' }}
-        run: cargo xtask gates release-checks --only "release checks"
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.cache == 'release-checks' }}
+        run: target/debug/xtask gates ${{ matrix.group }} --only "release checks"
       - name: Lint without a JIT
-        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'release-checks' }}
-        run: cargo xtask gates release-checks --only "lint without a JIT"
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.cache == 'release-checks' }}
+        run: target/debug/xtask gates ${{ matrix.group }} --only "lint without a JIT"
       - name: Lint for Apple's JIT
-        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'release-checks' }}
-        run: cargo xtask gates release-checks --only "lint for Apple's JIT"
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.cache == 'release-checks' }}
+        run: target/debug/xtask gates ${{ matrix.group }} --only "lint for Apple's JIT"
       - name: Codegen
         if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'codegen' }}
-        run: cargo xtask gates codegen --only codegen
+        run: target/debug/xtask gates codegen --only codegen
 
   # The plugin against several IDEs, which Gradle downloads once and
   # `setup-gradle` keeps in its cache.
@@ -424,7 +375,8 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.plugin == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 13 to 14 minutes on three pull request runs of 2026-12-28.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Install the pinned toolchain
@@ -437,7 +389,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      # v5, for the reason the commit gate's says.
+      # v5, for the reason `commit-gate.yml` says.
       - uses: gradle/actions/setup-gradle@v5
       - name: Clear the tests' scratch directory
         shell: bash

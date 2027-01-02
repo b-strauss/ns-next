@@ -63,7 +63,7 @@ impl<'gc> Mutator<'gc> {
             let inherits_now = heap.class_inherits_value(*class);
             let inherits_after = prediction.class(position).facts.inherits_value;
             let value_now = is_a_value(self, *class);
-            let value_after = is_a_value_in(self, *class, &view);
+            let value_after = is_a_value_in(heap, *class, &view);
             change.lost |= (inherits_now && !inherits_after) || (value_now && !value_after);
             change.gained |= (!inherits_now && inherits_after) || (!value_now && value_after);
         }
@@ -185,7 +185,7 @@ impl<'gc> Mutator<'gc> {
                     .instance_field(instance, *index)
                     .expect("internal: an instance has its class's fields");
                 let object = held.as_object()?;
-                (!is_a_value_in(self, object, view)).then(|| {
+                (!is_a_value_in(heap, object, view)).then(|| {
                     format!(
                         "a value object is deeply immutable, and its slot {slot} holds {}, \
                          which is no value",
@@ -327,7 +327,7 @@ impl<'gc> Mutator<'gc> {
         declaration
             .into_iter()
             .chain(levels)
-            .find(|(_, enclosing)| !is_a_value_in(self, *enclosing, view))
+            .find(|(_, enclosing)| !is_a_value_in(heap, *enclosing, view))
             .map(|(name, enclosing)| {
                 format!(
                     "a value class's enclosing objects must be values, and {name}'s enclosing \

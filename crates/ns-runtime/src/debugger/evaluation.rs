@@ -35,6 +35,7 @@ use crate::interpreter::{
     Arguments, EVALUATION_DEPTH_RESERVE, FeedbackBase, MAX_ACTIVATION_DEPTH, Mutator, Step,
     StepArguments,
 };
+use crate::jit::held;
 use crate::resolver::sends::EnclosingClass;
 use crate::resolver::{Assignability, EvaluationScope, FrameVariable, resolve_evaluation};
 use crate::types::{Continuation, NewspeakError};
@@ -171,33 +172,31 @@ pub(crate) fn compile(
     text: &str,
 ) -> Result<Compiled, String> {
     let marks = stop.values.marks().to_vec();
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     compile_with(mutator, stack_frame, text, &marks, |_, dialect| {
         parsed(text, dialect)
     })
 }
 
-/// The pause stress mode's evaluations, compiled once for each body,
-/// variable name and variable table (`compile_for_stress`): every
-/// evaluation's block is a body of its own, which takes a code id as it is
-/// pushed, so that compiling the same name again at every stop would mint
-/// a row per evaluation and grow the code id table to its limit, whose
-/// collections no program without the mode makes. Each body's are held
-/// with it, weakly, so that a body freed and another allocated at its
-/// address never finds the first's.
+/// `PAUSE_DEBUGGER`'s evaluations, compiled once for each body, variable name
+/// and variable table (`compile_for_stress`): every evaluation's block is a
+/// body of its own, which takes a code id as it is pushed, so that compiling
+/// the same name again at every stop would mint a row per evaluation and grow
+/// the code id table to its limit, whose collections no program without the
+/// mode makes. Each body's are held with it, weakly, so that a body freed and
+/// another allocated at its address never finds the first's.
 #[cfg(debug_assertions)]
 #[derive(Default)]
 pub(crate) struct StressCompilations {
     compiled: HashMap<(usize, String), (std::rc::Weak<CompiledCode>, Vec<StressCompilation>)>,
 }
 
-/// A compilation the pause stress mode keeps: the variable table it was
-/// resolved against, and what it compiled to.
+/// A compilation the stress mode `PAUSE_DEBUGGER` keeps: the variable table it
+/// was resolved against, and what it compiled to.
 #[cfg(debug_assertions)]
 type StressCompilation = (Vec<FrameVariable>, Compiled);
 
-/// `compile` for the pause stress mode's reader, whose expression is a
+/// `compile` for `PAUSE_DEBUGGER`'s reader, whose expression is a
 /// variable's name: the compilation made at an earlier stop for the
 /// frame's body, the name and the variable table the frame shows at this
 /// stop, if one was, or compiled now and kept in `compilations`. The
@@ -220,8 +219,7 @@ pub(crate) fn compile_for_stress(
     if !stop.values.marks().is_empty() {
         return compile(mutator, stop, frame, text);
     }
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     let body = stack::code(&mutator.heap, stack_frame);
     // The entries of bodies freed since go, so that the table holds no
     // more than the bodies alive and their names, and a body allocated at
@@ -291,8 +289,7 @@ pub(crate) fn compile_assignment(
     expression: &str,
 ) -> Result<Compiled, String> {
     let marks = stop.values.marks().to_vec();
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     compile_with(
         mutator,
         stack_frame,
@@ -310,7 +307,7 @@ pub(crate) fn compile_assignment(
 
 /// `text` parsed as a code body standing alone in `dialect`, or the
 /// refusal of an expression that does not compile.
-fn parsed(text: &str, dialect: ast::Dialect) -> Result<ast::CodeBody, String> {
+pub(crate) fn parsed(text: &str, dialect: ast::Dialect) -> Result<ast::CodeBody, String> {
     crate::compiler::evaluation::parse_expression(text, dialect)
         .map_err(|message| format!("{DOES_NOT_COMPILE}{message}"))
 }
@@ -373,12 +370,12 @@ fn assignment(
 /// (`BodyMetadata::variables_at`) and the dialect of the module the frame
 /// stands in, or its refusal: `text`, the expression's text, names the
 /// labels of `marks` the block takes as its parameters.
-fn compile_with(
+pub(crate) fn compile_with(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     text: &str,
     marks: &[Mark],
-    body: impl FnOnce(&[&VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
+    body: impl FnOnce(&[VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
 ) -> Result<Compiled, String> {
     compile_against(mutator, stack_frame, text, marks, body, |_| None).map(|(compiled, _)| compiled)
 }
@@ -392,11 +389,13 @@ fn compile_against(
     stack_frame: &StackFrame,
     text: &str,
     marks: &[Mark],
-    body: impl FnOnce(&[&VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
+    body: impl FnOnce(&[VariableEntry], ast::Dialect) -> Result<ast::CodeBody, String>,
     earlier: impl FnOnce(&[FrameVariable]) -> Option<Compiled>,
 ) -> Result<(Compiled, Vec<FrameVariable>), String> {
+    stack_frame.found(mutator);
     // Decided before the metadata is asked for, which compiles the body
-    // again: a shipped frame is refused whatever its body.
+    // again, and before anything is kept of a frame that stands: a shipped
+    // frame is refused whatever its body.
     let origin = stack::origin(mutator, stack_frame).ok_or(NO_SOURCE)?;
     if module_is_shipped(mutator, &origin.mixin).ok_or(NO_SOURCE)? {
         return Err(String::from(SHIPPED_FRAME));
@@ -406,7 +405,7 @@ fn compile_against(
     let in_scope = stack::shown_variables(mutator, stack_frame, &metadata);
     let assignabilities = assignabilities(mutator, stack_frame, &code, &in_scope);
     let available = stack::available(
-        &mutator.heap,
+        mutator,
         stack_frame,
         in_scope.iter().map(|entry| entry.place),
     );
@@ -424,10 +423,10 @@ fn compile_against(
     if let Some(compiled) = earlier(&variables) {
         return Ok((compiled, variables));
     }
-    // Asked only for a compilation made now: the pause stress mode's
-    // evaluations, taken from an earlier stop's compilation, need no chain,
-    // and reading it compares the module's whole text with the one its
-    // kept chain was read from, at every stop.
+    // Asked only for a compilation made now: `PAUSE_DEBUGGER`'s evaluations,
+    // taken from an earlier stop's compilation, need no chain, and reading it
+    // compares the module's whole text with the one its kept chain was read
+    // from, at every stop.
     let chain = declaration_chain(mutator, &origin.mixin).ok_or(NO_SOURCE)?;
     // Read in the dialect of the module's text the chain was read from, the
     // one the frame's metadata is compiled again from (`r[syntax.dialect]`).
@@ -503,7 +502,7 @@ fn assignabilities(
     mutator: &mut Mutator<'_>,
     frame: &StackFrame,
     code: &CompiledCode,
-    variables: &[&VariableEntry],
+    variables: &[VariableEntry],
 ) -> Vec<Assignability> {
     let program_counter = stack::program_counter(&mutator.heap, frame);
     // One frame per depth, asked once for every variable it declares.
@@ -514,12 +513,14 @@ fn assignabilities(
             if !entry.assignable {
                 return Assignability::NotAssignable;
             }
-            if stack::vector_not_made(&mutator.heap, frame, entry.place) {
+            if stack::vector_not_made(mutator, frame, entry.place) {
                 return Assignability::NotMade;
             }
             let captured = match entry.place {
                 // Refused as not available, whatever is answered here.
-                VariablePlace::Vector { .. } | VariablePlace::Nowhere => false,
+                VariablePlace::Vector { .. } | VariablePlace::Maker | VariablePlace::Nowhere => {
+                    false
+                }
                 VariablePlace::Register(_) if entry.depth == 0 => {
                     !entry.copied_by.is_empty()
                         && may_have_run(code, &entry.copied_by, program_counter)
@@ -570,8 +571,7 @@ pub(crate) fn begin<'gc>(
     arguments: &[Value<'gc>],
     checked: bool,
 ) -> Result<(), &'static str> {
-    let frames = stop.frames(mutator);
-    let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
+    let stack_frame = stop.frame(mutator, frame).ok_or(NO_SUCH_FRAME)?;
     begin_in(
         mutator,
         stack_frame,
@@ -595,16 +595,14 @@ pub(crate) fn begin_in<'gc>(
     then: Continuation<'gc>,
     checked: bool,
 ) -> Result<(), &'static str> {
-    if let StackFrame::Running(activation) = stack_frame {
-        mutator.heap.nil_tainted_registers(*activation);
-        mutator.heap.clear_compiled(*activation);
-    }
-    let captured_frame = stack::reified(&mut mutator.heap, stack_frame);
-    retain_reached_frames(mutator, captured_frame, farthest_reach(&code));
+    let captured_frame = opened_for(mutator, stack_frame, &code);
     // Taken before the expression's closure is made, so that the closure,
     // the evaluation's own, counts among what it made; the stopped frame's
     // object, reified above, is the program's.
     let marks = checked.then(|| mutator.heap.allocation_marks());
+    if code.body().created_blocks().next().is_some() {
+        mutator.heap.note_evaluated_blocks();
+    }
     let closure = mutator.new_closure(NewClosure {
         code,
         captured_frame,
@@ -642,6 +640,31 @@ pub(crate) fn begin_in<'gc>(
     Ok(())
 }
 
+/// The frame object of `stack_frame`, which the closure of `code`, an
+/// evaluation's body, captures: the frame goes on interpreted and the registers it
+/// holds nothing in are nil (`held::opened`). As far along its captured chain as
+/// the body reaches, each frame has its registers where a block finds them -- one
+/// of optimized code that stands is set apart for it -- and keeps those a block the
+/// body creates reaches.
+pub(crate) fn opened_for<'gc>(
+    mutator: &mut Mutator<'gc>,
+    stack_frame: &StackFrame,
+    code: &CompiledCode,
+) -> FrameReference<'gc> {
+    let scope = stack_frame.found(mutator);
+    let captured_frame = held::opened(mutator, scope);
+    let mut reached = captured_frame;
+    for _ in 2..=code.outer_reach {
+        let Some(outer) = mutator.heap.frame_captured(reached) else {
+            break;
+        };
+        held::make_reachable(mutator, outer);
+        reached = outer;
+    }
+    retain_reached_frames(mutator, captured_frame, farthest_reach(code));
+    captured_frame
+}
+
 /// The farthest a block `code`, an evaluation's body, creates reaches
 /// by reference, counted in hops from the created block -- its
 /// `outer_reach`, which counts the blocks nested in it: 1 is the
@@ -677,7 +700,7 @@ fn retain_reached_frames<'gc>(
         let Some(reached) = frame else {
             return;
         };
-        mutator.heap.frame_retain_registers(reached);
+        held::retain_registers(mutator, reached);
         frame = mutator.heap.frame_captured(reached);
     }
 }
@@ -854,6 +877,9 @@ fn set_running(mutator: &mut Mutator<'_>, evaluation: Option<RunningEvaluation>,
         evaluation.is_some() || raise == 0,
         "only a running evaluation raises the limit"
     );
+    // Its block reads the frame it stands in by reference, which no body's
+    // analysis knows.
+    mutator.heap.set_evaluation_runs(evaluation.is_some());
     mutator.breakpoints.set_evaluation(evaluation);
     mutator.heap.raise_depth_limit_for_evaluation(raise);
 }

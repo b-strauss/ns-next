@@ -1,0 +1,7 @@
+rules = ["runtime.install", "runtime.memory.ephemeron"]
+stdout = '''
+90 90
+0 90 nil
+true
+0 90 500
+'''

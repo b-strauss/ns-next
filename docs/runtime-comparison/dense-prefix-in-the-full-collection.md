@@ -92,10 +92,10 @@ does not compact (`prior-art/jdk/src/hotspot/share/gc/g1/g1FullCollector.cpp`).
    the last full collection. That knowledge is the separate decision
    above; without it step 3 stays as it is.
 4. `r[vm.heap.every-mover-realigns]` is unaffected for skipped objects,
-   which do not move. The move stress mode shifts every object and so
-   never has a prefix; a test builds a heap with a stable bottom and
-   holds that the prefix's words are untouched and every handle still
-   right, and the collect stress mode runs the suite through it.
+   which do not move. The stress mode `MOVE_OBJECTS` shifts every object and so
+   never has a prefix; a test builds a heap with a stable bottom and holds that
+   the prefix's words are untouched and every handle still right, and the stress
+   mode `COLLECT_HEAP` runs the suite through it.
 
 The debug build's move epochs advance for every handle at a compaction;
 a skipped object's offset is unchanged, which the epoch check does not

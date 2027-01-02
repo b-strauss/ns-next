@@ -88,27 +88,28 @@ fn main() {
             Ok(())
         }));
     }
-    // Only a file's length is read here: every process nextest starts
-    // builds this list, so the cuts are found inside each trial.
-    let (windowed, grouped): (Vec<PathBuf>, Vec<PathBuf>) = modules.into_iter().partition(|path| {
-        !in_corpus(path)
-            && std::fs::metadata(path)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-                .len() as usize
-                > WINDOW
-    });
+    // Every process nextest starts builds this list, so the cuts are found
+    // inside each trial.
+    let mut windowed: Vec<(PathBuf, usize)> = Vec::new();
+    let mut grouped: Vec<PathBuf> = Vec::new();
+    for path in modules {
+        match windowed_length(&path) {
+            Some(length) => windowed.push((path, length)),
+            None => grouped.push(path),
+        }
+    }
     for (check_name, mid_token, check) in CUT_CHECKS {
-        for path in &windowed {
-            let length = std::fs::metadata(path).expect("read above").len() as usize;
-            for start in (0..=length).step_by(WINDOW) {
+        for (path, length) in &windowed {
+            for start in (0..=*length).step_by(WINDOW) {
                 let window = start..start + WINDOW;
                 let name = relative_name(&root, path);
                 let trial_name = format!("{check_name}::{name}::bytes_{start}_{}", window.end);
                 let path = path.clone();
                 trials.push(Trial::test(trial_name, move || {
                     let text = read(&path);
+                    let line_ends = LineEnds::in_text(&text);
                     for end in cut_points(&path, &text, mid_token) {
-                        if window.contains(&end) {
+                        if window.contains(&line_ends.counted_once(end)) {
                             check(&path, &text, end);
                         }
                     }
@@ -134,6 +135,40 @@ fn main() {
         }
     }
     libtest_mimic::run(&arguments, trials).exit();
+}
+
+/// The length of a module cut at every token that is longer than a window, a
+/// line end counted as one byte: a checkout on Windows has two, and the trials'
+/// names, which `xtask/unreached-tests.txt` lists, are the same on every
+/// platform. `None` for every other module, which is read only where its file
+/// is longer than a window.
+fn windowed_length(path: &Path) -> Option<usize> {
+    if in_corpus(path) {
+        return None;
+    }
+    let file_length = std::fs::metadata(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        .len() as usize;
+    if file_length <= WINDOW {
+        return None;
+    }
+    let text = read(path);
+    let length = LineEnds::in_text(&text).counted_once(text.len());
+    (length > WINDOW).then_some(length)
+}
+
+/// Where a text's line ends of two bytes are.
+struct LineEnds(Vec<usize>);
+
+impl LineEnds {
+    fn in_text(text: &str) -> LineEnds {
+        LineEnds(text.match_indices("\r\n").map(|(index, _)| index).collect())
+    }
+
+    /// The offset `end` has in the text with each such line end one byte.
+    fn counted_once(&self, end: usize) -> usize {
+        end - self.0.partition_point(|line_end| *line_end < end)
+    }
 }
 
 fn repository_root() -> PathBuf {

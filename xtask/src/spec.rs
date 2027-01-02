@@ -1045,7 +1045,12 @@ pub fn render(root: &Path, output: &Path) -> Result<(), String> {
     check_references(&rules, &references)?;
     check_pointers(&rules, &pointers_in(root)?)?;
     let detectors = detectors_in(&read(&book.join(VM_CHAPTER))?, Path::new(VM_CHAPTER))?;
-    check_detectors(&rules, &detectors, &crate::STRESS_MODES)?;
+    check_detectors(
+        &rules,
+        &detectors,
+        &crate::stress::STRESS_MODES,
+        &crate::stress::STRESS_RUNS.map(|run| run.name),
+    )?;
     check_invariants(&book, &rules, &references, &detectors)?;
     check_links(&book)?;
     check_mdbook()?;
@@ -1779,7 +1784,7 @@ pub(crate) mod tests {
             "r[vm.a]\n",
             Path::new(VM_CHAPTER),
             &references,
-            &[detector("SCAVENGE", DetectorKind::Stress)],
+            &[detector("COLLECT_NURSERY", DetectorKind::Stress)],
         );
         assert!(
             one.contains("<summary>1 test, 1 detector</summary>"),
@@ -1787,7 +1792,7 @@ pub(crate) mod tests {
         );
         assert!(
             one.contains(
-                "<li><code>SCAVENGE</code><span class=\"test-file\">stress mode</span></li>"
+                "<li><code>COLLECT_NURSERY</code><span class=\"test-file\">stress mode</span></li>"
             ),
             "{one}"
         );
@@ -1796,7 +1801,7 @@ pub(crate) mod tests {
             Path::new(VM_CHAPTER),
             &references,
             &[
-                detector("SCAVENGE", DetectorKind::Stress),
+                detector("COLLECT_NURSERY", DetectorKind::Stress),
                 detector("poison", DetectorKind::Debug),
                 detector("borrow", DetectorKind::Compiler),
             ],
@@ -1817,7 +1822,7 @@ pub(crate) mod tests {
             "r[vm.a]\n",
             Path::new(VM_CHAPTER),
             &[],
-            &[detector("SCAVENGE", DetectorKind::Stress)],
+            &[detector("COLLECT_NURSERY", DetectorKind::Stress)],
         );
         assert!(alone.contains("<summary>1 detector</summary>"), "{alone}");
     }
@@ -1860,7 +1865,7 @@ pub(crate) mod tests {
         let text = untested_rules(
             &rules,
             &[],
-            &[detector("SCAVENGE", DetectorKind::Stress)],
+            &[detector("COLLECT_NURSERY", DetectorKind::Stress)],
             &["vm.b".to_string()],
             &[PathBuf::from("vm-invariants.md")],
         );

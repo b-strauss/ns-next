@@ -1,0 +1,7 @@
+rules = ["runtime.memory.variable-lifetime", "runtime.memory.weak"]
+stdout = '''
+arguments: 50
+temporaries: 50
+second values: 50
+loop variables: 50
+'''

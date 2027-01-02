@@ -9,7 +9,7 @@
 use ns_assembler::aarch64::{
     D0, D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13, D14, D15, D16, D17, D18, D19, D20,
     D21, D22, D23, D24, D25, D26, D27, D28, D29, D30, D31, SP, X0, X1, X2, X3, X4, X5, X6, X7, X8,
-    X9, X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29,
+    X9, X15, X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29,
 };
 use ns_assembler::x64::{
     DIVIDEND, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, REMAINDER, RSI,
@@ -18,14 +18,18 @@ use ns_assembler::x64::{
 };
 use ns_assembler::{
     Aarch64, Assembled, Assembler, AssemblyError, BranchForm, BranchKind, Condition, Encoder,
-    FloatRegister, Label, LabelReference, Memory, Operation, Register, Width, X64,
+    FloatRegister, Label, LabelReference, Memory, Operation, Register, Rewritable, Width, X64,
 };
 
+use super::FrameLayout;
 use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
-use super::stubs::{BlockWord, ExitKind};
+use super::site_places::{self, SitePlace, SitePlaceKind};
+use super::stubs::{BlockWord, ExitKind, SavedRegisters};
 use crate::bytecode::IntegerOperation;
-use crate::heap::machine_words::{MachineWord, MachineWords};
+use crate::heap::machine_words::{LEAF_OPERAND_COUNT, MachineWord, MachineWords};
+use crate::interpreter::FeedbackBase;
+use crate::jit::optimizing::description::FrameSlot;
 use crate::trace_events::{Annotation, Architecture};
 use crate::types::BuiltinClass;
 
@@ -64,6 +68,82 @@ pub(crate) fn stop_bytes(abi: Abi, length: usize) -> Vec<u8> {
     let mut code = Vec::with_capacity(length);
     abi.encoding().fill_with_stops(length, &mut code);
     code
+}
+
+/// Where each load of the site cells' address in `code` ends
+/// (`BlockWord::Cells`), into whichever register: found by its bytes among
+/// the code's `operations` (`Assembled::operation_starts`), for a debug
+/// build's check of the places that follow one (`site_places::check`).
+#[cfg(debug_assertions)]
+pub(crate) fn loads_of_the_cells(abi: Abi, code: &[u8], operations: &[u32]) -> Vec<u32> {
+    let cells = Memory {
+        base: Roles::of_abi(abi).context,
+        displacement: BlockWord::Cells.displacement(),
+    };
+    let loads: Vec<Vec<u8>> = abi
+        .registers_of_values()
+        .0
+        .into_iter()
+        .map(|number| {
+            encoded(abi, |assembler| {
+                assembler.load(Width::Word64, Register(number), cells);
+            })
+        })
+        .collect();
+    let length = u32::try_from(loads[0].len()).expect("internal: a load is a few bytes");
+    operations_matching(&loads, code, operations)
+        .into_iter()
+        .map(|operation| operations[operation] + length)
+        .collect()
+}
+
+/// The bytes of what `emit` emits.
+#[cfg(debug_assertions)]
+pub(crate) fn encoded(abi: Abi, emit: impl FnOnce(&mut Assembler<Encoding>)) -> Vec<u8> {
+    let mut assembler = Assembler::with_encoder(abi.encoding());
+    emit(&mut assembler);
+    match assembler.finish() {
+        Ok(assembled) => assembled.bytes,
+        Err(error) => panic!("internal: straight-line code did not assemble: {error:?}"),
+    }
+}
+
+/// The operations of `code`, by their index in `operations`, where each
+/// starts (`Assembled::operation_starts`), that begin with one of
+/// `patterns`, all of one length. Only the starts are tried, so that no
+/// operand -- a program's constant is one -- is taken for an operation.
+/// The bytes are compared with every pattern only where they hold those the
+/// patterns all share, so the search is one pass over the operations.
+#[cfg(debug_assertions)]
+pub(crate) fn operations_matching(
+    patterns: &[Vec<u8>],
+    code: &[u8],
+    operations: &[u32],
+) -> Vec<usize> {
+    let Some(first) = patterns.first() else {
+        return Vec::new();
+    };
+    debug_assert!(patterns.iter().all(|pattern| pattern.len() == first.len()));
+    let shared: Vec<usize> = (0..first.len())
+        .filter(|index| {
+            patterns
+                .iter()
+                .all(|pattern| pattern[*index] == first[*index])
+        })
+        .collect();
+    let begins_with_one = |start: u32| {
+        let start = start as usize;
+        code.get(start..start + first.len()).is_some_and(|window| {
+            shared.iter().all(|index| window[*index] == first[*index])
+                && patterns.iter().any(|pattern| pattern == window)
+        })
+    };
+    operations
+        .iter()
+        .enumerate()
+        .filter(|(_, start)| begins_with_one(**start))
+        .map(|(operation, _)| operation)
+        .collect()
 }
 
 /// The encoder of an ABI's architecture, which the macro assembler
@@ -120,6 +200,20 @@ impl Encoder for Encoding {
         match self {
             Encoding::X64(encoder) => encoder.stack_slot_bytes(),
             Encoding::Aarch64(encoder) => encoder.stack_slot_bytes(),
+        }
+    }
+
+    fn rewritable_value(&self, rewritable: Rewritable, code: &[u8]) -> Option<u32> {
+        match self {
+            Encoding::X64(encoder) => encoder.rewritable_value(rewritable, code),
+            Encoding::Aarch64(encoder) => encoder.rewritable_value(rewritable, code),
+        }
+    }
+
+    fn rewrite(&self, rewritable: Rewritable, code: &mut [u8], value: u32) -> bool {
+        match self {
+            Encoding::X64(encoder) => encoder.rewrite(rewritable, code, value),
+            Encoding::Aarch64(encoder) => encoder.rewrite(rewritable, code, value),
         }
     }
 
@@ -183,6 +277,37 @@ impl Abi {
         }
     }
 
+    /// The numbers of the general-purpose and of the float registers
+    /// machine code may hold a value in: every one but the native stack
+    /// pointer and, on AArch64, those the encoder keeps for itself, `x16`
+    /// to `x18` and `x30`.
+    pub(super) fn registers_of_values(self) -> (Vec<u8>, std::ops::Range<u8>) {
+        match self {
+            Abi::Windows64 | Abi::SystemV => {
+                let every = RAX.0..=R15.0;
+                (every.filter(|number| *number != RSP.0).collect(), {
+                    XMM0.0..XMM15.0 + 1
+                })
+            }
+            Abi::Aapcs64 => ((X0.0..=X15.0).chain(X19.0..=X29.0).collect(), {
+                D0.0..D31.0 + 1
+            }),
+        }
+    }
+
+    /// Whether the architecture's calls push their return address below the
+    /// stack pointer, so that machine code's stack pointer stands on the
+    /// activation stack and a call writes the address into the callee's
+    /// frame (`MacroAssembler::stand_at_call`); elsewhere a call leaves it
+    /// in a register, which the callee keeps there itself, and the stack
+    /// pointer stays on the thread's stack.
+    pub(crate) fn calls_push(self) -> bool {
+        match self {
+            Abi::Windows64 | Abi::SystemV => true,
+            Abi::Aapcs64 => false,
+        }
+    }
+
     /// The register a function of this convention takes its first
     /// argument in.
     pub(crate) fn first_argument(self) -> Register {
@@ -208,8 +333,9 @@ pub(crate) struct Roles {
     pub(crate) idiom_scratch: Register,
     /// Where a leaf call leaves the leaf's answer.
     pub(crate) leaf_result: Register,
-    /// The registers templates may use freely; none survives a leaf call
-    /// or an exit.
+    /// The registers templates, stubs and prologues may use freely; none
+    /// survives a leaf call or an exit, and none holds an operand
+    /// (`takes_operand`).
     pub(crate) scratch: &'static [Register],
     /// The scratch register a division divides and leaves its quotient
     /// in, where the encoder fixes it (`Assembler::divide_signed`).
@@ -224,7 +350,9 @@ pub(crate) struct Roles {
     /// in, every source loaded before any slot is stored; the first is
     /// also the one a placement made move after move goes through. None
     /// is `callee_receiver` or `callee_class`, which hold the send's
-    /// receiver, and a `super` send's S, across the placement.
+    /// receiver, and a `super` send's S, across the placement, nor one an
+    /// operand may lie in (`takes_operand`), which a refused call leaves as
+    /// it was.
     pub(crate) placement: [Register; 6],
     /// A send's cells' address (`BlockWord::Cells`), from its load before
     /// the guard's compare to the load of the cell's entry, across
@@ -234,9 +362,16 @@ pub(crate) struct Roles {
     /// stubs the block cell or the global row they read -- a row's
     /// address moved on its hit, so that its chain start word lies where a
     /// cell's does -- and 0 after the miss leaf. A private or `super` slot
-    /// accessor's stub reads the recorded guard there; the leaf stub hands
+    /// accessor's stub reads the recorded guard there, and the leaf stub hands
     /// it to its leaf, which runs a slot accessor straight from the site's
-    /// entry when it is a site's cell.
+    /// entry when it is a site's cell. The refusing stub and the closure
+    /// stubs, which refuse the call of a callee without machine code, hand it
+    /// over in `BlockWord::RefusedCell`, and the callee pushed is the one the
+    /// entry beside it names (`interpreted_calls::call`).
+    ///
+    /// So whatever jumps to one of these stubs leaves here the address of the
+    /// cell or the row whose entry decided this very send, or 0 where none did:
+    /// another address calls another callee.
     pub(crate) send_cells: Register,
     /// The guard a send compares with its cell's: the receiver's, or a
     /// class object's application word; kept into the stubs, which compare
@@ -267,8 +402,11 @@ pub(crate) struct Roles {
     /// An initializer invocation's walk of its cell
     /// (`compare_initializer_walk`): the level read again, the walk's
     /// address, and a word read off a class object. Free there: the
-    /// invocation placed its arguments before, and a hit's callee, its
-    /// receiver and class are in registers no other role takes.
+    /// invocation placed its arguments before, a hit's callee, its
+    /// receiver and class are in registers no other role takes, and the
+    /// last, `send_cells`, is read no more once the walk's address is
+    /// computed from it. None is one an operand may lie in, which the leaf
+    /// a miss calls reads after.
     pub(crate) initializer_walk: [Register; 3],
     /// In the getter stub, the field its entry names, from the entry to
     /// the field's load: entered after the send, whose level and key it
@@ -277,34 +415,36 @@ pub(crate) struct Roles {
     /// The activation count (`MachineWord::DepthCount`) while a prologue,
     /// a return or the entry stub counts it.
     pub(crate) depth_count: Register,
-    /// The end of the frame the prologue pushes, as a byte offset from the
-    /// activation stack's base.
+    /// The end of the frame the prologue pushes: the address of the first
+    /// word past it, the frame's extent below its register 0, which the
+    /// ordinary stack's end bounds from below.
     pub(crate) frame_extent: Register,
-    /// The prologue's bound on `frame_extent`, the ordinary stack's end.
+    /// A further scratch register of a prologue, a return and a placement
+    /// above the window.
     pub(crate) stack_end: Register,
     /// The dead register's word a debug build stores into the registers a
     /// frame does not read before it writes them.
     pub(crate) poison: Register,
-    /// A return address a stub reads off the native stack and hands a
-    /// leaf as its argument; free once the leaf is called.
+    /// The return address a stub was called with, which it hands a leaf as
+    /// its argument (`MacroAssembler::load_return_address`), or which a
+    /// closure stub moves; free once either is done.
     pub(crate) return_address: Register,
-    /// The native stack pointer the processor's `call` and `ret` move,
-    /// which the entry stub saves and the exit stub resets, and through
-    /// which a stub reads the return address on top of the stack.
+    /// The stack pointer: the thread's, which the entry stub saves and the
+    /// exit stub resets, and, where a call pushes (`Abi::calls_push`),
+    /// machine code's own on the activation stack in between.
     pub(crate) stack_pointer: Register,
-    /// The registers optimized code keeps its values in between two
-    /// interrupt points (`jit::optimizing::allocate`), those a leaf call
-    /// preserves first. Every one but the first two is a scratch register
-    /// some role above takes, which is sound because a role is played
-    /// only inside a frame node's template, and every frame node clobbers
-    /// every allocatable register: what optimized code holds there it has
-    /// written back before, and it reads every register from its frame
-    /// word after. So nothing optimized code emits between two frame
-    /// nodes -- a simple node's code, a write-back, a reload, a phi's move
-    /// -- may take one of them as a temporary: only `idiom_scratch`,
-    /// `dividend`, `remainder`, `leaf_result` and the other registers no
-    /// value is allocated to. `MacroAssembler::hold_values` lets a debug
-    /// build refuse a temporary or a leaf call that breaks it.
+    /// The registers optimized code keeps its values in between two interrupt
+    /// points (`jit::optimizing::allocate`), those a leaf call preserves first.
+    /// Every one but the first two is a scratch register some role above takes,
+    /// which is sound because a role is played only inside a frame node's
+    /// template, and every frame node clobbers every allocatable register: what
+    /// the code goes on with lies in a slot of the frame by then, and it reads
+    /// it there after. So nothing optimized code emits between two frame nodes
+    /// -- a simple node's code, a store, a reload, a phi's move -- may take one
+    /// of them as a temporary: only `idiom_scratch`, `dividend`, `remainder`,
+    /// `leaf_result` and the other registers no value is allocated to.
+    /// `MacroAssembler::hold_values` lets a debug build refuse a temporary or a
+    /// leaf call that breaks it.
     pub(crate) allocatable: &'static [Register],
     /// How many of `allocatable`'s first registers keep their values
     /// across a leaf call (`MacroAssembler::call_leaf`): those the
@@ -351,7 +491,6 @@ struct EnteredWith {
     callee_class: Register,
     callee_closure: Register,
     callee_counted: Register,
-    callee_argument: Register,
 }
 
 impl Roles {
@@ -364,20 +503,19 @@ impl Roles {
     /// entry stub saves, and System V none, so a leaf call keeps a float
     /// only under Win64.
     ///
-    /// Two registers play no role and are no scratch registers, `r13` and
-    /// `rbp`: preserved by both conventions and saved by the entry stub,
-    /// they are the free registers a value survives a leaf call in, `r13`
-    /// left for road step 9's register allocation: the baseline keeps no
-    /// frame register in a machine register (`docs/design/execution.md`,
-    /// "The register cache").
+    /// Three registers play no role and are no scratch registers, `r13`,
+    /// `rbp` and `r12`: preserved by both conventions and saved by the entry
+    /// stub, they are the free registers a value survives a leaf call in.
+    /// The baseline keeps no frame register in a machine register
+    /// (`docs/design/execution.md`, "The register cache").
     ///
     /// Under AAPCS64 each role takes the register x64's does, one to one
     /// (`rax` `x0`, `rcx` `x1`, `rdx` `x2`, `rsi` `x3`, `rdi` `x4`, `r8`
-    /// to `r10` `x5` to `x7`, `r12` `x8`, `r11` `x9`, the pinned `rbx`,
-    /// `r14` and `r15` the preserved `x19` to `x21`, and `r13` and `rbp`'s
-    /// place `x22` and `x23`), so that every register two roles share
-    /// under x64 they share here, and no other. `x24` to `x29` take no
-    /// role; the encoder keeps `x16` to `x18` and `x30` for itself.
+    /// to `r10` `x5` to `x7`, `r11` `x9`, the pinned `rbx`, `r14` and `r15`
+    /// the preserved `x19` to `x21`, and `r13`, `rbp` and `r12`'s place `x22`
+    /// to `x24`), so that every register two roles share under x64 they share
+    /// here, and no other. `x8` and `x25` to `x29` take no role; the encoder
+    /// keeps `x16` to `x18` and `x30` for itself.
     pub(crate) fn of_abi(abi: Abi) -> Roles {
         // Every machine code a test builds takes its roles here, mostly
         // the host's convention's: code that differs by platform.
@@ -389,11 +527,11 @@ impl Roles {
                 object_space: R15,
                 idiom_scratch: R11,
                 leaf_result: RAX,
-                scratch: &[RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R12],
+                scratch: &[RAX, RCX, RDX, RSI, RDI, R8, R9, R10],
                 dividend: DIVIDEND,
                 remainder: REMAINDER,
                 shift_count: SHIFT_COUNT,
-                placement: [RAX, RDX, R8, R9, R10, R12],
+                placement: [RAX, RDX, R8, R9, R10, RCX],
                 send_cells: R8,
                 send_guard: R9,
                 send_level: R10,
@@ -402,7 +540,7 @@ impl Roles {
                 lookup_rule: RDX,
                 lookup_hash: RAX,
                 accessor_field: R10,
-                initializer_walk: [RAX, RDX, R12],
+                initializer_walk: [RAX, RDX, R8],
                 depth_count: RCX,
                 frame_extent: RAX,
                 stack_end: RDX,
@@ -431,7 +569,6 @@ impl Roles {
                     callee_class: RDI,
                     callee_closure: R9,
                     callee_counted: R10,
-                    callee_argument: R12,
                 },
             },
             Abi::Aapcs64 => Roles {
@@ -440,11 +577,11 @@ impl Roles {
                 object_space: X21,
                 idiom_scratch: X9,
                 leaf_result: X0,
-                scratch: &[X0, X1, X2, X3, X4, X5, X6, X7, X8],
+                scratch: &[X0, X1, X2, X3, X4, X5, X6, X7],
                 dividend: X0,
                 remainder: X2,
                 shift_count: X1,
-                placement: [X0, X2, X5, X6, X7, X8],
+                placement: [X0, X2, X5, X6, X7, X1],
                 send_cells: X5,
                 send_guard: X6,
                 send_level: X7,
@@ -453,7 +590,7 @@ impl Roles {
                 lookup_rule: X2,
                 lookup_hash: X0,
                 accessor_field: X7,
-                initializer_walk: [X0, X2, X8],
+                initializer_walk: [X0, X2, X5],
                 depth_count: X1,
                 frame_extent: X0,
                 stack_end: X2,
@@ -476,7 +613,6 @@ impl Roles {
                     callee_class: X4,
                     callee_closure: X6,
                     callee_counted: X7,
-                    callee_argument: X8,
                 },
             },
         }
@@ -534,15 +670,6 @@ impl Roles {
         self.entered_with.callee_counted
     }
 
-    /// The register a call of a block's body of one parameter hands the
-    /// argument it places itself in -- `cull:`'s receiver -- once the
-    /// prologue's checks have passed, so that a refused call leaves the
-    /// send's slots as they were; the word no value is for a call whose
-    /// argument already lies in its slot. Under `callee_closure`'s rule.
-    pub(crate) fn callee_argument(self) -> Register {
-        self.entered_with.callee_argument
-    }
-
     /// The register a body's dispatching entry hands the shared
     /// dispatching stub the address of the body's dispatching rows in
     /// (`targets::assemble_dispatching_stub`): the send's guard, which the
@@ -561,11 +688,11 @@ impl Roles {
     /// What a prologue reads after its checks, of what the call handed it
     /// and of what it counted: the machine words' address it stores the
     /// count through, the depth count it is about to store, the receiver,
-    /// the current class, and a block's closure, `counted` word and
-    /// argument. None is pinned, so the stack's growth from a prologue
-    /// (`MacroAssembler::grow_stack_if`) keeps them on the native stack
+    /// the current class, and a block's closure and `counted` word. None is
+    /// pinned, so the stack's growth from a prologue
+    /// (`MacroAssembler::grow_stack_if`) keeps them in the entry block
     /// across its leaf call.
-    pub(crate) fn call_handover(self) -> [Register; 7] {
+    pub(crate) fn call_handover(self) -> [Register; 6] {
         [
             self.idiom_scratch,
             self.depth_count,
@@ -573,7 +700,6 @@ impl Roles {
             self.callee_class(),
             self.callee_closure(),
             self.callee_counted(),
-            self.callee_argument(),
         ]
     }
 
@@ -602,15 +728,45 @@ impl Roles {
         }
     }
 
-    /// The two registers under `abi` that play no role and are no scratch
+    /// The scratch registers a template of `jit::baseline` computes in, by
+    /// role: the division's two first, then three more.
+    pub(crate) fn template_registers(self) -> [Register; 5] {
+        let mut others = self
+            .scratch
+            .iter()
+            .copied()
+            .filter(|register| *register != self.dividend && *register != self.remainder);
+        let mut next = || {
+            others
+                .next()
+                .expect("internal: the roles leave a template three scratch registers")
+        };
+        [self.dividend, self.remainder, next(), next(), next()]
+    }
+
+    /// Whether an operand may lie in `register` (`Operand::Register`): one a
+    /// value is allocated to that a leaf call preserves, since a template may
+    /// read an operand past its leaf's call, and that plays no role. A template
+    /// that declines, and a call its callee refuses, runs its instruction again
+    /// with the operands where they lay, and by then the template, the stubs
+    /// the call went through and the callee's prologue have written whatever
+    /// they compute in and hand on. Each role but the pinned ones, the idioms'
+    /// scratch and a leaf's result takes one of `scratch`, so a role added
+    /// there takes its register from the operands.
+    pub(crate) fn takes_operand(self, register: Register) -> bool {
+        self.allocatable[..self.survive_leaf_calls].contains(&register)
+            && !self.scratch.contains(&register)
+    }
+
+    /// The registers under `abi` that play no role and are no scratch
     /// registers (`of`): preserved by the convention and saved by the
     /// entry stub, the free registers a value survives a leaf call in,
     /// which the tests that run machine code hold to that.
     #[cfg(test)]
-    pub(crate) fn free_survivors(abi: Abi) -> [Register; 2] {
+    pub(crate) fn free_survivors(abi: Abi) -> [Register; 3] {
         match abi {
-            Abi::Windows64 | Abi::SystemV => [R13, RBP],
-            Abi::Aapcs64 => [X22, X23],
+            Abi::Windows64 | Abi::SystemV => [R13, RBP, R12],
+            Abi::Aapcs64 => [X22, X23, X24],
         }
     }
 }
@@ -634,9 +790,25 @@ pub(crate) enum Spend {
     BackJump,
 }
 
+/// What an address inside the code being emitted -- one it hands a leaf or
+/// an exit, or a call's return address -- is recorded with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Site {
+    /// Nothing: baseline code's, whose addresses name the body alone, and
+    /// optimized code's where no frame is yet or any more.
+    Unrecorded,
+    /// Optimized code between its interrupt points, which hands over no
+    /// address: one would leave a frame nobody could read
+    /// (`optimizing::description`), so the compile fails there.
+    Undescribed,
+    /// The interrupt point of this number, by which whoever is handed the
+    /// address finds the scopes the frame stands for.
+    Point(u32),
+}
+
 /// An argument of a leaf call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Operand {
+pub(crate) enum LeafArgument {
     /// The word a register holds.
     Register(Register),
     /// A constant word.
@@ -651,6 +823,93 @@ pub(crate) enum Operand {
     /// The address of the body's data word at this index
     /// (`MacroAssembler::take_body_words`).
     BodyWord(usize),
+    /// Nothing: an argument the leaf does not read. Its place keeps what it
+    /// held, which costs no instruction.
+    Unread,
+}
+
+/// Where a value an instruction reads, or the place its result goes to,
+/// lies: what a template takes instead of the number of an interpreter's
+/// register, so that the same template serves baseline code, whose values
+/// lie in the frame's registers, and optimized code, which may hold a value
+/// elsewhere (`docs/design/execution.md`, "A template's operands").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Operand {
+    /// A word of the physical frame.
+    Slot(FrameSlot),
+    /// A machine register, one of those `Roles::takes_operand` names. No
+    /// template writes one but as its result, so that an exit past a
+    /// decline finds the value where the point's description says it is.
+    Register(Register),
+    /// Nowhere: the word the value is, made where the template reads it. No
+    /// result's place.
+    Constant(u64),
+}
+
+/// The operands of the instruction a template lowers: the values it reads,
+/// in the order the template states, and where its result goes, which the
+/// template writes only after its last decline or exit.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Operands<'operands> {
+    pub(crate) reads: &'operands [Operand],
+    pub(crate) result: Option<Operand>,
+}
+
+impl Operands<'_> {
+    /// The operands read, as many as the template takes.
+    pub(crate) fn read<const COUNT: usize>(&self) -> [Operand; COUNT] {
+        self.reads
+            .try_into()
+            .expect("internal: a template is handed the operands it takes")
+    }
+
+    /// Where the result goes, of an instruction that has one.
+    pub(crate) fn destination(&self) -> Operand {
+        self.result
+            .expect("internal: a template with a result is handed its place")
+    }
+}
+
+/// A word a template hands an instruction's leaf in the machine words,
+/// beside the operand the call's own argument carries
+/// (`MacroAssembler::hand_leaf_operand`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HandedOperand {
+    /// The word a register holds.
+    Register(Register),
+    /// The level the frame was entered at, loaded through `through`.
+    EnteredLevel { word: Memory, through: Register },
+}
+
+/// The call of an instruction's leaf: its arguments, the operand among
+/// them, and the further operands handed over before it
+/// (`MacroAssembler::hand_leaf_operand`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct InstructionLeaf {
+    pub(crate) leaf: LeafIndex,
+    pub(crate) arguments: [LeafArgument; 3],
+    pub(crate) handed: [Option<HandedOperand>; LEAF_OPERAND_COUNT],
+}
+
+/// Where the answer of an instruction's leaf goes
+/// (`MacroAssembler::call_instruction_leaf_out_of_line`), for a leaf that
+/// answers a word or `Word::NO_VALUE_BITS` where it refuses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LeafAnswer {
+    /// Into a register, from which the straight line goes on.
+    Register(Register),
+    /// Into the frame's recorded own-slot guard.
+    RecordedGuard(Memory),
+}
+
+/// Where a frame keeps what its own-slot instructions compare the receiver
+/// with and address its slots by (`MacroAssembler::own_slot_words`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct OwnSlotWords {
+    /// The guard of the receiver last found to have the level's slots.
+    pub(crate) guard: Memory,
+    /// The application the frame was entered at.
+    pub(crate) entered_level: Memory,
 }
 
 /// The size of an object `bump_allocate` places.
@@ -679,6 +938,25 @@ pub(crate) enum FloatOperand {
 
 pub(crate) use crate::jit::optimizing::snapshot::KnownLevel;
 
+/// The word no value is (`Word::NO_VALUE_BITS`), as an immediate operand.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the word is a tag over a payload of 0, asserted below"
+)]
+pub(crate) const NO_VALUE_IMMEDIATE: i32 = crate::heap::Word::NO_VALUE_BITS as i32;
+
+const _: () = assert!(crate::heap::Word::NO_VALUE_BITS < 8);
+
+/// The mirror leaf's answer for a row that declined
+/// (`Word::ROW_DECLINED_BITS`), as an immediate operand.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the word is a tag over a payload of 2, asserted below"
+)]
+pub(crate) const ROW_DECLINED_IMMEDIATE: i32 = crate::heap::Word::ROW_DECLINED_BITS as i32;
+
+const _: () = assert!(crate::heap::Word::ROW_DECLINED_BITS < 32);
+
 /// Code placed after the body's last instruction, out of the straight
 /// line: the paths a check takes only when it fails.
 #[derive(Clone, Copy, Debug)]
@@ -693,7 +971,7 @@ enum ColdPath {
     LeafCall {
         label: Label,
         leaf: LeafIndex,
-        arguments: [Operand; 3],
+        arguments: [LeafArgument; 3],
         result: Register,
         rejoin: Label,
     },
@@ -703,14 +981,46 @@ enum ColdPath {
     /// instruction there, or the budget's run-out (`spend_budget`).
     CheckedLeafCall {
         label: Label,
-        leaf: LeafIndex,
-        arguments: [Operand; 3],
+        call: InstructionLeaf,
         kind: ExitKind,
         program_counter: u32,
         rejoin: Label,
     },
+    /// The call of an instruction's leaf that answers a word
+    /// (`call_instruction_leaf_out_of_line`), its further operands handed
+    /// over first, then back into the straight line at `rejoin` with the
+    /// answer where `answer` says; the exit that re-executes the
+    /// instruction at `program_counter` when the leaf refused.
+    InstructionLeafCall {
+        label: Label,
+        call: InstructionLeaf,
+        answer: LeafAnswer,
+        program_counter: u32,
+        rejoin: Label,
+    },
+    /// The call of a leaf that decides a callee
+    /// (`call_deciding_leaf_out_of_line`), handed `operands` besides, then
+    /// back into the straight line at `rejoin` with the callee it decided
+    /// (`load_decided_callee`); the exit that re-executes the instruction
+    /// at `program_counter` when it decided none.
+    DecidingLeafCall {
+        label: Label,
+        leaf: LeafIndex,
+        operands: [Operand; LEAF_OPERAND_COUNT],
+        program_counter: u32,
+        rejoin: Label,
+    },
+    /// The store of the receiver of an initializer that runs no code
+    /// (`answer_callee_receiver_out_of_line`), then back into the straight
+    /// line at `rejoin`.
+    CalleeReceiverAnswer {
+        label: Label,
+        destination: Operand,
+        stands_at_extent: bool,
+        rejoin: Label,
+    },
     /// A prologue's growth of the activation stack (`grow_stack_if`): the
-    /// call's handover kept on the native stack across the growth leaf's
+    /// call's handover kept in the entry block across the growth leaf's
     /// call, then back into the straight line at `rejoin` when it made the
     /// room, and the exit `kind` otherwise.
     StackGrowth {
@@ -729,25 +1039,11 @@ enum ColdPath {
     },
 }
 
-/// Where an exit's kind word holds the words of the raw area the exiting
-/// frame runs with, above the kind itself (`exit_kind_word`).
-pub(crate) const RAW_WORDS_SHIFT: u32 = 8;
-
-/// The bits of an exit's kind word that hold the raw area's words, as the
-/// exit stub tests them.
-pub(crate) const RAW_WORDS_MASK: i32 = -(1 << RAW_WORDS_SHIFT);
-
-/// The word an exit hands the exit stub: `kind`, and above it the words
-/// of the raw area the exiting frame runs with, which the stub's walk
-/// takes off (`materialize::materialize_stack`).
-pub(crate) fn exit_kind_word(kind: ExitKind, raw_words: u16) -> u64 {
-    kind as u64 | u64::from(raw_words) << RAW_WORDS_SHIFT
-}
-
-/// The bytes of a raw area of `words` words.
-fn raw_area_bytes(words: u16) -> i32 {
-    i32::from(words) * WORD_BYTES
-}
+/// The words of its frame optimized code fills after each call, by the point,
+/// and the count its code keeps of them, `None` until the code is emitted
+/// (`MacroAssembler::set_unlisted_words`).
+#[cfg(test)]
+pub(crate) type UnlistedWords = (Vec<Vec<u16>>, Option<&'static std::sync::atomic::AtomicU64>);
 
 /// The assembler of one piece of machine code, speaking in the VM's idioms.
 ///
@@ -766,20 +1062,26 @@ pub(crate) struct MacroAssembler {
     program_counter: u32,
     cold_paths: Vec<ColdPath>,
     /// Whether a poll takes its exit unconditionally, as under
-    /// `NS_NEXT_STRESS_EXIT`: a safepoint is always requested.
+    /// `NS_NEXT_STRESS_EXIT_LOOPS`: a safepoint is always requested.
     exit_at_every_poll: bool,
     /// Whether optimized code gives no poll an entry, for a test
     /// (`set_refuse_poll_entries`).
     #[cfg(test)]
     refuse_poll_entries: bool,
+    /// For each interrupt point of optimized code, the words of the frame its
+    /// description leaves out, which a test fills after the point's call
+    /// (`set_unlisted_words`); `None` where none asks.
+    #[cfg(test)]
+    unlisted_words: Option<UnlistedWords>,
     /// Whether optimized code counts its interrupt points down to a
     /// forced exit (`count_down_to_deoptimize`), as under
-    /// `NS_NEXT_STRESS_DEOPT` -- and under `NS_NEXT_STRESS_INVALIDATE`,
-    /// whose forced exit leaves for the safepoint that runs its round.
+    /// `NS_NEXT_STRESS_FORCE_DEOPTS` -- and under
+    /// `NS_NEXT_STRESS_DISCARD_OPTIMIZED`, whose forced exit leaves for the
+    /// safepoint that runs its round.
     deoptimize_by_countdown: bool,
     /// Whether optimized code's push entry is an interrupt point of the
     /// countdown too (`count_down_at_entry`), as under
-    /// `NS_NEXT_STRESS_DEOPT` and `NS_NEXT_STRESS_INVALIDATE`.
+    /// `NS_NEXT_STRESS_FORCE_DEOPTS` and `NS_NEXT_STRESS_DISCARD_OPTIMIZED`.
     count_down_at_entry: bool,
     /// Whether a back edge counts itself (`count_back_edge`).
     count_back_edges: bool,
@@ -803,29 +1105,35 @@ pub(crate) struct MacroAssembler {
     /// straight line.
     #[cfg(debug_assertions)]
     cold_path_holds: Vec<(Vec<Register>, Vec<FloatRegister>)>,
-    /// The interrupt point of optimized code the code being emitted
-    /// belongs to, where it lies in an inlined scope (`set_site`): every
-    /// address inside the code it hands a leaf or an exit, and every
-    /// return address of its calls, is recorded with it, so that the walk
-    /// and the leaves find the chain of scopes the address stands in.
-    site: Option<u32>,
+    /// What the code being emitted records its addresses with (`Site`):
+    /// every address inside the code it hands a leaf or an exit, and every
+    /// return address of its calls.
+    site: Site,
     /// Each address recorded so (`site`): a label bound at it, and its
     /// point.
     site_addresses: Vec<(Label, u32)>,
-    /// For each cold path, by its index, the site it was queued in and
-    /// the raw area's words there (`raw_words`), which `finish` emits it
-    /// in and with: one list, so that a body pays one allocation for both.
-    cold_path_sites: Vec<(Option<u32>, u16)>,
-    /// The words of the raw area the code being emitted runs with
-    /// reserved below its frame's return address (`reserve_raw_area`):
-    /// what each exit hands the exit stub with its kind, so that the walk
-    /// finds the frame's return address above it
-    /// (`r[vm.machine.raw-area]`).
-    raw_words: u16,
-    /// How many words the frame register stands above the physical
-    /// frame's register 0 (`shift_frame`): optimized code moves it to an
-    /// inlined scope's register 0 around that scope's frame nodes.
-    frame_shift: i32,
+    /// Each place emitted that names a feedback site (`load_site_cell`,
+    /// `move_feedback_base`): a label bound where its instructions start.
+    site_places: Vec<(Label, SitePlaceKind)>,
+    /// For each cold path, by its index, the site it was queued in, which
+    /// `finish` emits it in.
+    cold_path_sites: Vec<Site>,
+    /// How far the frame of the code being emitted reaches, and where its
+    /// raw area begins (`set_frame_layout`).
+    frame_layout: FrameLayout,
+    /// Whether the code is a stub's, whose caller's return address lies
+    /// where the call left it (`begin_called_stub`).
+    is_called_stub: bool,
+    /// Whether the code stands on the thread's stack until it ends
+    /// (`leave_the_activation_stack`).
+    has_left_the_activation_stack: bool,
+    /// Where register 0 of the scope whose instructions are lowered is
+    /// numbered in the frame (`set_scope_offset`): 0 but in an inlined scope
+    /// of optimized code.
+    scope_offset: u16,
+    /// Where that scope keeps its guard and its entered level, if not where the
+    /// interpreter's frame has them (`set_scope`).
+    scope_own_slots: Option<(u16, u16)>,
     /// The `SmallInteger` tag tests emitted, which the optimizing
     /// compiler's tests count to see a known operand's left out.
     #[cfg(test)]
@@ -837,6 +1145,13 @@ pub(crate) struct MacroAssembler {
     /// `None` unless a listing is printed, so that a compile nothing
     /// prints records nothing; a label emits no byte either way.
     annotations: Option<Annotations>,
+}
+
+/// A count of a frame's registers as the `i32` a displacement is computed
+/// in: a frame is as long as the registers its scopes number in 16 bits, and
+/// a raw area's words, come to.
+pub(crate) fn register_count(count: u32) -> i32 {
+    i32::try_from(count).expect("internal: a frame's registers are far fewer")
 }
 
 /// The annotations a macro assembler records (`MacroAssembler::annotate`).
@@ -854,6 +1169,9 @@ struct Annotations {
 pub(crate) struct Finished {
     pub(crate) assembled: Assembled,
     pub(crate) sites: Vec<(Label, u32)>,
+    /// Every place of the code that names a feedback site, ascending, which
+    /// a slide of the sites rewrites.
+    pub(crate) site_places: Vec<SitePlace>,
     /// Where the instructions end: the alignment of the data words, which
     /// no instruction is, starts there, so that a listing decodes no
     /// padding as code.
@@ -891,9 +1209,11 @@ impl MacroAssembler {
             #[cfg(debug_assertions)]
             program_counter: 0,
             cold_paths: Vec::new(),
-            exit_at_every_poll: super::stress_exit_from_env(),
+            exit_at_every_poll: crate::stress::StressMode::ExitLoops.is_on_in_environment(),
             #[cfg(test)]
             refuse_poll_entries: false,
+            #[cfg(test)]
+            unlisted_words: None,
             deoptimize_by_countdown: false,
             count_down_at_entry: false,
             count_back_edges: false,
@@ -905,11 +1225,15 @@ impl MacroAssembler {
             floats_held: Vec::new(),
             #[cfg(debug_assertions)]
             cold_path_holds: Vec::new(),
-            site: None,
+            site: Site::Unrecorded,
             site_addresses: Vec::new(),
+            site_places: Vec::new(),
             cold_path_sites: Vec::new(),
-            raw_words: 0,
-            frame_shift: 0,
+            frame_layout: FrameLayout::default(),
+            is_called_stub: false,
+            has_left_the_activation_stack: false,
+            scope_offset: 0,
+            scope_own_slots: None,
             #[cfg(test)]
             small_integer_tag_tests: 0,
             annotations: None,
@@ -948,20 +1272,30 @@ impl MacroAssembler {
         }
     }
 
-    /// Says which interrupt point of optimized code the code emitted next
-    /// belongs to: `Some` for one inside an inlined scope, whose addresses
-    /// are recorded (`finish_with_sites`), `None` for the body's own
-    /// scope, whose addresses name the body alone.
-    pub(crate) fn set_site(&mut self, site: Option<u32>) {
+    /// Says what the code emitted next records its addresses with
+    /// (`finish_with_sites`).
+    pub(crate) fn set_site(&mut self, site: Site) {
         self.site = site;
+    }
+
+    /// The interrupt point an address of the code being emitted belongs
+    /// to; `None` for code that records none.
+    fn point_of_address(&self) -> Option<u32> {
+        match self.site {
+            Site::Unrecorded => None,
+            Site::Undescribed => {
+                panic!("internal: optimized code hands over an address no point describes")
+            }
+            Site::Point(point) => Some(point),
+        }
     }
 
     /// Records the address the code has reached, if it belongs to a site.
     fn record_site_address(&mut self) {
-        if let Some(site) = self.site {
+        if let Some(point) = self.point_of_address() {
             let label = self.assembler.label();
             self.assembler.bind(label);
-            self.site_addresses.push((label, site));
+            self.site_addresses.push((label, point));
         }
     }
 
@@ -972,78 +1306,220 @@ impl MacroAssembler {
         self.record_site_address();
     }
 
-    /// Moves the frame register `words` registers up (down, for a negative
-    /// count): optimized code's shift to an inlined scope's register 0
-    /// around that scope's frame nodes, so that every template runs
-    /// unchanged there (`docs/design/execution.md`, "Inlining").
-    /// Clobbers the flags.
-    pub(crate) fn shift_frame(&mut self, words: i32) {
-        if words == 0 {
-            return;
-        }
-        self.assembler
-            .add_immediate(self.roles.frame, words * WORD_BYTES);
-        self.frame_shift += words;
+    /// Numbers the registers of the instructions lowered next from `offset`
+    /// of the frame on, as those of an inlined scope of optimized code, whose
+    /// every operand and result is found by its number in the frame
+    /// (`docs/design/execution.md`, "Inlining"). Emits nothing: the frame
+    /// register stands at the frame's own register 0 throughout.
+    pub(crate) fn set_scope_offset(&mut self, offset: u16) {
+        self.scope_offset = offset;
+        self.scope_own_slots = None;
     }
 
-    /// How far the frame register stands above the physical frame's
-    /// register 0, in words.
-    pub(crate) fn frame_shift(&self) -> i32 {
-        self.frame_shift
+    /// `set_scope_offset` for a scope that keeps the guard and the entered
+    /// level its own-slot instructions read in the words `own_slots` of the
+    /// frame, if it has any (`optimizing::graph::ScopeWords`).
+    pub(crate) fn set_scope(&mut self, offset: u16, own_slots: Option<(u16, u16)>) {
+        self.scope_offset = offset;
+        self.scope_own_slots = own_slots;
     }
 
-    /// Declares the shift the frame register stands at where the code
-    /// emitted next runs: out-of-line code, entered from a place whose
-    /// shift it takes over. Emits nothing.
-    pub(crate) fn assume_frame_shift(&mut self, words: i32) {
-        self.frame_shift = words;
+    /// The number in the frame of the register `register` of the scope whose
+    /// instructions are lowered (`set_scope_offset`).
+    pub(crate) fn frame_operand_slot(&self, register: u16) -> FrameSlot {
+        let Some(physical) = register.checked_add(self.scope_offset) else {
+            unreachable!("internal: a scope's registers are numbered in its frame's");
+        };
+        FrameSlot(physical)
     }
 
-    /// The physical frame's register `physical`, wherever the frame
-    /// register stands (`shift_frame`).
+    /// The physical frame's register `physical`.
     fn physical_slot(&self, physical: u16) -> Memory {
         Memory {
             base: self.roles.frame,
-            displacement: (i32::from(physical) - self.frame_shift) * WORD_BYTES,
+            displacement: register_displacement(i32::from(physical)),
         }
     }
 
-    /// `load_frame_register` of the physical frame's register `physical`,
-    /// wherever the frame register stands.
+    /// `load_frame_register` of the physical frame's register `physical`.
     pub(crate) fn load_physical_register(&mut self, target: Register, physical: u16) {
         let slot = self.physical_slot(physical);
         self.load_frame_slot(target, slot, physical);
     }
 
+    /// `target :=` `operand`: a slot's word, refused in a debug build when
+    /// it is a dead register's, as `load_frame_register` refuses it, or a
+    /// register's. The operand's register is kept. Clobbers the flags and
+    /// the idiom scratch register.
+    pub(crate) fn load_operand(&mut self, target: Register, operand: Operand) {
+        match operand {
+            Operand::Slot(slot) => self.load_physical_register(target, slot.0),
+            Operand::Register(register) => {
+                self.check_operand_register(register);
+                self.assembler.move_register(target, register);
+            }
+            Operand::Constant(word) => self.load_immediate_word(target, word),
+        }
+    }
+
+    /// The register `operand` is in: its own, or `through`, into which a slot's
+    /// word or a constant is loaded (`load_operand`). For a template that keeps
+    /// the register as it is, since the operand's own must outlast every
+    /// decline (`Operand::Register`).
+    pub(crate) fn operand_in_register(&mut self, operand: Operand, through: Register) -> Register {
+        match operand {
+            Operand::Slot(_) | Operand::Constant(_) => {
+                self.load_operand(through, operand);
+                through
+            }
+            Operand::Register(register) => {
+                self.check_operand_register(register);
+                register
+            }
+        }
+    }
+
+    /// `operand :=` `source`: an instruction's result into its place, after
+    /// the template's last decline or exit. Keeps the flags.
+    pub(crate) fn store_operand(&mut self, operand: Operand, source: Register) {
+        match operand {
+            Operand::Slot(slot) => self.store_physical_register(slot.0, source),
+            Operand::Register(register) => {
+                self.check_operand_register(register);
+                self.assembler.move_register(register, source);
+            }
+            Operand::Constant(_) => unreachable!("internal: a constant is no result's place"),
+        }
+    }
+
+    /// `operand :=` `nil`, as `store_operand` stores a register's word.
+    pub(crate) fn store_nil(&mut self, operand: Operand) {
+        match operand {
+            Operand::Slot(slot) => {
+                let slot = self.physical_slot(slot.0);
+                self.assembler
+                    .store_immediate32(slot, crate::heap::Heap::machine_layout().nil_word);
+            }
+            Operand::Register(register) => {
+                self.check_operand_register(register);
+                self.assembler
+                    .move_immediate(register, crate::heap::Immediate::NIL.bits());
+            }
+            Operand::Constant(_) => unreachable!("internal: a constant is no result's place"),
+        }
+    }
+
+    /// `target :=` the address of the physical frame's word `slot`: what a
+    /// leaf that reads consecutive operands is handed. Clobbers the flags.
+    pub(crate) fn load_slot_address(&mut self, target: Register, slot: FrameSlot) {
+        let slot = self.physical_slot(slot.0);
+        self.assembler.move_register(target, slot.base);
+        self.assembler.add_immediate(target, slot.displacement);
+    }
+
+    fn check_operand_register(&self, register: Register) {
+        debug_assert!(
+            self.roles.takes_operand(register),
+            "internal: {register:?} is no register an operand may lie in"
+        );
+    }
+
     /// `store_frame_register` into the physical frame's register
-    /// `physical`, wherever the frame register stands. Keeps the flags.
+    /// `physical`. Keeps the flags.
     pub(crate) fn store_physical_register(&mut self, physical: u16, source: Register) {
+        #[cfg(test)]
+        frame_stores::record(physical);
         let slot = self.physical_slot(physical);
         self.assembler.store(Width::Word64, slot, source);
     }
 
+    /// `load_physical_register` of the interpreter's frame a loop's head is
+    /// entered from, whose words the run loop copied past the room the frame
+    /// has (`jit::switched_into_optimized`).
+    pub(crate) fn load_entering_register(&mut self, target: Register, register: u16) {
+        let slot = self.entering_slot(register);
+        self.load_frame_slot(target, slot, register);
+    }
+
+    /// `load_entering_register` of a word that is no value: a guard or a level
+    /// (`optimizing::metadata::head_scope_words`). Keeps the flags and every
+    /// scratch register.
+    pub(crate) fn load_entering_word(&mut self, target: Register, register: u16) {
+        let slot = self.entering_slot(register);
+        self.assembler.load(Width::Word64, target, slot);
+    }
+
+    fn entering_slot(&self, register: u16) -> Memory {
+        let copied = register_count(self.frame_layout.room()) + i32::from(register);
+        Memory {
+            base: self.roles.frame,
+            displacement: register_displacement(copied),
+        }
+    }
+
     /// `target :=` the frame word of the physical frame's register
-    /// `physical`, which optimized code wrote itself -- a `Float64`'s
-    /// shadow or the mark (`r[vm.machine.float-shadow]`) -- and so is never
-    /// dead, wherever the frame register stands. Unlike
-    /// `load_physical_register` it may load into the idioms' scratch
-    /// register. Keeps the flags.
-    pub(crate) fn load_physical_written_word(&mut self, target: Register, physical: u16) {
+    /// `physical`, which is read while the idiom scratch register, which the check of
+    /// `load_physical_register` computes in, holds the value a cycle of moves
+    /// saved. Keeps the flags and every scratch register.
+    pub(crate) fn load_physical_unchecked_word(&mut self, target: Register, physical: u16) {
         let slot = self.physical_slot(physical);
         self.assembler.load(Width::Word64, target, slot);
     }
 
+    /// `target :=` the 64 bits of the frame word of the physical frame's
+    /// register `physical`, unchanged: a tagged word on its way into another
+    /// where no general register is free for it. The word is never a dead
+    /// register's: the allocation's replay holds every move to reading a word
+    /// that holds its value. Keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn load_physical_raw(&mut self, target: FloatRegister, physical: u16) {
+        let slot = self.physical_slot(physical);
+        self.assembler.load_float(target, slot);
+    }
+
+    /// The physical frame's word `physical :=` the 64 bits in `source`, as
+    /// `load_physical_raw` read them. Keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn store_physical_raw(&mut self, physical: u16, source: FloatRegister) {
+        let slot = self.physical_slot(physical);
+        self.assembler.store_float(slot, source);
+    }
+
+    /// The physical frame's word `physical := word`, any word. Clobbers the
+    /// idiom scratch register. Keeps the flags.
+    pub(crate) fn store_physical_word(&mut self, physical: u16, word: u64) {
+        if let Ok(word) = i32::try_from(word) {
+            return self.store_physical_immediate(physical, word);
+        }
+        let scratch = self.roles.idiom_scratch;
+        self.assembler.move_immediate(scratch, word);
+        self.store_physical_register(physical, scratch);
+    }
+
     /// `target :=` the physical frame's header word `physical`, which is
-    /// never dead, wherever the frame register stands. Keeps the flags.
+    /// never dead. Keeps the flags.
     pub(crate) fn load_physical_header(&mut self, target: Register, physical: u16) {
         let slot = self.physical_slot(physical);
         self.assembler.load(Width::Word64, target, slot);
     }
 
     /// The physical frame's word `physical := word`, a word that fits a
-    /// sign-extended 32-bit immediate, wherever the frame register stands.
-    /// Keeps the flags.
+    /// sign-extended 32-bit immediate. Keeps the flags.
     pub(crate) fn store_physical_immediate(&mut self, physical: u16, word: i32) {
+        #[cfg(test)]
+        frame_stores::record(physical);
         let slot = self.physical_slot(physical);
         self.assembler.store_immediate32(slot, word);
     }
@@ -1078,26 +1554,25 @@ impl MacroAssembler {
         #[cfg(debug_assertions)]
         self.cold_path_holds
             .push((self.values_held.clone(), self.floats_held.clone()));
-        self.cold_path_sites.push((self.site, self.raw_words));
+        self.cold_path_sites.push(self.site);
         self.cold_paths.push(cold_path);
     }
 
-    /// Records that optimized code holds values in `registers`, all of
-    /// them `Roles::allocatable`, and `Float64`s in `floats`, all of them
-    /// `Roles::float_allocatable`, where the code emitted next runs, until
-    /// the next `hold_values`; the baseline holds none, and a frame node's
-    /// template is emitted after `hold_values(&[], &[])`, since every value is
-    /// written back before it. A cold path queued meanwhile keeps the set
-    /// held where it was queued. Only a debug build keeps it, to refuse
-    /// what would clobber one of them -- and only at the entry points that
-    /// check it: `temporary`, `call_leaf`, and the out-of-line leaf calls
-    /// (`call_leaf_out_of_line`, `call_leaf_out_of_line_or_exit`), whose
-    /// result register is taken as a temporary. An idiom that writes a
-    /// register through `assembler()`, or a scratch register a template
-    /// names through its roles, is not checked: every idiom optimized code
-    /// emits between two frame nodes takes each register it writes,
-    /// other than the one its own value is allocated to, through
-    /// `temporary`.
+    /// Records that optimized code holds values in `registers`, all of them
+    /// `Roles::allocatable`, and `Float64`s in `floats`, all of them
+    /// `Roles::float_allocatable`, where the code emitted next runs, until the
+    /// next `hold_values`; the baseline holds none, and a frame node's template
+    /// is emitted after `hold_values(&[], &[])`, since every value the code
+    /// goes on with lies in the frame by then. A cold path queued meanwhile
+    /// keeps the set held where it was queued. Only a debug build keeps it, to
+    /// refuse what would clobber one of them -- and only at the entry points
+    /// that check it: `temporary`, `call_leaf`, and the out-of-line leaf calls
+    /// (`call_leaf_out_of_line`, `call_leaf_out_of_line_or_exit`), whose result
+    /// register is taken as a temporary. An idiom that writes a register
+    /// through `assembler()`, or a scratch register a template names through
+    /// its roles, is not checked: every idiom optimized code emits between two
+    /// frame nodes takes each register it writes, other than the one its own
+    /// value is allocated to, through `temporary`.
     pub(crate) fn hold_values(&mut self, registers: &[Register], floats: &[FloatRegister]) {
         debug_assert!(
             registers
@@ -1184,7 +1659,7 @@ impl MacroAssembler {
     }
 
     /// Makes every poll emitted from now on exit at once (`true`) or only
-    /// on a requested safepoint, whatever `NS_NEXT_STRESS_EXIT` says.
+    /// on a requested safepoint, whatever `NS_NEXT_STRESS_EXIT_LOOPS` says.
     #[cfg(test)]
     pub(crate) fn set_exit_at_every_poll(&mut self, exit_at_every_poll: bool) {
         self.exit_at_every_poll = exit_at_every_poll;
@@ -1197,6 +1672,50 @@ impl MacroAssembler {
         self.refuse_poll_entries = refuse;
     }
 
+    /// Makes optimized code fill, after each call, the words of its
+    /// frame that the call's description leaves out -- `words`, by the
+    /// point -- with a word no reader of them can take for its own: what
+    /// code goes on to read there, a collection under the call would have
+    /// left stale. The code counts each word it fills.
+    #[cfg(test)]
+    pub(crate) fn set_unlisted_words(&mut self, words: Option<UnlistedWords>) {
+        self.unlisted_words = words;
+    }
+
+    /// Whether `set_unlisted_words` asked for the words to be filled.
+    #[cfg(test)]
+    pub(crate) fn fills_unlisted_words(&self) -> bool {
+        self.unlisted_words.is_some()
+    }
+
+    /// Fills the words `set_unlisted_words` gave the call just returned
+    /// from, once the frame register is the sender's again. The word is
+    /// `true`, an object the collector may trace and no class, closure or
+    /// frame object.
+    #[cfg(test)]
+    pub(crate) fn fill_unlisted_words(&mut self) {
+        let Site::Point(point) = self.site else {
+            return;
+        };
+        let Some((words, Some(count))) = &self.unlisted_words else {
+            return;
+        };
+        let count = count.as_ptr().expose_provenance() as u64;
+        let words = words.get(point as usize).cloned().unwrap_or_default();
+        let filler = i32::try_from(crate::heap::Immediate::boolean(true).bits())
+            .expect("internal: a Boolean is a small word");
+        for word in words {
+            self.store_physical_immediate(word, filler);
+            let base = self.roles.idiom_scratch;
+            self.assembler.move_immediate(base, count);
+            let count = Memory {
+                base,
+                displacement: 0,
+            };
+            self.assembler.subtract_from_memory(count, -1);
+        }
+    }
+
     /// Whether `set_refuse_poll_entries` asked for no poll entries.
     #[cfg(test)]
     pub(crate) fn refuses_poll_entries(&self) -> bool {
@@ -1204,16 +1723,17 @@ impl MacroAssembler {
     }
 
     /// Makes every interrupt point of the optimized code emitted from now
-    /// on count down to a forced exit (`true`), as under the deopt stress
-    /// mode, or emits nothing for the count (`count_down_to_deoptimize`).
+    /// on count down to a forced exit (`true`), as under the stress mode
+    /// `FORCE_DEOPTS`, or emits nothing for the count
+    /// (`count_down_to_deoptimize`).
     pub(crate) fn set_deoptimize_by_countdown(&mut self, deoptimize_by_countdown: bool) {
         self.deoptimize_by_countdown = deoptimize_by_countdown;
     }
 
     /// Makes the entry of the optimized code emitted from now on an
-    /// interrupt point of the countdown (`true`), as under the deopt and
-    /// the invalidate stress modes, whose countdown would otherwise never
-    /// move in a copy without a send or a loop -- one whose every callee
+    /// interrupt point of the countdown (`true`), as under the stress modes
+    /// `FORCE_DEOPTS` and `DISCARD_OPTIMIZED`, whose countdown would otherwise
+    /// never move in a copy without a send or a loop -- one whose every callee
     /// is inlined -- or emits nothing there
     /// (`count_down_at_entry`). Effective only with the countdown on
     /// (`set_deoptimize_by_countdown`).
@@ -1273,63 +1793,263 @@ impl MacroAssembler {
         }
     }
 
-    /// Tells apart, where the native stack pointer stands at a body's
-    /// base -- at an instruction boundary, or in the exit stub, which a
-    /// body jumps to -- the frame the stub that made the entry called
-    /// from every frame machine code pushed: jumps to `above` when a
-    /// compiled frame's return address lies above the entry's, and to
-    /// `entered_at_push` when the body is the entry stub's -- the run
-    /// loop's entry frame, whose header its push wrote -- and falls
-    /// through for the call stub's callee, a frame its prologue pushed.
-    /// The one test of which frame began the stretch, shared by the exit
-    /// stub (`stubs::assemble_exit_stub`) and a lean body's transfer
-    /// (`closures::transfer_to_twin`), so that the two cannot drift. Clobbers
-    /// the flags and `scratch`.
+    /// Tells apart, where the frame register stands at a compiled frame's
+    /// register 0, the frame the stub that made the entry called from
+    /// every frame machine code pushed: jumps to `above` when the frame
+    /// lies above the entry's, and to `entered_at_push` when it is the
+    /// entry stub's -- the run loop's entry frame, whose header its push
+    /// wrote -- and falls through for a call stub's callee, a frame its
+    /// prologue pushed. It compares the address of the frame's register 0
+    /// with the one every stub that makes an entry gave the frame register,
+    /// the block's `StackOrigin` less its `RegisterBase` in words: the
+    /// register 0 of a frame machine code pushed lies past its caller's
+    /// receiver (`FrameLayout::callee_register`), so no other frame of the
+    /// stretch has the entry's (`materialize::entry_registers` reads the
+    /// same words). The one test of which frame began the stretch,
+    /// shared by the exit stub (`stubs::assemble_exit_stub`) and a lean
+    /// body's transfer (`closures::transfer_to_twin`), so that the two
+    /// cannot drift. Clobbers the flags and `scratch`.
     pub(crate) fn branch_on_stretch_entry(
         &mut self,
         scratch: Register,
         above: Label,
         entered_at_push: Label,
     ) {
-        let saved_stack_pointer = self.block_word(BlockWord::SavedStackPointer);
+        let register_base = self.block_word(BlockWord::RegisterBase);
+        let stack_origin = self.block_word(BlockWord::StackOrigin);
         let entered_by_call = self.block_word(BlockWord::EnteredByCall);
-        let slot_bytes = self.abi.stack_slot_bytes();
+        let frame = self.roles.frame;
         let assembler = &mut self.assembler;
-        // The body was called with the stack pointer one slot below the
-        // saved one, the entry stub's return address; a compiled frame
-        // above it pushed one more each.
-        assembler.move_register(scratch, self.roles.stack_pointer);
-        assembler.add_immediate(scratch, slot_bytes);
-        assembler.compare_memory(scratch, saved_stack_pointer);
+        // The stack grows down: a frame's address and its distance from
+        // the origin add up to the origin for the entry's alone.
+        assembler.load(Width::Word64, scratch, register_base);
+        assembler.shift_left(scratch, WORD_SHIFT);
+        assembler.add(scratch, frame);
+        assembler.compare_memory(scratch, stack_origin);
         assembler.jump_if(Condition::NotEqual, above);
         assembler.load(Width::Word64, scratch, entered_by_call);
         assembler.compare_immediate(scratch, 0);
         assembler.jump_if(Condition::Equal, entered_at_push);
     }
 
-    /// Reserves the raw area of `words` words below the stack pointer, the
-    /// frame's raw slots (`store_float`), which every exit from here on
-    /// hands the exit stub (`exit_kind_word`). Keeps the flags.
-    pub(crate) fn reserve_raw_area(&mut self, words: u16) {
-        if words > 0 {
-            self.assembler.add_stack(-raw_area_bytes(words));
-        }
-        self.raw_words = words;
+    /// Says how the frame of the body whose code is emitted is laid out,
+    /// before its prologue.
+    pub(crate) fn set_frame_layout(&mut self, layout: FrameLayout) {
+        self.frame_layout = layout;
     }
 
-    /// Gives back the raw area `reserve_raw_area` reserved, on a way that
-    /// leaves the frame -- its return, a transfer into its body's twin --
-    /// whose code after this point the raw area still holds for every
-    /// other way. Keeps the flags.
-    pub(crate) fn release_raw_area(&mut self) {
-        if self.raw_words > 0 {
-            self.assembler.add_stack(raw_area_bytes(self.raw_words));
+    /// How the frame of the body whose code is emitted is laid out.
+    pub(crate) fn frame_layout(&self) -> FrameLayout {
+        self.frame_layout
+    }
+
+    /// Puts the stack pointer of an architecture whose calls push at the
+    /// frame's extent: at its last word, so that nothing pushed or written below the stack pointer --
+    /// a call's return address, what the operating system writes there at
+    /// a fault or a signal -- touches the frame. Where a body's code
+    /// begins, and after every call, which moved it. Keeps the flags.
+    pub(crate) fn stand_at_extent(&mut self) {
+        self.stand_after(register_count(self.frame_layout.extent));
+    }
+
+    /// Puts the stack pointer of an architecture whose calls push where a
+    /// call of the callee whose register 0 the frame register stands at
+    /// pushes its return address into the word it belongs in, the first
+    /// after the callee's `argument_count` arguments
+    /// (`frame_header::RETURN_ADDRESS`): at the last argument, which with
+    /// every word the caller still needs lies above it. Keeps the flags.
+    pub(crate) fn stand_at_call(&mut self, argument_count: u16) {
+        self.stand_after(i32::from(argument_count));
+    }
+
+    /// Puts the stack pointer of an architecture whose calls push at the last
+    /// of `count` words from the frame register's on. Keeps the flags.
+    pub(crate) fn stand_after(&mut self, count: i32) {
+        if self.abi.calls_push() {
+            let last = Memory {
+                base: self.roles.frame,
+                displacement: register_displacement(count - 1),
+            };
+            self.assembler.load_address(self.roles.stack_pointer, last);
         }
     }
 
-    /// The words of the raw area the code being emitted runs with.
-    pub(crate) fn raw_words(&self) -> u16 {
-        self.raw_words
+    /// Begins a stub a call reaches, which writes no frame of its own: the
+    /// return address stays where the call left it, and a leaf's call, which
+    /// takes the link register an architecture has, puts it back there
+    /// (`call_leaf`), so that the stub returns, refuses the call or goes on
+    /// in the callee as though it had been called itself.
+    pub(crate) fn begin_called_stub(&mut self) {
+        self.is_called_stub = true;
+    }
+
+    /// `target :=` the return address a stub was called with
+    /// (`begin_called_stub`), or a prologue before it keeps its own.
+    pub(crate) fn load_return_address(&mut self, target: Register) {
+        self.assembler.load_return_address(target);
+    }
+
+    /// Makes the frame of a call that reached a body, once nothing refuses
+    /// it any more and before anything is written past its arguments: its
+    /// return address in the word it belongs in, past its `argument_count`
+    /// arguments, and the stack pointer of an architecture whose calls push
+    /// at the frame's extent. Where a call pushes, the address lies in its
+    /// word already, unless the call was laid `on_other_slots`, on more
+    /// arguments than the body takes: an initializer the decision passed on
+    /// to from a level that takes some. It is then moved, and `nil` written
+    /// over the word it lay in, which nothing of the frame is in yet: one of
+    /// its header's or of its registers', or one past its extent, where the
+    /// frame is shorter than the arguments it was called with. Clobbers
+    /// `scratch`; keeps the flags.
+    pub(crate) fn begin_frame(
+        &mut self,
+        argument_count: u16,
+        on_other_slots: bool,
+        scratch: Register,
+    ) {
+        let place = self.physical_slot(argument_count);
+        if self.abi.calls_push() {
+            if on_other_slots {
+                self.assembler.load_return_address(scratch);
+                self.forget_pushed_return_address();
+            }
+            self.stand_at_extent();
+            if on_other_slots {
+                self.assembler.store(Width::Word64, place, scratch);
+            }
+        } else {
+            self.assembler.enter_called(place);
+        }
+    }
+
+    /// Moves the return address a stub was called with, and the stack
+    /// pointer of an architecture whose calls push with it, into the word at
+    /// `place`, for a stub that lays the frame it goes on in otherwise than
+    /// the call did; the word it lay in holds `nil`. Elsewhere it lies in no
+    /// frame yet, and nothing moves. Keeps `place` and the flags; clobbers
+    /// `scratch`.
+    pub(crate) fn move_return_address(&mut self, place: Register, scratch: Register) {
+        if self.abi.calls_push() {
+            self.assembler.load_return_address(scratch);
+            self.forget_pushed_return_address();
+            self.assembler
+                .move_register(self.roles.stack_pointer, place);
+            let place = self.host_return_address();
+            self.assembler.store(Width::Word64, place, scratch);
+        }
+    }
+
+    /// `nil` over the return address a call pushed, the stack pointer still
+    /// at it: an address of machine code lies in no word of a frame but the
+    /// one for it (`r[vm.machine.no-return-address-at-safepoint]`).
+    fn forget_pushed_return_address(&mut self) {
+        let nil = i32::try_from(crate::heap::Immediate::NIL.bits())
+            .expect("internal: nil is a small word");
+        let place = self.host_return_address();
+        self.assembler.store_immediate32(place, nil);
+    }
+
+    /// Takes the return address of the frame out of its word, past its
+    /// `argument_count` arguments, to where a `return_` finds it: the stack
+    /// pointer of an architecture whose calls push goes to it, so that every
+    /// word of the frame the return still needs is read before. Keeps the
+    /// flags.
+    pub(crate) fn restore_return_address(&mut self, argument_count: u16) {
+        let place = self.physical_slot(argument_count);
+        self.assembler.restore_return_address(place);
+    }
+
+    /// The word the return address of a function machine code is entered
+    /// at from Rust is kept in, on an architecture whose call leaves it in
+    /// a register: on top of the thread's stack, where any other's call
+    /// pushes it.
+    fn host_return_address(&self) -> Memory {
+        Memory {
+            base: self.roles.stack_pointer,
+            displacement: 0,
+        }
+    }
+
+    /// The first act of a stub Rust calls: its return address on the
+    /// thread's stack.
+    pub(crate) fn enter_from_rust(&mut self) {
+        if !self.abi.calls_push() {
+            self.assembler.add_stack(-self.abi.stack_slot_bytes());
+            let place = self.host_return_address();
+            self.assembler.enter_called(place);
+        }
+    }
+
+    /// The last act of a stub Rust called, the stack pointer where
+    /// `enter_from_rust` left it.
+    pub(crate) fn return_to_rust(&mut self) {
+        if !self.abi.calls_push() {
+            let place = self.host_return_address();
+            self.assembler.restore_return_address(place);
+            self.assembler.add_stack(self.abi.stack_slot_bytes());
+        }
+        self.assembler.return_();
+    }
+
+    /// Fixes where on the thread's stack every leaf call until the entry's
+    /// end lays its arguments, right below the entry stub's frame and
+    /// aligned as the host convention wants it (`BlockWord::LeafFrame`):
+    /// once an entry, since no entry of this thread nests in another
+    /// (`r[vm.machine.leaf-contract]`). Where no call pushes, the stack
+    /// pointer goes there for the whole entry. Clobbers the flags and the
+    /// idiom scratch register.
+    pub(crate) fn fix_leaf_frame(&mut self) {
+        let (stack_pointer, scratch) = (self.roles.stack_pointer, self.roles.idiom_scratch);
+        let leaf_frame = self.block_word(BlockWord::LeafFrame);
+        let frame_bytes = LeafCallLayout::of_abi(self.abi).frame_bytes;
+        self.assembler.move_register(scratch, stack_pointer);
+        self.assembler.and_immediate(scratch, -16);
+        self.assembler.add_immediate(scratch, -frame_bytes);
+        self.assembler.store(Width::Word64, leaf_frame, scratch);
+        if !self.abi.calls_push() {
+            self.assembler.move_register(stack_pointer, scratch);
+        }
+    }
+
+    /// Takes a refused call's return address (`ExitKind::PushRefused`) into
+    /// the entry block for the exit's walk, and, where the call pushed it
+    /// into the caller's window, `nil` into the word that held it, so that
+    /// no word of a frame goes on holding an address of machine code
+    /// (`r[vm.machine.no-return-address-at-safepoint]`): the one place that
+    /// ends a refused call's address. Keeps every register but `scratch`.
+    pub(crate) fn take_refused_return_address(&mut self, scratch: Register) {
+        let refused = self.block_word(BlockWord::RefusedReturnAddress);
+        self.assembler.load_return_address(scratch);
+        self.assembler.store(Width::Word64, refused, scratch);
+        self.end_the_call_for_the_return_predictor(scratch);
+        if self.abi.calls_push() {
+            self.forget_pushed_return_address();
+        }
+    }
+
+    /// Returns to the next operation instead of to the caller of the call that
+    /// reached the code, which nothing returns from any more, the stack pointer
+    /// where it stood. The processor predicts where a return goes by the calls
+    /// it saw; one that no return ends leaves every later return, all those of
+    /// the Rust functions the run loop called machine code through, a place
+    /// off, each mispredicted. This one is, and they are not.
+    fn end_the_call_for_the_return_predictor(&mut self, scratch: Register) {
+        // Where a return takes its address from: the word the call pushed, or
+        // the cursor of a walk that has not begun.
+        let place = if self.abi.calls_push() {
+            self.host_return_address()
+        } else {
+            self.block_word(BlockWord::WalkCursor)
+        };
+        let next = self.assembler.label();
+        self.assembler.load_label_address(scratch, next, 0);
+        self.assembler.store(Width::Word64, place, scratch);
+        self.assembler.restore_return_address(place);
+        self.assembler.return_();
+        self.assembler.bind(next);
+        if self.abi.calls_push() {
+            self.assembler.add_stack(-self.abi.stack_slot_bytes());
+        }
     }
 
     /// Saves the float registers the host convention has its callee
@@ -1354,6 +2074,69 @@ impl MacroAssembler {
             };
             self.assembler.store_preserved_float(slot, *register);
             displacement += each;
+        }
+    }
+
+    /// Stores every register machine code may hold a value in into the
+    /// entry block's word for it (`stubs::SavedRegisters`), whole, as it is
+    /// where this stands: the exit stub's first act, before any leaf it
+    /// calls clobbers one. The registers left out hold no value of the
+    /// code's: the stack pointer, and those AArch64's encoder keeps
+    /// for itself. Keeps the flags and every register.
+    pub(crate) fn save_registers(&mut self) {
+        let (registers, floats) = self.abi.registers_of_values();
+        for number in registers {
+            let word = self.saved_register(SavedRegisters::word_of(number));
+            self.assembler.store(Width::Word64, word, Register(number));
+        }
+        for number in floats {
+            let word = self.saved_register(SavedRegisters::word_of_float(number));
+            self.assembler.store_float(word, FloatRegister(number));
+        }
+        // Which `load_registers` takes up again, and by which a debug build
+        // holds it to the frame's extent (`jit::verify_stands_at_extent`).
+        if self.abi.calls_push() {
+            let stack_pointer = self.roles.stack_pointer;
+            let word = self.saved_register(SavedRegisters::word_of(stack_pointer.0));
+            self.assembler.store(Width::Word64, word, stack_pointer);
+        }
+    }
+
+    /// Loads every register `save_registers` stored back, but for the
+    /// context register, which holds the block's address already, and the
+    /// idiom scratch register, which holds nothing at an exit; then the
+    /// stack pointer of an architecture whose calls push, and, on any other,
+    /// what a refused call left in the link register
+    /// (`BlockWord::RefusedReturnAddress`), which is no value where no call
+    /// was refused. Keeps the flags.
+    pub(crate) fn load_registers(&mut self) {
+        let (registers, floats) = self.abi.registers_of_values();
+        for number in floats {
+            let word = self.saved_register(SavedRegisters::word_of_float(number));
+            self.assembler.load_float(FloatRegister(number), word);
+        }
+        let apart = [self.roles.context, self.roles.idiom_scratch];
+        for number in registers {
+            if !apart.contains(&Register(number)) {
+                let word = self.saved_register(SavedRegisters::word_of(number));
+                self.assembler.load(Width::Word64, Register(number), word);
+            }
+        }
+        if self.abi.calls_push() {
+            let stack_pointer = self.roles.stack_pointer;
+            let word = self.saved_register(SavedRegisters::word_of(stack_pointer.0));
+            self.assembler.load(Width::Word64, stack_pointer, word);
+        } else {
+            let refused = self.block_word(BlockWord::RefusedReturnAddress);
+            self.assembler.restore_return_address(refused);
+        }
+    }
+
+    fn saved_register(&self, word: usize) -> Memory {
+        Memory {
+            base: self.roles.context,
+            displacement: i32::try_from(word * 8)
+                .expect("internal: the entry block is smaller than a page"),
         }
     }
 
@@ -1405,12 +2188,10 @@ impl MacroAssembler {
         (each, saved + padding)
     }
 
-    /// The address of the frame's register `register`.
+    /// The address of the register `register` of the scope whose
+    /// instructions are lowered (`set_scope_offset`).
     fn frame_slot(&self, register: u16) -> Memory {
-        Memory {
-            base: self.roles.frame,
-            displacement: i32::from(register) * 8,
-        }
+        self.physical_slot(self.frame_operand_slot(register).0)
     }
 
     /// `target :=` the frame's register `register`. Clobbers the flags
@@ -1421,10 +2202,7 @@ impl MacroAssembler {
     /// never relies on the flags across it, in either build.
     pub(crate) fn load_frame_register(&mut self, target: Register, register: u16) {
         let slot = self.frame_slot(register);
-        let Ok(physical) = u16::try_from(i32::from(register) + self.frame_shift) else {
-            unreachable!("internal: a frame's register lies in its physical frame");
-        };
-        self.load_frame_slot(target, slot, physical);
+        self.load_frame_slot(target, slot, self.frame_operand_slot(register).0);
     }
 
     /// `target :=` the frame word at `slot`, the physical frame's register
@@ -1456,14 +2234,6 @@ impl MacroAssembler {
         }
         #[cfg(not(debug_assertions))]
         let _ = physical;
-    }
-
-    /// `target :=` the receiver of a frame whose code takes
-    /// `argument_count` arguments: a header word, which is never dead, so
-    /// nothing is checked. Keeps the flags.
-    pub(crate) fn load_receiver(&mut self, target: Register, argument_count: u16) {
-        let slot = self.frame_slot(crate::heap::Heap::receiver_register(argument_count));
-        self.assembler.load(Width::Word64, target, slot);
     }
 
     /// `target :=` field `index` of the object `object` names, with no
@@ -1516,8 +2286,7 @@ impl MacroAssembler {
 
     /// The frame's register `register := source`. Keeps the flags.
     pub(crate) fn store_frame_register(&mut self, register: u16, source: Register) {
-        let slot = self.frame_slot(register);
-        self.assembler.store(Width::Word64, slot, source);
+        self.store_physical_register(self.frame_operand_slot(register).0, source);
     }
 
     /// `target := word`. Keeps the flags.
@@ -1891,29 +2660,51 @@ impl MacroAssembler {
         tagged
     }
 
+    /// Leaves the activation stack for good: the stack pointer of an
+    /// architecture whose calls push goes to where the leaves run, and every
+    /// leaf called from here on finds it there and leaves it there. The exit
+    /// stub's, whose leaves push and rewrite frames that may end past where the
+    /// code left stood (`r[vm.machine.no-frame-below-stack-pointer]`). Elsewhere
+    /// it stands there all along. Keeps the flags and every register.
+    pub(crate) fn leave_the_activation_stack(&mut self) {
+        if self.abi.calls_push() {
+            let stack_pointer = self.roles.stack_pointer;
+            let leaf_frame = self.block_word(BlockWord::LeafFrame);
+            let saved = self.block_word(BlockWord::LeafStackPointer);
+            self.assembler
+                .load(Width::Word64, stack_pointer, leaf_frame);
+            // What a leaf may ask where the code goes on.
+            self.assembler.store(Width::Word64, saved, stack_pointer);
+            self.has_left_the_activation_stack = true;
+        }
+    }
+
     /// Calls `leaf` through the shim with `arguments`, leaving its answer
     /// in the roles' `leaf_result`. Only the pinned roles survive it: the
     /// caller has flushed every value it caches in a scratch register.
     /// Clobbers the flags.
     ///
-    /// The native stack is aligned here, at run time, rather than from a
-    /// depth the compiler tracks, since later stages call leaves from
-    /// depths it cannot know -- as Cog aligns the C stack before each call
-    /// into the runtime. Every operand held in a register is copied to the
-    /// stack before any argument register is written, so an operand may
-    /// sit in any register, an argument register included; a block word is
-    /// read through the context register, which no argument overwrites.
-    ///
-    /// The stack pointer the call aligns away from waits in the block's
-    /// `LeafStackPointer`, so that no register is pinned for it: a leaf
-    /// never enters machine code, so no second leaf call overwrites the
-    /// word before the first restores it.
+    /// The leaf runs on the thread's stack, never on the activation stack Rust
+    /// reaches as memory of its own (`r[vm.machine.leaf-contract]`): where
+    /// machine code's calls push, the stack pointer goes to the block's
+    /// `LeafFrame`, aligned once at the entry (`fix_leaf_frame`), and back
+    /// after the call to where it stood, which waits in the block's
+    /// `LeafStackPointer`, so that no register is pinned for it: a leaf never
+    /// enters machine code, so no second leaf call overwrites the word before
+    /// the first restores it. Once the code has left the activation stack for
+    /// good (`leave_the_activation_stack`), nothing of that is done. Elsewhere
+    /// it stands at `LeafFrame` all along, and a stub's return address, which
+    /// the call takes the register of, waits in the block instead
+    /// (`begin_called_stub`). Every operand held in a register is copied to the
+    /// stack before any argument register is written, so an operand may sit in
+    /// any register, an argument register included; a block word is read
+    /// through the context register, which no argument overwrites.
     ///
     /// # Panics
     ///
-    /// On an operand in the stack pointer, which the alignment overwrites
-    /// before the operand is read.
-    pub(crate) fn call_leaf(&mut self, leaf: LeafIndex, arguments: [Operand; 3]) {
+    /// On an operand in the stack pointer, which the call moves before the
+    /// operand is read.
+    pub(crate) fn call_leaf(&mut self, leaf: LeafIndex, arguments: [LeafArgument; 3]) {
         let roles = self.roles;
         // A value held past the survivors would be clobbered by the call
         // or by its arguments' placement.
@@ -1939,24 +2730,32 @@ impl MacroAssembler {
         let layout = LeafCallLayout::of_abi(self.abi);
         for argument in arguments {
             assert!(
-                argument != Operand::Register(stack_pointer),
-                "a leaf call's operand cannot be the stack pointer it realigns"
+                argument != LeafArgument::Register(stack_pointer),
+                "a leaf call's operand cannot be the stack pointer it moves"
             );
         }
-        // A byte offset into the frame the call carves below the aligned
-        // stack pointer, whatever the architecture's stack slot.
+        // A byte offset into the leaf frame, whatever the architecture's
+        // stack slot.
         let stack_slot = |displacement| Memory {
             base: stack_pointer,
             displacement,
         };
         let saved_stack_pointer = self.block_word(BlockWord::LeafStackPointer);
-        self.assembler
-            .store(Width::Word64, saved_stack_pointer, stack_pointer);
-        self.assembler.and_immediate(stack_pointer, -16);
-        self.assembler.add_stack(-layout.frame_bytes);
+        let kept_return_address = self.block_word(BlockWord::StubReturnAddress);
+        let calls_push = self.abi.calls_push();
+        let on_activation_stack = calls_push && !self.has_left_the_activation_stack;
+        if on_activation_stack {
+            let leaf_frame = self.block_word(BlockWord::LeafFrame);
+            self.assembler
+                .store(Width::Word64, saved_stack_pointer, stack_pointer);
+            self.assembler
+                .load(Width::Word64, stack_pointer, leaf_frame);
+        } else if !calls_push && self.is_called_stub {
+            self.assembler.enter_called(kept_return_address);
+        }
         let assignments = arguments.into_iter().zip(layout.places).zip(layout.copies);
         for ((argument, place), copy) in assignments.clone() {
-            if let Operand::Register(source) = argument {
+            if let LeafArgument::Register(source) = argument {
                 let displacement = match place {
                     Place::Register(_) => copy,
                     Place::Stack(displacement) => displacement,
@@ -1967,15 +2766,15 @@ impl MacroAssembler {
         }
         for ((argument, place), copy) in assignments {
             match (argument, place) {
-                (Operand::Register(_), Place::Register(target)) => {
+                (LeafArgument::Unread, _) | (LeafArgument::Register(_), Place::Stack(_)) => {}
+                (LeafArgument::Register(_), Place::Register(target)) => {
                     self.assembler.load(Width::Word64, target, stack_slot(copy));
                 }
-                (Operand::Register(_), Place::Stack(_)) => {}
-                (Operand::Block(word), Place::Register(target)) => {
+                (LeafArgument::Block(word), Place::Register(target)) => {
                     let address = self.block_word(word);
                     self.assembler.load(Width::Word64, target, address);
                 }
-                (Operand::Block(word), Place::Stack(displacement)) => {
+                (LeafArgument::Block(word), Place::Stack(displacement)) => {
                     let address = self.block_word(word);
                     self.assembler
                         .load(Width::Word64, roles.idiom_scratch, address);
@@ -1985,15 +2784,15 @@ impl MacroAssembler {
                         roles.idiom_scratch,
                     );
                 }
-                (Operand::CodeAddress, Place::Register(target)) => {
+                (LeafArgument::CodeAddress, Place::Register(target)) => {
                     self.load_code_address(target);
                 }
-                (Operand::BodyWord(index), Place::Register(target)) => {
+                (LeafArgument::BodyWord(index), Place::Register(target)) => {
                     let (label, displacement) = self.body_word(index);
                     self.assembler
                         .load_label_address(target, label, displacement);
                 }
-                (Operand::BodyWord(index), Place::Stack(displacement)) => {
+                (LeafArgument::BodyWord(index), Place::Stack(displacement)) => {
                     let (label, word) = self.body_word(index);
                     self.assembler
                         .load_label_address(roles.idiom_scratch, label, word);
@@ -2003,7 +2802,7 @@ impl MacroAssembler {
                         roles.idiom_scratch,
                     );
                 }
-                (Operand::CodeAddress, Place::Stack(displacement)) => {
+                (LeafArgument::CodeAddress, Place::Stack(displacement)) => {
                     self.load_code_address(roles.idiom_scratch);
                     self.assembler.store(
                         Width::Word64,
@@ -2011,10 +2810,10 @@ impl MacroAssembler {
                         roles.idiom_scratch,
                     );
                 }
-                (Operand::Immediate(word), Place::Register(target)) => {
+                (LeafArgument::Immediate(word), Place::Register(target)) => {
                     self.assembler.move_immediate(target, word);
                 }
-                (Operand::Immediate(word), Place::Stack(displacement)) => {
+                (LeafArgument::Immediate(word), Place::Stack(displacement)) => {
                     if let Ok(value) = i32::try_from(word.cast_signed()) {
                         self.assembler
                             .store_immediate32(stack_slot(displacement), value);
@@ -2037,15 +2836,19 @@ impl MacroAssembler {
             .load(Width::Word64, roles.idiom_scratch, shim);
         self.annotate(Annotation::Leaf(Leaf::name_of(leaf)));
         self.assembler.call_register(roles.idiom_scratch);
-        self.assembler
-            .load(Width::Word64, stack_pointer, saved_stack_pointer);
+        if on_activation_stack {
+            self.assembler
+                .load(Width::Word64, stack_pointer, saved_stack_pointer);
+        } else if !calls_push && self.is_called_stub {
+            self.assembler.restore_return_address(kept_return_address);
+        }
     }
 
     /// Calls the code at the address in `target`, and answers a label
     /// bound right after the `call` instruction: its return address, the
-    /// address the processor pushes, with nothing emitted between the two.
-    /// A send's call goes through here so that the exit's walk can map
-    /// the return address it finds on the native stack back to the send.
+    /// address the callee's frame keeps, with nothing emitted between the
+    /// two. A send's call goes through here so that the exit's walk can map
+    /// the return address it finds in a frame back to the send.
     pub(crate) fn call_returning(
         &mut self,
         target: Register,
@@ -2057,8 +2860,8 @@ impl MacroAssembler {
         self.assembler.call_register(target);
         let return_address = self.assembler.label();
         self.assembler.bind(return_address);
-        if let Some(site) = self.site {
-            self.site_addresses.push((return_address, site));
+        if let Some(point) = self.point_of_address() {
+            self.site_addresses.push((return_address, point));
         }
         return_address
     }
@@ -2077,8 +2880,7 @@ impl MacroAssembler {
     }
 
     /// `exit`, answering a label bound at the address it hands over: what
-    /// names a poll's exit in optimized code, so that the run loop finds
-    /// the entry the frame goes back in at once the safepoint is served
+    /// names a poll's exit in optimized code, by which the poll is found
     /// (`optimizing::emit::PollEntry`).
     pub(crate) fn exit_naming_its_address(
         &mut self,
@@ -2095,12 +2897,12 @@ impl MacroAssembler {
         address
     }
 
-    /// The rest of an exit once the code address is loaded: the kind and
-    /// the program counter, and the jump into the exit stub.
+    /// The rest of an exit once the code address is loaded: the kind and the
+    /// program counter, and the jump into the exit stub.
     fn jump_to_the_exit_stub(&mut self, kind: ExitKind, program_counter: u32) {
         let roles = self.roles;
         self.assembler
-            .move_immediate(roles.exit_kind(), exit_kind_word(kind, self.raw_words));
+            .move_immediate(roles.exit_kind(), kind as u64);
         self.assembler
             .move_immediate(roles.exit_program_counter(), u64::from(program_counter));
         let stub = self.block_word(BlockWord::ExitStub);
@@ -2117,9 +2919,10 @@ impl MacroAssembler {
     /// the exit that runs the instruction at `program_counter` again in
     /// the interpreter, as `ExitKind::Reexecute` does, named as a trap of
     /// a speculation resting on `site`, which it leaves in the block's
-    /// `ExitTrapSite` for the run loop that counts it. The caller has
-    /// written the frame back, and bound the label a failed guard jumps
-    /// to before it.
+    /// `ExitTrapSite` for the run loop that counts it. Nothing is stored
+    /// into the frame on the way: the exit reads each value where the
+    /// point's description says it lies (`optimizing::description`). The
+    /// caller has bound the label a failed guard jumps to before it.
     pub(crate) fn trap(&mut self, program_counter: u32, site: u32) {
         let scratch = self.roles.idiom_scratch;
         let trap_site = self.block_word(BlockWord::ExitTrapSite);
@@ -2152,7 +2955,7 @@ impl MacroAssembler {
         &mut self,
         label: Label,
         leaf: LeafIndex,
-        arguments: [Operand; 3],
+        arguments: [LeafArgument; 3],
         result: Register,
         rejoin: Label,
     ) {
@@ -2176,25 +2979,220 @@ impl MacroAssembler {
         &mut self,
         label: Label,
         leaf: LeafIndex,
-        arguments: [Operand; 3],
+        arguments: [LeafArgument; 3],
+        program_counter: u32,
+        rejoin: Label,
+    ) {
+        self.call_checking_leaf_out_of_line(
+            label,
+            InstructionLeaf {
+                leaf,
+                arguments,
+                handed: [None; LEAF_OPERAND_COUNT],
+            },
+            program_counter,
+            rejoin,
+        );
+    }
+
+    /// `call_leaf_out_of_line_or_exit` of an instruction's leaf that takes
+    /// more operands than its call's argument.
+    pub(crate) fn call_checking_leaf_out_of_line(
+        &mut self,
+        label: Label,
+        call: InstructionLeaf,
         program_counter: u32,
         rejoin: Label,
     ) {
         self.push_cold_path(ColdPath::CheckedLeafCall {
             label,
-            leaf,
-            arguments,
+            call,
             kind: ExitKind::Reexecute,
             program_counter,
             rejoin,
         });
     }
 
-    /// When `condition` holds -- the frame a prologue pushes, ending
-    /// `extent` bytes from the activation stack's base, ends past the
-    /// ordinary end -- calls `leaf`, the growth leaf
+    /// Makes `call`, of the leaf of the instruction at `program_counter`, out
+    /// of line at `label`; puts the word it answers where `answer` says and
+    /// jumps back to `rejoin`, or, where it refused
+    /// (`Word::NO_VALUE_BITS`), having changed nothing, takes the exit that
+    /// re-executes the instruction. The leaf reads and writes no register of
+    /// the frame, so the operands are as they were at that exit. The call
+    /// keeps only the pinned roles and the registers `Roles::takes_operand`
+    /// names.
+    pub(crate) fn call_instruction_leaf_out_of_line(
+        &mut self,
+        label: Label,
+        call: InstructionLeaf,
+        answer: LeafAnswer,
+        program_counter: u32,
+        rejoin: Label,
+    ) {
+        self.push_cold_path(ColdPath::InstructionLeafCall {
+            label,
+            call,
+            answer,
+            program_counter,
+            rejoin,
+        });
+    }
+
+    /// Calls `leaf`, which decides the callee of the instruction at
+    /// `program_counter` and answers its entry, handed `operands` besides.
+    pub(crate) fn call_deciding_leaf(
+        &mut self,
+        leaf: LeafIndex,
+        operands: [Operand; LEAF_OPERAND_COUNT],
+        program_counter: u32,
+    ) {
+        let through = [self.roles.callee_receiver(), self.roles.callee_class()];
+        let [first, second] = operands;
+        let handed = [
+            self.operand_in_register(first, through[0]),
+            self.operand_in_register(second, through[1]),
+        ];
+        self.call_instruction_leaf(InstructionLeaf {
+            leaf,
+            arguments: [
+                LeafArgument::Unread,
+                LeafArgument::Immediate(u64::from(program_counter)),
+                LeafArgument::CodeAddress,
+            ],
+            handed: handed.map(|register| Some(HandedOperand::Register(register))),
+        });
+    }
+
+    /// `call_deciding_leaf` out of line at `label`, then back at `rejoin`
+    /// with the callee decided (`load_decided_callee`), or, where the leaf
+    /// decided none, the exit that re-executes the instruction: the slow
+    /// path of a decision a call site's cell records, whose call the
+    /// straight line falls into on a hit, no jump before it.
+    pub(crate) fn call_deciding_leaf_out_of_line(
+        &mut self,
+        label: Label,
+        leaf: LeafIndex,
+        operands: [Operand; LEAF_OPERAND_COUNT],
+        program_counter: u32,
+        rejoin: Label,
+    ) {
+        self.push_cold_path(ColdPath::DecidingLeafCall {
+            label,
+            leaf,
+            operands,
+            program_counter,
+            rejoin,
+        });
+    }
+
+    /// The callee a leaf decided and answered the entry of: the entry in
+    /// `send_entry`, its receiver and its class, which the leaf left in the
+    /// machine words, in the callee's roles; or, where it answered 0, the
+    /// exit that re-executes the instruction at `program_counter`.
+    pub(crate) fn load_decided_callee(&mut self, program_counter: u32) {
+        self.assembler.compare_immediate(self.roles.leaf_result, 0);
+        self.exit_if(Condition::Equal, ExitKind::Reexecute, program_counter);
+        let machine_words = self.roles.idiom_scratch;
+        self.load_machine_words(machine_words);
+        self.assembler
+            .move_register(self.roles.send_entry, self.roles.leaf_result);
+        self.assembler.load(
+            Width::Word64,
+            self.roles.callee_receiver(),
+            Self::machine_word(machine_words, MachineWord::CalleeReceiver),
+        );
+        self.assembler.load(
+            Width::Word64,
+            self.roles.callee_class(),
+            Self::machine_word(machine_words, MachineWord::CalleeClass),
+        );
+    }
+
+    /// At `label`, out of line, answers the callee's receiver into
+    /// `destination` without a call and goes on at `rejoin`, the stack
+    /// pointer put back at the frame's extent first where
+    /// `stands_at_extent`, for a call that was to be laid above it. Out of
+    /// line so that a call that is made returns into the code after it with
+    /// no jump over this store: a jump there costs a chain of initializers
+    /// up to a tenth of its time, by where the code happens to lie
+    /// (`docs/design/execution.md`, "The one stack, measured 2026-12-25").
+    pub(crate) fn answer_callee_receiver_out_of_line(
+        &mut self,
+        label: Label,
+        destination: Operand,
+        stands_at_extent: bool,
+        rejoin: Label,
+    ) {
+        self.push_cold_path(ColdPath::CalleeReceiverAnswer {
+            label,
+            destination,
+            stands_at_extent,
+            rejoin,
+        });
+    }
+
+    /// Hands a leaf called next the operand `index` past the one its call
+    /// carries (`MachineWord::LeafOperand`), outside the activation, whose
+    /// registers no leaf of an instruction with operands reads. Clobbers the
+    /// idiom scratch register.
+    fn hand_leaf_operand(&mut self, index: usize, operand: HandedOperand) {
+        let source = match operand {
+            HandedOperand::Register(register) => register,
+            HandedOperand::EnteredLevel { word, through } => {
+                self.assembler.load(Width::Word64, through, word);
+                through
+            }
+        };
+        let machine_words = self.roles.idiom_scratch;
+        debug_assert_ne!(
+            source, machine_words,
+            "internal: an operand handed over is not in the idioms' scratch register"
+        );
+        self.load_machine_words(machine_words);
+        self.assembler.store(
+            Width::Word64,
+            Self::machine_word(machine_words, MachineWord::LeafOperand(index)),
+            source,
+        );
+    }
+
+    /// Hands a leaf called next the words `operands` hold as its further
+    /// operands, as `hand_leaf_operand` hands one: for a template that places
+    /// something else between them and the call. Clobbers the idiom scratch
+    /// register.
+    pub(crate) fn hand_leaf_operands(&mut self, operands: [Register; LEAF_OPERAND_COUNT]) {
+        let machine_words = self.roles.idiom_scratch;
+        self.load_machine_words(machine_words);
+        for (index, source) in operands.into_iter().enumerate() {
+            debug_assert_ne!(
+                source, machine_words,
+                "internal: an operand handed over is not in the idioms' scratch register"
+            );
+            self.assembler.store(
+                Width::Word64,
+                Self::machine_word(machine_words, MachineWord::LeafOperand(index)),
+                source,
+            );
+        }
+    }
+
+    /// `call_leaf` of an instruction's leaf, its further operands handed
+    /// over first. The call's own operand is kept meanwhile, since a level is
+    /// loaded through a register that holds none.
+    pub(crate) fn call_instruction_leaf(&mut self, call: InstructionLeaf) {
+        for (index, operand) in call.handed.into_iter().enumerate() {
+            if let Some(operand) = operand {
+                self.hand_leaf_operand(index, operand);
+            }
+        }
+        self.call_leaf(call.leaf, call.arguments);
+    }
+
+    /// When `condition` holds -- the frame a prologue pushes, whose first
+    /// word past it has the address in `extent`, ends past the ordinary
+    /// end, below its address -- calls `leaf`, the growth leaf
     /// (`jit::leaves::grow_stack`), out of line with `extent`, keeping the
-    /// call's handover (`Roles::call_handover`) on the native stack across
+    /// call's handover (`Roles::call_handover`) in the entry block across
     /// it: back here when it made the room, so that the push goes on in
     /// machine code, and the exit `kind` when the ordinary room cannot hold
     /// the frame, nothing changed. Falls through otherwise.
@@ -2649,10 +3647,10 @@ impl MacroAssembler {
         }
     }
 
-    /// The native stack's word `slot` words above the stack pointer :=
-    /// the double in `source`, its 64 bits unchanged: a raw double kept
-    /// in memory the collector never reads, across code that needs its
-    /// register. `source` is kept; keeps the flags.
+    /// The raw area's word `slot` := the double in `source`, its 64 bits
+    /// unchanged: a raw double kept in memory the collector never reads
+    /// (`r[vm.machine.raw-area]`), across code that needs its register.
+    /// `source` is kept; keeps the flags.
     #[cfg_attr(
         not(any(ns_jit, test)),
         expect(
@@ -2661,13 +3659,12 @@ impl MacroAssembler {
         )
     )]
     pub(crate) fn store_float(&mut self, slot: u16, source: FloatRegister) {
-        let slot = self.native_stack_slot(slot);
+        let slot = self.raw_slot(slot);
         self.assembler.store_float(slot, source);
     }
 
-    /// `target :=` the double `store_float` stored in the native stack's
-    /// word `slot` words above the stack pointer, its 64 bits unchanged.
-    /// Keeps the flags.
+    /// `target :=` the double `store_float` stored in the raw area's word
+    /// `slot`, its 64 bits unchanged. Keeps the flags.
     #[cfg_attr(
         not(any(ns_jit, test)),
         expect(
@@ -2676,16 +3673,11 @@ impl MacroAssembler {
         )
     )]
     pub(crate) fn load_float_raw(&mut self, target: FloatRegister, slot: u16) {
-        let slot = self.native_stack_slot(slot);
+        let slot = self.raw_slot(slot);
         self.assembler.load_float(target, slot);
     }
 
-    /// The native stack's word `slot` words above the stack pointer :=
-    /// the word in `source`: a value bound to no frame register, kept in
-    /// memory the collector never reads while no register is free for it
-    /// -- which it may be only because no collection runs before it is
-    /// loaded back (`allocate`'s "Where a value is"). `source` is kept;
-    /// keeps the flags.
+    /// The raw area's word `slot`.
     #[cfg_attr(
         not(any(ns_jit, test)),
         expect(
@@ -2693,37 +3685,11 @@ impl MacroAssembler {
             reason = "without a JIT only the optimizing compiler's tests build a graph"
         )
     )]
-    pub(crate) fn store_raw_word(&mut self, slot: u16, source: Register) {
-        let slot = self.native_stack_slot(slot);
-        self.assembler.store(Width::Word64, slot, source);
-    }
-
-    /// `target :=` the word `store_raw_word` stored in the native stack's
-    /// word `slot` words above the stack pointer. Keeps the flags.
-    #[cfg_attr(
-        not(any(ns_jit, test)),
-        expect(
-            dead_code,
-            reason = "without a JIT only the optimizing compiler's tests build a graph"
-        )
-    )]
-    pub(crate) fn load_raw_word(&mut self, target: Register, slot: u16) {
-        let slot = self.native_stack_slot(slot);
-        self.assembler.load(Width::Word64, target, slot);
-    }
-
-    /// The native stack's word `slot` words above the stack pointer.
-    #[cfg_attr(
-        not(any(ns_jit, test)),
-        expect(
-            dead_code,
-            reason = "without a JIT only the optimizing compiler's tests build a graph"
-        )
-    )]
-    fn native_stack_slot(&self, slot: u16) -> Memory {
+    fn raw_slot(&self, slot: u16) -> Memory {
+        let register = register_count(self.frame_layout.raw_start) + i32::from(slot);
         Memory {
-            base: self.roles.stack_pointer,
-            displacement: i32::from(slot) * WORD_BYTES,
+            base: self.roles.frame,
+            displacement: register_displacement(register),
         }
     }
 
@@ -3080,9 +4046,9 @@ impl MacroAssembler {
             remember,
             super::leaves::Leaf::Remember.index(),
             [
-                Operand::Register(holder),
-                Operand::Immediate(0),
-                Operand::Immediate(0),
+                LeafArgument::Register(holder),
+                LeafArgument::Immediate(0),
+                LeafArgument::Immediate(0),
             ],
             holder,
             done,
@@ -4129,15 +5095,18 @@ impl MacroAssembler {
         self.assembler.bind(rejoin);
         self.push_cold_path(ColdPath::CheckedLeafCall {
             label: cold,
-            leaf: match spend {
-                Spend::Entry => super::leaves::Leaf::EntryBudget.index(),
-                Spend::BackJump => super::leaves::Leaf::Budget.index(),
+            call: InstructionLeaf {
+                leaf: match spend {
+                    Spend::Entry => super::leaves::Leaf::EntryBudget.index(),
+                    Spend::BackJump => super::leaves::Leaf::Budget.index(),
+                },
+                arguments: [
+                    LeafArgument::Register(scratch),
+                    LeafArgument::Register(self.roles.frame),
+                    LeafArgument::CodeAddress,
+                ],
+                handed: [None; LEAF_OPERAND_COUNT],
             },
-            arguments: [
-                Operand::Register(scratch),
-                Operand::Register(self.roles.frame),
-                Operand::CodeAddress,
-            ],
             kind: ExitKind::BudgetSpent,
             program_counter,
             rejoin,
@@ -4323,37 +5292,33 @@ impl MacroAssembler {
         assembler.bind(done);
     }
 
-    /// `target :=` §3.3's enclosing object at lexical `depth` of the frame
-    /// whose code takes `argument_count` arguments, as
+    /// `target :=` §3.3's enclosing object at lexical `depth` of code that
+    /// runs for `receiver` with `current_class` as its current class, as
     /// `dispatch::kth_enclosing_object` finds it from
-    /// `LexicalOrigin::Class`, instruction for instruction: the receiver,
-    /// header place 0, at depth 0; otherwise the walk out from the current
-    /// class, header place 1, along the declaring-class fields, each
-    /// level's enclosing-object field the object one step out, and `nil`
-    /// where a level, or the object, is missing -- a top-level
-    /// activation's, a module root's. Both header places are written by
-    /// the time the frame's code runs. Clobbers the flags and the idiom
+    /// `LexicalOrigin::Class`, instruction for instruction: the receiver at
+    /// depth 0; otherwise the walk out from the current class along the
+    /// declaring-class fields, each level's enclosing-object field the
+    /// object one step out, and `nil` where a level, or the object, is
+    /// missing -- a top-level activation's, a module root's. Only the
+    /// operand the depth asks for is read. Clobbers the flags and the idiom
     /// scratch register.
     pub(crate) fn load_enclosing_object(
         &mut self,
         target: Register,
-        argument_count: u16,
+        receiver: Operand,
+        current_class: Operand,
         depth: u16,
     ) {
-        let receiver_place = crate::heap::Heap::receiver_register(argument_count);
-        let receiver = self.frame_slot(receiver_place);
-        let current_class =
-            self.frame_slot(crate::heap::Heap::current_class_register(argument_count));
+        if depth == 0 {
+            self.load_operand(target, receiver);
+            return;
+        }
+        self.load_operand(target, current_class);
         let layout = crate::heap::Heap::machine_layout();
         let object_space = self.roles.object_space;
         let scratch = self.roles.idiom_scratch;
         let assembler = &mut self.assembler;
-        if depth == 0 {
-            assembler.load(Width::Word64, target, receiver);
-            return;
-        }
         let (missing, done) = (assembler.label(), assembler.label());
-        assembler.load(Width::Word64, target, current_class);
         for step in 1..=depth {
             // The level: the current class, then each declaring class.
             assembler.test_immediate(target, layout.tag_mask);
@@ -4387,27 +5352,26 @@ impl MacroAssembler {
         assembler.bind(done);
     }
 
-    /// `target :=` §5.9's N at lexical `depth` of the frame whose code
-    /// takes `argument_count` arguments, as `dispatch::kth_lexical_class`
-    /// finds it from `LexicalOrigin::Class`, instruction for instruction:
-    /// the current class, header place 1, then `depth` steps out along the
+    /// `target :=` §5.9's N at lexical `depth` of code that runs with
+    /// `current_class` as its current class, as
+    /// `dispatch::kth_lexical_class` finds it from `LexicalOrigin::Class`,
+    /// instruction for instruction: the class, then `depth` steps out along the
     /// declaring-class fields; a jump to `missing` where the chain is
     /// shorter, where the Rust answers `None`, with `target` then holding
     /// no class -- the word that ended the walk -- which the code at
-    /// `missing` must not read. Clobbers the flags.
+    /// `missing` must not read. Clobbers the flags and, for a class in a
+    /// slot, the idiom scratch register.
     pub(crate) fn load_lexical_class(
         &mut self,
         target: Register,
-        argument_count: u16,
+        current_class: Operand,
         depth: u16,
         missing: Label,
     ) {
-        let current_class =
-            self.frame_slot(crate::heap::Heap::current_class_register(argument_count));
+        self.load_operand(target, current_class);
         let layout = crate::heap::Heap::machine_layout();
         let object_space = self.roles.object_space;
         let assembler = &mut self.assembler;
-        assembler.load(Width::Word64, target, current_class);
         for _ in 0..depth {
             assembler.test_immediate(target, layout.tag_mask);
             assembler.jump_if(Condition::NotEqual, missing);
@@ -4425,23 +5389,21 @@ impl MacroAssembler {
         assembler.jump_if(Condition::NotEqual, missing);
     }
 
-    /// `target :=` S, the superclass of the current class of the frame
-    /// whose code takes `argument_count` arguments, as
-    /// `interpreter::sends::super_start` finds it, exiting at the send,
-    /// `program_counter`, where there is no current class or no
-    /// superclass, so that the interpreter raises the error the uncached
-    /// `super` send raises. Clobbers the flags.
+    /// `target :=` S, the superclass of `current_class`, the current class
+    /// of the code the send is in, as `interpreter::sends::super_start`
+    /// finds it, exiting at the send, `program_counter`, where there is no
+    /// current class or no superclass, so that the interpreter raises the
+    /// error the uncached `super` send raises. Clobbers the flags and, for
+    /// a class in a slot, the idiom scratch register.
     pub(crate) fn load_superclass(
         &mut self,
         target: Register,
-        argument_count: u16,
+        current_class: Operand,
         program_counter: u32,
     ) {
         let layout = crate::heap::Heap::machine_layout();
-        let current_class =
-            self.frame_slot(crate::heap::Heap::current_class_register(argument_count));
         let object_space = self.roles.object_space;
-        self.assembler.load(Width::Word64, target, current_class);
+        self.load_operand(target, current_class);
         self.assembler.test_immediate(target, layout.tag_mask);
         self.exit_if(Condition::NotEqual, ExitKind::Reexecute, program_counter);
         self.assembler.add(target, object_space);
@@ -4472,13 +5434,48 @@ impl MacroAssembler {
         self.assembler.jump_if(Condition::NotEqual, missed);
     }
 
+    /// `cell :=` the address of a site's cell, `offset` bytes past the site
+    /// cells, whose address `cells` takes; both may be one register. The one
+    /// way machine code names a site's cell: a slide of the sites rewrites
+    /// the offset in place (`SitePlaceKind::Cell`). Keeps the flags.
+    pub(crate) fn load_site_cell(&mut self, cell: Register, cells: Register, offset: u32) {
+        let word = self.block_word(BlockWord::Cells);
+        self.assembler.load(Width::Word64, cells, word);
+        self.note_site_place(SitePlaceKind::Cell);
+        self.assembler.add_rewritable(cell, cells, offset);
+    }
+
+    /// `target :=` `base` as a closure holds it, which a slide of the sites
+    /// rewrites in place (`SitePlaceKind::ClosureBase`), but for
+    /// `NOT_ASSIGNED`, which none moves.
+    pub(crate) fn move_feedback_base(&mut self, target: Register, base: FeedbackBase) {
+        match site_places::closure_base_word(base) {
+            Some(word) => {
+                self.note_site_place(SitePlaceKind::ClosureBase);
+                self.assembler.move_rewritable(target, word);
+            }
+            None => self.assembler.move_immediate(
+                target,
+                crate::heap::Heap::machine_count_word(base.raw() as usize),
+            ),
+        }
+    }
+
+    /// Records the operation emitted next as a place a slide of the sites
+    /// rewrites.
+    fn note_site_place(&mut self, kind: SitePlaceKind) {
+        let label = self.assembler.label();
+        self.assembler.bind(label);
+        self.site_places.push((label, kind));
+    }
+
     /// `cell :=` the address of the initializer cell whose guard is the
     /// application word of the class object in `start`, which `guard`
-    /// takes (`Heap::class_application_word`): the site's own cell, `cell`
-    /// bytes past `cells`, the site cells' address, where its guard is
-    /// that word; else, where the site's cell names the cells of a site
-    /// that holds several records (`initializers::SEVERAL_RECORDS`), the
-    /// first of them whose guard is, in their order, as
+    /// takes (`Heap::class_application_word`): the site's own cell, whose
+    /// address `cell` holds before, where its guard is that word; else,
+    /// where the site's cell names the cells of a site that holds several
+    /// records (`initializers::SEVERAL_RECORDS`), `cells` the site cells'
+    /// address, the first of them whose guard is, in their order, as
     /// `Mutator::initializer_hit` finds the record; a jump to `missed`
     /// otherwise. `start` and `cells` are kept; clobbers the flags and
     /// `level`.
@@ -4486,7 +5483,6 @@ impl MacroAssembler {
         &mut self,
         [cell, cells, guard, level]: [Register; 4],
         start: Register,
-        displacement: i32,
         missed: Label,
     ) {
         use crate::interpreter::inline_cache::{
@@ -4504,8 +5500,6 @@ impl MacroAssembler {
         self.load_application_word(guard, start);
         let assembler = &mut self.assembler;
         let found = assembler.label();
-        assembler.move_register(cell, cells);
-        assembler.add_immediate(cell, displacement);
         assembler.compare_memory(guard, word(cell, CELL_GUARD_WORD));
         assembler.jump_if(Condition::Equal, found);
         // `SEVERAL_RECORDS`, all ones, sign-extended from the immediate.
@@ -4917,15 +5911,33 @@ impl MacroAssembler {
         assembler.add(row, scratch);
     }
 
-    /// Jumps to `cold` unless the receiver of the frame, whose code takes
-    /// `argument_count` arguments, is an object whose header's guard is
-    /// the one the frame recorded (`frame_header::GUARD`) and not
+    /// Where the frame whose code takes `argument_count` arguments keeps
+    /// the guard its own-slot instructions record (`frame_header::GUARD`)
+    /// and the level it was entered at (`frame_header::ENTERED_LEVEL`): no
+    /// values of the program and so no operands, and found here alone by
+    /// every template that reads or records one.
+    pub(crate) fn own_slot_words(&self, argument_count: u16) -> OwnSlotWords {
+        if let Some((guard, entered_level)) = self.scope_own_slots {
+            return OwnSlotWords {
+                guard: self.physical_slot(guard),
+                entered_level: self.physical_slot(entered_level),
+            };
+        }
+        let (guard, entered_level) = crate::heap::Heap::own_slot_registers(argument_count);
+        OwnSlotWords {
+            guard: self.frame_slot(guard),
+            entered_level: self.frame_slot(entered_level),
+        }
+    }
+
+    /// Jumps to `cold` unless `receiver` holds an object whose header's
+    /// guard is the one the frame recorded (`own_slot_words`) and not
     /// `DispatchId::NONE`: the hot path of
     /// `interpreter::locals::check_own_slots`, one header load and one
-    /// compare. `receiver :=` the receiver; clobbers the flags and `guard`.
+    /// compare. `receiver` is kept; clobbers the flags and `guard`.
     pub(crate) fn check_own_slot_guard(
         &mut self,
-        argument_count: u16,
+        words: OwnSlotWords,
         receiver: Register,
         guard: Register,
         cold: Label,
@@ -4935,10 +5947,7 @@ impl MacroAssembler {
             "internal: the guard check keeps its receiver"
         );
         let layout = crate::heap::Heap::machine_layout();
-        let (guard_register, _) = crate::heap::Heap::own_slot_registers(argument_count);
-        let recorded = self.frame_slot(guard_register);
         let object_space = self.roles.object_space;
-        self.load_receiver(receiver, argument_count);
         self.jump_unless_object(receiver, cold);
         let assembler = &mut self.assembler;
         assembler.move_register(guard, receiver);
@@ -4960,13 +5969,13 @@ impl MacroAssembler {
         assembler.and_immediate(guard, layout.guard_mask);
         assembler.shift_left(guard, layout.tag_bits);
         assembler.or_immediate(guard, layout.small_integer_tag);
-        assembler.compare_memory(guard, recorded);
+        assembler.compare_memory(guard, words.guard);
         assembler.jump_if(Condition::NotEqual, cold);
     }
 
     /// `address :=` the address of the receiver's own slot `own_index` --
     /// mixin-relative, offset by the own slot base of the level the frame
-    /// was entered at (`frame_header::ENTERED_LEVEL`), read from that
+    /// was entered at (`own_slot_words`), read from that
     /// level's row of the application id table, as
     /// `Heap::activation_slot_base` reads it -- for a receiver in
     /// `receiver` whose guard `check_own_slot_guard` found the frame's.
@@ -4977,7 +5986,7 @@ impl MacroAssembler {
     /// and the idiom scratch register.
     pub(crate) fn load_own_slot_address(
         &mut self,
-        argument_count: u16,
+        words: OwnSlotWords,
         own_index: i32,
         receiver: Register,
         address: Register,
@@ -4989,11 +5998,9 @@ impl MacroAssembler {
             "internal: the own slot's idiom takes distinct registers"
         );
         let layout = crate::heap::Heap::machine_layout();
-        let (_, entered_level) = crate::heap::Heap::own_slot_registers(argument_count);
-        let entered_level = self.frame_slot(entered_level);
         let object_space = self.roles.object_space;
         let assembler = &mut self.assembler;
-        assembler.load(Width::Word64, address, entered_level);
+        assembler.load(Width::Word64, address, words.entered_level);
         assembler.shift_right_arithmetic(address, layout.tag_bits);
         self.load_application_row(address, failed);
         let assembler = &mut self.assembler;
@@ -5116,6 +6123,22 @@ impl MacroAssembler {
         self.assembler.jump_if(Condition::NotEqual, label);
     }
 
+    /// `target :=` the entered level's word of a frame whose current class is
+    /// the class object in `class`: its application word, or `UNREGISTERED`'s
+    /// for a class that names none (`Heap::machine_own_slot_words`).
+    /// Clobbers the flags; `class` is kept.
+    pub(crate) fn load_level_word(&mut self, target: Register, class: Register) {
+        let layout = crate::heap::Heap::machine_layout();
+        let (_, unregistered_word) = crate::heap::Heap::machine_own_slot_words();
+        self.load_application_word(target, class);
+        let registered = self.assembler.label();
+        self.assembler
+            .test_immediate(target, layout.small_integer_tag);
+        self.assembler.jump_if(Condition::NotEqual, registered);
+        self.assembler.move_immediate(target, unregistered_word);
+        self.assembler.bind(registered);
+    }
+
     /// `target :=` the application word of the class object in `class`
     /// (`Heap::class_application_word`). Clobbers the flags; `class` is
     /// kept unless it is `target`.
@@ -5148,7 +6171,7 @@ impl MacroAssembler {
         let machine_words = self.roles.idiom_scratch;
         self.load_machine_words(machine_words);
         let next = Self::machine_word(machine_words, MachineWord::NextGeneration);
-        let flags = self.frame_slot(argument_count + generation.flags_register);
+        let flags = self.physical_slot(argument_count + generation.flags_register);
         let assembler = &mut self.assembler;
         assembler.load(Width::Word64, word, next);
         assembler.add_immediate(word, 1);
@@ -5171,7 +6194,7 @@ impl MacroAssembler {
     pub(crate) fn record_frame_kind(&mut self, argument_count: u16, kind: Register) {
         let machine_words = self.roles.idiom_scratch;
         self.load_machine_words(machine_words);
-        let flags = self.frame_slot(argument_count + crate::heap::Heap::flags_register());
+        let flags = self.physical_slot(argument_count + crate::heap::Heap::flags_register());
         let assembler = &mut self.assembler;
         assembler.load(
             Width::Word64,
@@ -5196,8 +6219,8 @@ impl MacroAssembler {
     /// the idiom scratch register. The exit is out of line, so a poll that
     /// finds nothing costs two loads, a compare and a branch not taken.
     ///
-    /// Under the exit stress mode the exit is unconditional, so that every
-    /// poll's exit, and the interpreter's resumption after it, run under
+    /// Under the stress mode `EXIT_LOOPS` the exit is unconditional, so that
+    /// every poll's exit, and the interpreter's resumption after it, run under
     /// the whole suite without waiting for a safepoint to be requested.
     pub(crate) fn poll(&mut self, program_counter: u32) {
         if self.exit_at_every_poll {
@@ -5214,10 +6237,10 @@ impl MacroAssembler {
     }
 
     /// A poll whose exit is the caller's: jumps to `requested` when the
-    /// heap's safepoint request is set -- always under the exit stress
-    /// mode, as `poll` exits -- and falls through otherwise, so that
-    /// optimized code writes back the values it holds on that way alone
-    /// before its exit ("A poll writes nothing back", `execution.md`).
+    /// heap's safepoint request is set -- always under the stress mode
+    /// `EXIT_LOOPS`, as `poll` exits -- and falls through otherwise. The
+    /// way out stores no value either: the exit reads each where the poll
+    /// left it ("A poll writes nothing back", `execution.md`).
     /// Clobbers the flags and the idiom scratch register.
     pub(crate) fn poll_to(&mut self, requested: Label) {
         if self.exit_at_every_poll {
@@ -5227,13 +6250,12 @@ impl MacroAssembler {
         self.jump_if_safepoint_requested(requested);
     }
 
-    /// Under the deopt stress mode, an interrupt point's countdown: one
-    /// taken off `MachineWord::DeoptCountdown`, and the exit that
-    /// re-executes the instruction at `program_counter`, out of line, when
-    /// that brought it to zero, so that the frame -- written back, as at
-    /// every interrupt point -- goes on interpreted there as at any of the
-    /// point's own exits. Emits nothing outside the mode. Clobbers the
-    /// flags and the idiom scratch register.
+    /// Under the stress mode `FORCE_DEOPTS`, an interrupt point's countdown:
+    /// one taken off `MachineWord::DeoptCountdown`, and the exit that
+    /// re-executes the instruction at `program_counter`, out of line, when that
+    /// brought it to zero, so that the frame, described there as at any of the
+    /// point's own exits, goes on interpreted. Emits nothing outside the mode.
+    /// Clobbers the flags and the idiom scratch register.
     pub(crate) fn count_down_to_deoptimize(&mut self, program_counter: u32) {
         if !self.deoptimize_by_countdown {
             return;
@@ -5247,19 +6269,20 @@ impl MacroAssembler {
         });
     }
 
-    /// Under the deopt and the invalidate stress modes, the countdown at
-    /// optimized code's entry, where the frame is the interpreter's word for word and
-    /// nothing is held in a register: its exit runs the body's first
-    /// instruction, at `program_counter`, in the interpreter. Emits nothing
-    /// outside the mode. Clobbers the flags and the idiom scratch register.
+    /// Under the stress modes `FORCE_DEOPTS` and `DISCARD_OPTIMIZED`, the
+    /// countdown at optimized code's entry, where the frame is the
+    /// interpreter's word for word and nothing is held in a register: its exit
+    /// runs the body's first instruction, at `program_counter`, in the
+    /// interpreter. Emits nothing outside the mode. Clobbers the flags and the
+    /// idiom scratch register.
     pub(crate) fn count_down_at_entry(&mut self, program_counter: u32) {
         if self.count_down_at_entry {
             self.count_down_to_deoptimize(program_counter);
         }
     }
 
-    /// Under the deopt stress mode, an interrupt point's countdown whose
-    /// exit is the caller's: a jump to `exhausted` when the count reached
+    /// Under the stress mode `FORCE_DEOPTS`, an interrupt point's countdown
+    /// whose exit is the caller's: a jump to `exhausted` when the count reached
     /// zero, as `count_down_to_deoptimize` exits; nothing outside the
     /// mode. A back edge's poll goes to its own exit, the one way out of
     /// it. Clobbers the flags and the idiom scratch register.
@@ -5314,23 +6337,20 @@ impl MacroAssembler {
         if !self.cold_paths.is_empty() {
             self.mark_out_of_line();
         }
-        #[cfg(debug_assertions)]
-        let mut holds = std::mem::take(&mut self.cold_path_holds).into_iter();
-        let mut sites = std::mem::take(&mut self.cold_path_sites).into_iter();
-        for cold_path in std::mem::take(&mut self.cold_paths) {
+        // A cold path may queue others -- its own exits, a debug build's
+        // checks of the registers it reads --, which are laid out after it.
+        let mut index = 0;
+        while let Some(&cold_path) = self.cold_paths.get(index) {
             // A cold path's addresses are those of the site it was queued
-            // in, and its exits leave the raw area reserved there.
-            (self.site, self.raw_words) = sites
-                .next()
-                .expect("internal: every cold path records its site and raw area");
+            // in.
+            self.site = self.cold_path_sites[index];
             // A cold path runs where the straight line branched off to it,
             // so it is checked against the values held there.
             #[cfg(debug_assertions)]
             {
-                (self.values_held, self.floats_held) = holds
-                    .next()
-                    .expect("internal: every cold path records what was held");
+                (self.values_held, self.floats_held) = self.cold_path_holds[index].clone();
             }
+            index += 1;
             match cold_path {
                 ColdPath::Exit {
                     label,
@@ -5355,17 +6375,67 @@ impl MacroAssembler {
                 }
                 ColdPath::CheckedLeafCall {
                     label,
-                    leaf,
-                    arguments,
+                    call,
                     kind,
                     program_counter,
                     rejoin,
                 } => {
                     self.assembler.bind(label);
-                    self.call_leaf(leaf, arguments);
+                    self.call_instruction_leaf(call);
                     self.assembler.compare_immediate(self.roles.leaf_result, 0);
                     self.assembler.jump_if(Condition::Equal, rejoin);
                     self.exit(kind, program_counter);
+                }
+                ColdPath::InstructionLeafCall {
+                    label,
+                    call,
+                    answer,
+                    program_counter,
+                    rejoin,
+                } => {
+                    self.assembler.bind(label);
+                    self.call_instruction_leaf(call);
+                    let refused = self.assembler.label();
+                    let result = self.roles.leaf_result;
+                    self.assembler.compare_immediate(result, NO_VALUE_IMMEDIATE);
+                    self.assembler.jump_if(Condition::Equal, refused);
+                    match answer {
+                        LeafAnswer::Register(target) => {
+                            let target = self.temporary(target);
+                            self.assembler.move_register(target, result);
+                        }
+                        LeafAnswer::RecordedGuard(guard) => {
+                            self.assembler.store(Width::Word64, guard, result);
+                        }
+                    }
+                    self.assembler.jump(rejoin);
+                    self.assembler.bind(refused);
+                    self.exit(ExitKind::Reexecute, program_counter);
+                }
+                ColdPath::DecidingLeafCall {
+                    label,
+                    leaf,
+                    operands,
+                    program_counter,
+                    rejoin,
+                } => {
+                    self.assembler.bind(label);
+                    self.call_deciding_leaf(leaf, operands, program_counter);
+                    self.load_decided_callee(program_counter);
+                    self.assembler.jump(rejoin);
+                }
+                ColdPath::CalleeReceiverAnswer {
+                    label,
+                    destination,
+                    stands_at_extent,
+                    rejoin,
+                } => {
+                    self.assembler.bind(label);
+                    self.store_operand(destination, self.roles.callee_receiver());
+                    if stands_at_extent {
+                        self.stand_at_extent();
+                    }
+                    self.assembler.jump(rejoin);
                 }
                 ColdPath::StackGrowth {
                     label,
@@ -5376,15 +6446,22 @@ impl MacroAssembler {
                 } => {
                     self.assembler.bind(label);
                     let handover = self.roles.call_handover();
+                    // The words of an exit's registers, which none is due to
+                    // read here: an exit fills them first of all.
                     for register in handover {
-                        self.assembler.push(register);
+                        let word = self.saved_register(SavedRegisters::word_of(register.0));
+                        self.assembler.store(Width::Word64, word, register);
                     }
+                    // Before the body keeps its return address in its
+                    // frame, which it writes nothing into yet: the address
+                    // lies where a stub's does.
+                    let is_called_stub = std::mem::replace(&mut self.is_called_stub, true);
                     self.call_leaf(
                         leaf,
                         [
-                            Operand::Register(extent),
-                            Operand::Immediate(0),
-                            Operand::Immediate(0),
+                            LeafArgument::Register(extent),
+                            LeafArgument::Immediate(0),
+                            LeafArgument::Immediate(0),
                         ],
                     );
                     // A debug build's check of the handover: every scratch
@@ -5402,8 +6479,10 @@ impl MacroAssembler {
                                 .move_immediate(register, crate::heap::Word::DEAD_REGISTER_BITS);
                         }
                     }
-                    for register in handover.into_iter().rev() {
-                        self.assembler.pop(register);
+                    self.is_called_stub = is_called_stub;
+                    for register in handover {
+                        let word = self.saved_register(SavedRegisters::word_of(register.0));
+                        self.assembler.load(Width::Word64, register, word);
                     }
                     self.assembler.compare_immediate(self.roles.leaf_result, 0);
                     self.assembler.jump_if(Condition::Equal, rejoin);
@@ -5418,6 +6497,11 @@ impl MacroAssembler {
                     self.assembler.bind(label);
                     let word = self.block_word(BlockWord::ExitRegister);
                     self.assembler.store_immediate32(word, i32::from(register));
+                    // A read between two points stops the program with a
+                    // panic, so that nobody goes on in the frame.
+                    if self.site == Site::Undescribed {
+                        self.site = Site::Unrecorded;
+                    }
                     self.exit(ExitKind::DeadRegister, program_counter);
                 }
             }
@@ -5437,13 +6521,21 @@ impl MacroAssembler {
             self.assembler.align_data(BODY_WORDS_ALIGNMENT);
         }
         let site_addresses = std::mem::take(&mut self.site_addresses);
+        let site_places = std::mem::take(&mut self.site_places);
         let annotations = self.annotations.take();
         let assembled = self.assembler.finish()?;
         let offset_of = |label: Label| {
-            assembled.label_offsets[label.index()]
-                .expect("internal: an annotation's label is bound")
+            assembled.label_offsets[label.index()].expect("internal: a recorded label is bound")
         };
         let instructions_end = offset_of(instructions_end);
+        let site_places: Vec<SitePlace> = site_places
+            .into_iter()
+            .map(|(label, kind)| SitePlace {
+                offset: offset_of(label),
+                kind,
+            })
+            .collect();
+        debug_assert!(site_places.is_sorted_by_key(|place| place.offset));
         let (annotations, out_of_line) = annotations.map_or_else(
             || (Vec::new(), Vec::new()),
             |recorded| {
@@ -5460,6 +6552,7 @@ impl MacroAssembler {
         Ok(Finished {
             assembled,
             sites: site_addresses,
+            site_places,
             instructions_end,
             annotations,
             out_of_line,
@@ -5473,6 +6566,15 @@ const WORD_SHIFT: u8 = 3;
 
 /// A word's bytes, as an immediate operand.
 const WORD_BYTES: i32 = 8;
+
+/// Where register `register` of a frame lies from its register 0, in bytes:
+/// 8 lower for each next one, since the activation stack grows downwards.
+/// Every frame word machine code names by its register is addressed through
+/// this one sign, whose counterpart in Rust is
+/// `heap::frames::FrameStack::address_of`.
+pub(super) const fn register_displacement(register: i32) -> i32 {
+    -register * WORD_BYTES
+}
 
 /// A cell's words, as `inline_cache::cells::Cell` lays them out.
 const CELL_GUARD_WORD: usize = 0;
@@ -5635,7 +6737,7 @@ const NIL_STORES_IN_LINE: usize = 8;
 #[derive(Clone, Copy)]
 enum Place {
     Register(Register),
-    /// The stack word at this displacement from the aligned stack pointer.
+    /// The word at this displacement into the leaf frame.
     Stack(i32),
 }
 
@@ -5649,8 +6751,8 @@ struct LeafCallLayout {
     /// Where each operand held in a register is copied before any argument
     /// register is written.
     copies: [i32; 3],
-    /// What the call reserves below the aligned stack pointer, a multiple
-    /// of 16 so that the call is made aligned.
+    /// The bytes of the leaf frame (`MacroAssembler::fix_leaf_frame`), a
+    /// multiple of 16 so that the call is made aligned.
     frame_bytes: i32,
 }
 
@@ -5710,8 +6812,8 @@ pub(crate) fn leaf_call_argument_registers(abi: Abi) -> Vec<Register> {
 /// The encoding's delegation, which holds on every host.
 #[cfg(test)]
 mod encoding_tests {
-    use ns_assembler::aarch64::{X22, X23};
-    use ns_assembler::{Aarch64, Assembler, Encoder, Register, X64};
+    use ns_assembler::aarch64::{X22, X23, X24};
+    use ns_assembler::{Aarch64, Assembler, Encoder, Memory, Register, X64};
 
     use super::{Abi, Encoding, Roles};
 
@@ -5723,11 +6825,18 @@ mod encoding_tests {
             let mut assembler = Assembler::with_encoder(encoder);
             let target = Register(2);
             let label = assembler.label();
-            assembler.enter_called();
+            let place = Memory {
+                base: Register(3),
+                displacement: 8,
+            };
+            assembler.enter_called(place);
             assembler.bind(label);
             assembler.add_immediate(target, 1);
             assembler.jump(label);
-            assembler.jump_into_called(target);
+            assembler.jump_register(target);
+            assembler.load_return_address(target);
+            assembler.restore_return_address(place);
+            assembler.call_unentered(target, place);
             assembler.return_();
             // A word of data after the code, which a label reference
             // reaches relative to its own position.
@@ -5771,49 +6880,111 @@ mod encoding_tests {
     }
 
     /// The register each role of `roles` plays, in one order, then the
-    /// scratch registers and the placement's.
+    /// scratch registers, the placement's and an initializer walk's. Every
+    /// field is named, so that a new role does not compile until it is here.
     fn played(roles: Roles) -> Vec<Register> {
+        let Roles {
+            frame,
+            context,
+            object_space,
+            idiom_scratch,
+            leaf_result,
+            scratch,
+            dividend,
+            remainder,
+            shift_count,
+            placement,
+            send_cells,
+            send_guard,
+            send_level,
+            send_key,
+            send_entry,
+            lookup_rule,
+            lookup_hash,
+            initializer_walk,
+            accessor_field,
+            depth_count,
+            frame_extent,
+            stack_end,
+            poison,
+            return_address,
+            stack_pointer,
+            allocatable: _,
+            survive_leaf_calls: _,
+            float_scratch: _,
+            float_allocatable: _,
+            float_survive_leaf_calls: _,
+            host_preserved_floats: _,
+            entered_with:
+                super::EnteredWith {
+                    exit_program_counter,
+                    exit_code_address,
+                    callee_receiver,
+                    callee_class,
+                    callee_closure,
+                    callee_counted,
+                },
+        } = roles;
         let mut registers = vec![
-            roles.frame,
-            roles.context,
-            roles.object_space,
-            roles.idiom_scratch,
-            roles.leaf_result,
-            roles.dividend,
-            roles.remainder,
-            roles.send_cells,
-            roles.send_guard,
-            roles.send_level,
-            roles.send_key,
-            roles.send_entry,
-            roles.lookup_rule,
-            roles.lookup_hash,
-            roles.accessor_field,
-            roles.depth_count,
-            roles.frame_extent,
-            roles.stack_end,
-            roles.poison,
-            roles.return_address,
-            roles.stack_pointer,
-            roles.exit_kind(),
-            roles.exit_program_counter(),
-            roles.exit_code_address(),
-            roles.callee_receiver(),
-            roles.callee_class(),
-            roles.callee_closure(),
-            roles.callee_counted(),
-            roles.callee_argument(),
+            frame,
+            context,
+            object_space,
+            idiom_scratch,
+            leaf_result,
+            dividend,
+            remainder,
+            shift_count,
+            send_cells,
+            send_guard,
+            send_level,
+            send_key,
+            send_entry,
+            lookup_rule,
+            lookup_hash,
+            accessor_field,
+            depth_count,
+            frame_extent,
+            stack_end,
+            poison,
+            return_address,
+            stack_pointer,
+            exit_program_counter,
+            exit_code_address,
+            callee_receiver,
+            callee_class,
+            callee_closure,
+            callee_counted,
         ];
-        registers.extend(roles.scratch);
-        registers.extend(roles.placement);
+        registers.extend(scratch);
+        registers.extend(placement);
+        registers.extend(initializer_walk);
         registers
+    }
+
+    /// A refused call and a declined template run their instruction again with
+    /// its operands where they lay, so no role is played in a register an
+    /// operand may lie in, and what each convention leaves for them is not
+    /// nothing.
+    // spec: vm.machine.decline-before-write
+    #[test]
+    fn no_role_is_played_in_a_register_an_operand_may_lie_in() {
+        for (abi, expected) in [(Abi::Windows64, 3), (Abi::SystemV, 3), (Abi::Aapcs64, 7)] {
+            let roles = Roles::of_abi(abi);
+            for register in played(roles) {
+                assert!(!roles.takes_operand(register), "{abi:?} {register:?}");
+            }
+            let operands = (roles.allocatable.iter())
+                .filter(|register| roles.takes_operand(**register))
+                .count();
+            assert_eq!(operands, expected, "{abi:?}");
+        }
     }
 
     /// The roles under AAPCS64 share a register exactly where x64's do,
     /// so that every argument about which role a value survives in carries
     /// over; each pinned role sits in a register the convention preserves,
-    /// so that a leaf call keeps it; and the two free survivors, `x22` and
-    /// `x23` as `r13` and `rbp` under x64, are preserved too and play no
+    /// so that a leaf call keeps it; and the free survivors, `x22` to `x24`
+    /// as `r13`, `rbp` and `r12` under x64, are preserved too and play no
     /// role.
     #[test]
     fn the_aapcs64_roles_alias_as_x64_s_do() {
@@ -5836,7 +7007,7 @@ mod encoding_tests {
         for pinned in [roles.frame, roles.context, roles.object_space] {
             assert!(Abi::Aapcs64.callee_saved().contains(&pinned));
         }
-        assert_eq!(Roles::free_survivors(Abi::Aapcs64), [X22, X23]);
+        assert_eq!(Roles::free_survivors(Abi::Aapcs64), [X22, X23, X24]);
         for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
             let roles = played(Roles::of_abi(abi));
             for survivor in Roles::free_survivors(abi) {
@@ -5940,7 +7111,7 @@ mod encoding_tests {
                     "{abi:?} {register:?}"
                 );
             }
-            assert_eq!(roles.allocatable[..2], Roles::free_survivors(abi));
+            assert_eq!(roles.allocatable[..3], Roles::free_survivors(abi));
         }
         assert_eq!(Roles::of_abi(Abi::Windows64).survive_leaf_calls, 5);
         assert_eq!(Roles::of_abi(Abi::SystemV).survive_leaf_calls, 3);
@@ -6021,23 +7192,23 @@ mod encoding_tests {
         }
     }
 
-    /// Every convention's entry stub frame -- its return address, the
-    /// registers it pushes, the float registers' room and its call's
-    /// return address -- fits the room an entry asks for it
-    /// (`jit::ENTRY_STUB_BYTES`).
+    /// Every convention's entry stub frame -- its return address into Rust,
+    /// the registers it pushes, the float registers' room, the padding and
+    /// the leaf frame -- fits the room an entry asks for it
+    /// (`jit::ENTRY_STUB_BYTES`). The body it calls keeps its own return
+    /// address in its frame on the activation stack.
     #[test]
     fn every_entry_stub_frame_fits_its_room() {
         for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
             let macro_assembler = super::MacroAssembler::new(abi);
-            let slots = 1 + abi.callee_saved().len() + 1;
+            let slots = 1 + abi.callee_saved().len();
             let slot = usize::try_from(abi.stack_slot_bytes()).expect("a slot's size is positive");
             let (_, room) = macro_assembler.host_preserved_floats_room();
             let room = usize::try_from(room).expect("a room's size is positive");
-            assert!(
-                slots * slot + room <= crate::jit::ENTRY_STUB_BYTES,
-                "{abi:?}: {}",
-                slots * slot + room
-            );
+            let leaf_frame = super::LeafCallLayout::of_abi(abi).frame_bytes;
+            let leaf_frame = usize::try_from(leaf_frame).expect("a frame's size is positive");
+            let taken = (slots * slot + room).next_multiple_of(16) + leaf_frame;
+            assert!(taken <= crate::jit::ENTRY_STUB_BYTES, "{abi:?}: {taken}");
         }
     }
 
@@ -6058,7 +7229,7 @@ mod encoding_tests {
         let roles = Roles::of_abi(Abi::SystemV);
         let mut macro_assembler = super::MacroAssembler::new(Abi::SystemV);
         macro_assembler.hold_values(&roles.allocatable[..=roles.survive_leaf_calls], &[]);
-        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::LeafArgument::Immediate(0); 3]);
     }
 
     #[cfg(debug_assertions)]
@@ -6069,7 +7240,7 @@ mod encoding_tests {
         let roles = Roles::of_abi(Abi::SystemV);
         let mut macro_assembler = super::MacroAssembler::new(Abi::SystemV);
         macro_assembler.hold_values(&[], &roles.float_allocatable[..1]);
-        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::LeafArgument::Immediate(0); 3]);
     }
 
     #[cfg(debug_assertions)]
@@ -6079,7 +7250,7 @@ mod encoding_tests {
         let mut macro_assembler = super::MacroAssembler::new(Abi::Windows64);
         let survivors = roles.float_allocatable.len() - roles.float_survive_leaf_calls;
         macro_assembler.hold_values(&[], &roles.float_allocatable[survivors..]);
-        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::LeafArgument::Immediate(0); 3]);
     }
 
     #[cfg(debug_assertions)]
@@ -6096,7 +7267,7 @@ mod encoding_tests {
         macro_assembler.call_leaf_out_of_line(
             label,
             super::LeafIndex(0),
-            [super::Operand::Immediate(0); 3],
+            [super::LeafArgument::Immediate(0); 3],
             roles.leaf_result,
             rejoin,
         );
@@ -6118,7 +7289,7 @@ mod encoding_tests {
         macro_assembler.call_leaf_out_of_line(
             label,
             super::LeafIndex(0),
-            [super::Operand::Immediate(0); 3],
+            [super::LeafArgument::Immediate(0); 3],
             held,
             rejoin,
         );
@@ -6138,7 +7309,7 @@ mod encoding_tests {
             macro_assembler.call_leaf_out_of_line(
                 label,
                 super::LeafIndex(0),
-                [super::Operand::Immediate(0); 3],
+                [super::LeafArgument::Immediate(0); 3],
                 roles.leaf_result,
                 rejoin,
             );
@@ -6153,10 +7324,33 @@ mod encoding_tests {
             let roles = Roles::of_abi(abi);
             let mut macro_assembler = super::MacroAssembler::new(abi);
             macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls], &[]);
-            macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+            macro_assembler.call_leaf(super::LeafIndex(0), [super::LeafArgument::Immediate(0); 3]);
             let unheld = roles.allocatable[roles.survive_leaf_calls];
             assert_eq!(macro_assembler.temporary(unheld), unheld);
         }
+    }
+}
+
+/// The frame words this thread's code was told to store into, one a store,
+/// for the tests that count them.
+#[cfg(test)]
+pub(crate) mod frame_stores {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static STORES: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Notes a store into the frame word `physical`.
+    pub(super) fn record(physical: u16) {
+        STORES.with_borrow_mut(|stores| stores.push(physical));
+    }
+
+    /// The words stored into since the last call, in the order the stores
+    /// were emitted.
+    #[cfg(ns_jit)]
+    pub(crate) fn take() -> Vec<u16> {
+        STORES.take()
     }
 }
 
@@ -6289,8 +7483,7 @@ mod tests {
     }
 
     /// A dead register is named by its number in the physical frame
-    /// wherever the frame register stands -- a template's read in an
-    /// inlined scope and a simple node's alike -- so that the exit can
+    /// a template's read in an inlined scope and a simple node's alike, so that the exit can
     /// name it in the scope it lies in (`jit::resumption_after_exit`).
     #[cfg(debug_assertions)]
     #[test]
@@ -6300,13 +7493,12 @@ mod tests {
             let mut machine = Machine::new();
             let body = machine.body(|macro_assembler| {
                 macro_assembler.set_program_counter(9);
-                macro_assembler.shift_frame(2);
+                macro_assembler.set_scope_offset(2);
                 if physical_read {
                     macro_assembler.load_physical_register(first, 3);
                 } else {
                     macro_assembler.load_frame_register(first, 1);
                 }
-                macro_assembler.shift_frame(-2);
                 macro_assembler.exit(ExitKind::Reexecute, 10);
             });
             let mut frame = [0u64; 8];
@@ -6363,7 +7555,14 @@ mod tests {
         let [first] = scratch();
         let mut machine = Machine::new();
         let body = machine.body(|macro_assembler| {
-            macro_assembler.load_enclosing_object(first, 0, depth);
+            macro_assembler.load_enclosing_object(
+                first,
+                super::Operand::Slot(super::FrameSlot(crate::heap::Heap::receiver_register(0))),
+                super::Operand::Slot(super::FrameSlot(crate::heap::Heap::current_class_register(
+                    0,
+                ))),
+                depth,
+            );
             macro_assembler.store_frame_register(15, first);
             macro_assembler.exit(ExitKind::Reexecute, 0);
         });
@@ -6394,6 +7593,14 @@ mod tests {
         assert_eq!(enclosing_object(&mut frame, 2), NIL, "no declaring class");
     }
 
+    /// The current class of a frame that takes no arguments, where its
+    /// header holds it.
+    fn current_class_of_no_arguments() -> super::Operand {
+        super::Operand::Slot(super::FrameSlot(crate::heap::Heap::current_class_register(
+            0,
+        )))
+    }
+
     /// `load_lexical_class` jumps to its `missing` label where
     /// `dispatch::kth_lexical_class` answers `None` -- no current class,
     /// a declaring chain shorter than the depth -- and answers N otherwise.
@@ -6408,7 +7615,12 @@ mod tests {
             let mut machine = Machine::new();
             let body = machine.body(|macro_assembler| {
                 let missing = macro_assembler.assembler().label();
-                macro_assembler.load_lexical_class(first, 0, depth, missing);
+                macro_assembler.load_lexical_class(
+                    first,
+                    current_class_of_no_arguments(),
+                    depth,
+                    missing,
+                );
                 macro_assembler.store_frame_register(15, first);
                 macro_assembler.exit(ExitKind::Reexecute, 1);
                 macro_assembler.assembler().bind(missing);
@@ -6449,7 +7661,7 @@ mod tests {
         let load = |frame: &mut [u64; 16]| {
             let mut machine = Machine::new();
             let body = machine.body(|macro_assembler| {
-                macro_assembler.load_superclass(first, 0, 7);
+                macro_assembler.load_superclass(first, current_class_of_no_arguments(), 7);
                 macro_assembler.store_frame_register(15, first);
                 macro_assembler.exit(ExitKind::Reexecute, 99);
             });
@@ -7230,8 +8442,10 @@ mod tests {
                 macro_assembler.assembler().label(),
                 macro_assembler.assembler().label(),
             );
-            macro_assembler.check_own_slot_guard(0, first, second, cold);
-            macro_assembler.load_own_slot_address(0, own_index, first, third, second, failed);
+            let words = macro_assembler.own_slot_words(0);
+            macro_assembler.load_frame_register(first, crate::heap::Heap::receiver_register(0));
+            macro_assembler.check_own_slot_guard(words, first, second, cold);
+            macro_assembler.load_own_slot_address(words, own_index, first, third, second, failed);
             macro_assembler.assembler().load(
                 ns_assembler::Width::Word64,
                 fourth,

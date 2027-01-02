@@ -7,6 +7,7 @@ use std::rc::Rc;
 use crate::bytecode::{
     BodyLimit, CallSite, CodeKind, CompiledCode, Instruction, IntegerOperation, Literal, Unbuilt,
 };
+use crate::heap::shared_registers::RegistersLeft;
 use crate::heap::{Heap, MixinId, ObjectShape};
 use crate::interpreter::future;
 use crate::interpreter::shipped_world::{ShippedEntry, ShippedWorld};
@@ -24,14 +25,17 @@ mod wire_tests;
 
 pub const MAGIC: &[u8; 4] = b"NSNX";
 /// The format version, refused on load when it does not match and never
-/// migrated. It is not bumped when the layout or the compiler's codegen
-/// changes: the project has no external users, so an image written before
-/// a change is disposable and no migration path is owed to it
-/// (`docs/design/image-format.md`, "Layout"). What has to hold instead is
-/// that an old or corrupt image fails as a `DecodeError`, which comes from
-/// validating every id, tag, count and length before it indexes, allocates
-/// or slices, and from never renumbering or reusing a wire tag
-/// (`opcodes.rs`) -- not from this field.
+/// migrated: the project has no external users, so an image another version
+/// wrote is disposable. It says which register numbers the image's code is
+/// written in: version 2 numbers a body's registers past a frame header of
+/// fourteen words, version 1 past one of thirteen. It rises when a change
+/// gives an old image's bytes another meaning that no tag tells apart, as
+/// the header's size does, and for no other change
+/// (`docs/design/image-format.md`, "Layout"). A corrupt image fails as a
+/// `DecodeError` because every id, tag, count and length is validated
+/// before it indexes, allocates or slices, not because of this field, and a
+/// wire tag is never renumbered or reused whatever the version
+/// (`opcodes.rs`).
 ///
 /// The header's flag byte (`FLAG_HAS_SOURCE`) is what carries variation
 /// *within* the format: the program's source text is optional, and a reader
@@ -43,7 +47,7 @@ pub const MAGIC: &[u8; 4] = b"NSNX";
 /// The flag byte is followed by the 64-bit fingerprint of the shipped world
 /// the writing binary carries (`fingerprint.rs`); a binary with another
 /// refuses the image (`DecodeError::ShippedWorldMismatch`).
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Default)]
 pub struct Writer {
@@ -243,7 +247,8 @@ impl CodeIds {
     }
 }
 
-/// Explicit wire tags for `CodeKind` -- never `as u8` on the enum, whose
+/// Explicit wire tags for `CodeKind`, a fallback closure's body's apart
+/// (`opcodes::CODE_KIND_FALLBACK_BLOCK`) -- never `as u8` on the enum, whose
 /// declaration order is not a wire format. The kind opens a code record,
 /// so a record of a retired layout meets a retired tag
 /// (`opcodes::RETIRED_CODE_KIND_TAGS`).
@@ -325,7 +330,11 @@ fn encode_code(
     ids: &CodeIds,
     symbols: &mut symbols::Builder,
 ) -> Result<(), String> {
-    writer.write_u8(code_kind_tag(code.kind));
+    writer.write_u8(if code.stands_in() {
+        CODE_KIND_FALLBACK_BLOCK
+    } else {
+        code_kind_tag(code.kind)
+    });
     // Refused past the argument limit as the decoder refuses it
     // (`decode::check_argument_count`), so that `build` refuses what `load`
     // would. A body past the register ceiling saturates its arity at
@@ -1005,6 +1014,15 @@ pub struct GraphTable<'gc> {
     /// The ephemerons whose key the walk never reached, by identity key:
     /// written with every field `nil`, as a collection would leave them.
     mourned: HashSet<usize>,
+    /// The closures met that read registers by reference, whose names are not
+    /// yet followed.
+    referring_closures: Vec<ObjectReference<'gc>>,
+    left: RegistersLeft,
+    /// The registers of each frame, by its object's identity key, that a
+    /// closure of the graph names: a frame's others are written `nil` where
+    /// they hold an object, as a collection would leave them
+    /// (`heap/shared_registers.rs`).
+    named_registers: HashMap<usize, HashSet<u16>>,
 }
 
 /// What the graph walk resolves an object against before it enters it: the
@@ -1058,6 +1076,9 @@ impl<'gc> GraphTable<'gc> {
             used: UsedNames::new(),
             pending_ephemerons: Vec::new(),
             mourned: HashSet::new(),
+            referring_closures: Vec::new(),
+            left: RegistersLeft::default(),
+            named_registers: HashMap::new(),
         };
         let mut stack: Vec<Value<'gc>> = module_roots
             .iter()
@@ -1090,8 +1111,26 @@ impl<'gc> GraphTable<'gc> {
     }
 
     fn drain(&mut self, heap: &Heap<'gc>, named: &Named<'_, 'gc>, stack: &mut Vec<Value<'gc>>) {
-        while let Some(value) = stack.pop() {
-            self.visit_value(heap, value, named, stack);
+        loop {
+            while let Some(value) = stack.pop() {
+                self.visit_value(heap, value, named, stack);
+            }
+            // A frame's registers are what the blocks of the graph name of
+            // them, each closure's in the order the walk met it.
+            if self.referring_closures.is_empty() {
+                return;
+            }
+            for closure in std::mem::take(&mut self.referring_closures) {
+                heap.take_what_a_block_names(closure, &mut self.left, |frame, register| {
+                    let key = heap.object_identity_key(heap.frame_object(frame));
+                    self.named_registers
+                        .entry(key)
+                        .or_default()
+                        .insert(register);
+                    stack.push(heap.returned_register(frame, register));
+                });
+            }
+            stack.reverse();
         }
     }
 
@@ -1103,11 +1142,9 @@ impl<'gc> GraphTable<'gc> {
     /// Answers the object `value` names if it is one the graph would make
     /// a record of, which only its id, once the walk has given it one,
     /// keeps reachable; `None` for everything else, which needs no record:
-    /// an immediate, a value written by value, a shipped name -- the
-    /// loading world holds those strongly, so a weak word or an
-    /// ephemeron's key holding one always keeps it -- and what is refused.
-    /// Notes a shipped name, the VM mirror or an unnamed shipped class
-    /// wherever the walk meets one, weakly held or not.
+    /// an immediate, a value written by value, a shipped name, which the
+    /// loading world holds, and what is refused. Notes a shipped name, the
+    /// VM mirror or an unnamed shipped class wherever the walk meets one.
     fn admit(
         &mut self,
         heap: &Heap<'gc>,
@@ -1185,11 +1222,18 @@ impl<'gc> GraphTable<'gc> {
                         heap.closure_captured_frame(object)
                             .map(|frame| Value::object(heap.frame_object(frame))),
                     );
+                    stack.extend(
+                        heap.closure_variables_frame(object)
+                            .map(|frame| Value::object(heap.frame_object(frame))),
+                    );
                     // A closure's home is not walked: it is derived from
                     // the captured frame on both sides of the wire
                     // (`Heap::closure_home`), so it is never a reference of
                     // its own.
                     stack.extend(heap.closure_copied_values(object).unwrap_or_default());
+                    if (heap.closure_code(object)).is_some_and(|code| code.reads_by_reference()) {
+                        self.referring_closures.push(object);
+                    }
                 }
                 ObjectShape::Class => match heap.class_this_class(object) {
                     // A metaclass record writes one reference, its class:
@@ -1249,14 +1293,8 @@ impl<'gc> GraphTable<'gc> {
                     }
                 }
                 // Not followed: a slot names its object only if something
-                // else reaches it (`GraphTable::weakly_held`). Admitted all
-                // the same, so a shipped name a slot holds is listed and
-                // the mirror refused.
-                ObjectShape::WeakArray => {
-                    for element in heap.weak_array_elements(object).unwrap_or_default() {
-                        self.admit(heap, element, named);
-                    }
-                }
+                // else reaches it (`GraphTable::weakly_held`).
+                ObjectShape::WeakArray => {}
                 ObjectShape::Ephemeron => {
                     let fields = heap.ephemeron_fields(object).unwrap_or_default();
                     // An ephemeron without fields has no key; only a
@@ -1274,25 +1312,35 @@ impl<'gc> GraphTable<'gc> {
         stack[before..].reverse();
     }
 
-    /// What a weak word holding `value` is written as: `value` if the graph
-    /// writes it otherwise (`admit`), else `nil`, as a collection would
-    /// leave it. `shipped` is the shipped world's entries by object.
-    fn weakly_held(
+    /// What a weak array's slot holding `value` is written as: `value` if
+    /// the walk gave its object an id, else `nil`, as a collection would
+    /// leave it. A slot holds no value (`Heap::weak_array_set_element`), so
+    /// what the graph writes without a record -- an immediate, a value
+    /// written by value, a shipped name -- never stands there.
+    fn weakly_held(&self, heap: &Heap<'gc>, value: Value<'gc>) -> Value<'gc> {
+        match future::seen_through(heap, value).as_object() {
+            Some(object) if self.has_id(heap, object) => value,
+            _ => Value::nil(),
+        }
+    }
+
+    /// What register `field` of `frame`'s record, holding `value`, is written
+    /// as: `value` where a closure of the graph names it, or where it is no
+    /// object, else `nil`, which nothing reads.
+    fn held_register(
         &self,
         heap: &Heap<'gc>,
-        shipped: &HashMap<usize, usize>,
-        value: Value<'gc>,
+        frame: FrameReference<'gc>,
+        (field, value): (usize, Value<'gc>),
     ) -> Value<'gc> {
-        match future::seen_through(heap, value).as_object() {
-            Some(object)
-                if !written_by_value(heap, object)
-                    && !shipped.contains_key(&heap.object_identity_key(object))
-                    && !self.has_id(heap, object) =>
-            {
-                Value::nil()
-            }
-            _ => value,
+        if value.as_object().is_none() {
+            return value;
         }
+        let key = heap.object_identity_key(heap.frame_object(frame));
+        let is_named = self.named_registers.get(&key).is_some_and(|registers| {
+            registers.contains(&heap.frame_register_of_field(frame, field))
+        });
+        if is_named { value } else { Value::nil() }
     }
 
     pub fn object_id(&self, heap: &Heap<'gc>, object: ObjectReference<'gc>) -> u32 {
@@ -1324,9 +1372,8 @@ fn written_by_value<'gc>(heap: &Heap<'gc>, object: ObjectReference<'gc>) -> bool
 
 /// A frame's graph references, in the order its record writes them: the
 /// object or class its kind names, the receiver, the sender's and the home's
-/// frame objects, the current class, then the registers (`encode_frame`).
-/// The walk gives each one an id in that order, so the table's order is
-/// the one a record reads in.
+/// frame objects, then the current class (`encode_frame`). Its registers are
+/// the blocks' that name them (`GraphTable::drain`).
 fn frame_references<'gc>(
     heap: &Heap<'gc>,
     frame: FrameReference<'gc>,
@@ -1354,7 +1401,6 @@ fn frame_references<'gc>(
         .chain(std::iter::once(snapshot.receiver))
         .chain(frame_objects)
         .chain(snapshot.current_class.map(Value::object))
-        .chain(snapshot.arguments.into_iter().chain(snapshot.temporaries))
 }
 
 /// Everything the graph encoder resolves a reference against: the object
@@ -1602,6 +1648,9 @@ fn encode_closure_record<'gc>(
     };
     writer.write_u32(context.code_ids.id_of(&code)?);
     writer.write_u32(context.table.frame_id(heap, captured_frame));
+    if let Some(variables_frame) = heap.closure_variables_frame(closure) {
+        writer.write_u32(context.table.frame_id(heap, variables_frame));
+    }
     writer.write_u16(u16_field("closure copied value count", copied.len())?);
     for value in copied {
         encode_value(writer, value, NamePosition::Value, context)?;
@@ -1956,11 +2005,7 @@ fn encode_object<'gc>(
                 .weak_array_elements(object)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|element| {
-                    context
-                        .table
-                        .weakly_held(heap, context.shipped_by_object, element)
-                })
+                .map(|element| context.table.weakly_held(heap, element))
                 .collect();
             encode_values(writer, &elements, NamePosition::Value, context)?;
         }
@@ -2080,7 +2125,10 @@ fn encode_mixin_record<'gc>(
 /// An `OBJECT_FRAME` body (`opcodes::OBJECT_FRAME` gives the layout). The
 /// kind comes first and the register count is written, so that the
 /// decoder's first pass sizes the record from its own bytes. Every register
-/// the frame object has is written, `nil` where nothing was copied into it:
+/// of the frame's body but the header's numbers is written, wherever the
+/// heap has it, `nil` where the activation kept none (`Heap::frame_record`)
+/// and where it names an object no written closure keeps
+/// (`GraphTable::held_register`):
 /// a frame record's count is its size, like any other record's.
 fn encode_frame<'gc>(
     writer: &mut Writer,
@@ -2149,6 +2197,8 @@ fn encode_frame<'gc>(
         .arguments
         .into_iter()
         .chain(snapshot.temporaries)
+        .enumerate()
+        .map(|register| context.table.held_register(context.heap, frame, register))
         .collect();
     encode_values(writer, &registers, NamePosition::FrameRegister, context)
 }

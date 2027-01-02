@@ -47,9 +47,11 @@ it.
 
 r[image.header]
 An image begins with its header, in this order: the four bytes `NSNX`,
-the magic; the format version, a `u32`, which is 1; the flag byte, a
+the magic; the format version, a `u32`, which is 2; the flag byte, a
 `u8`; and the fingerprint, a `u64`. An image whose magic is not `NSNX`,
-or whose format version is not 1, is refused.
+or whose format version is not 2, is refused: the registers of version 1's
+code are numbered past a frame header one word shorter
+([`bytecode.register.layout`](bytecode.md#r-bytecode.register.layout)).
 
 r[image.header.flags]
 The flags are the bits the table of tags gives in the space
@@ -222,8 +224,10 @@ An item is `<field>:<type>`. The types are:
 
 An item `<type>*<field>` is that many items of the type, `<field>` an
 earlier field of the same row; `<type>?<field>` is present only when
-that earlier field is not 0; and `<type>?flag:<name>` is present only
-when the header sets the flag `<name>`. A field named `has_…` is written
+that earlier field is not 0; `<type>?flag:<name>` is present only
+when the header sets the flag `<name>`; and `<type>?code-kind:<name>` is
+present only when the row's field `code` names a body whose code kind is
+`<name>` ([`bytecode.wire.tags`](bytecode.md#r-bytecode.wire.tags)). A field named `has_…` is written
 1 for present and 0 for absent.
 
 r[image.structure]
@@ -333,8 +337,9 @@ r[image.graph.record]
 Each body tag is followed by the fields its row gives: an instance's --
 one under construction under a tag of its own -- an array's, weak
 array's and ephemeron's values, counted; a string's text; a symbol's
-symbol; a closure's body, the record of the frame it captured
-and its copied values; a class's record, the mixin it applies -- a row
+symbol; a closure's body, the record of the frame it captured, the
+record of its variables frame where the body is a fallback body, and its
+copied values; a class's record, the mixin it applies -- a row
 of the mixin table or a shipped name -- then its superclass, enclosing
 object, declaring class and, for a level a `<:` clause added, the
 applying row, the clause's index and the class the clause named, a level
@@ -342,7 +347,10 @@ over a shipped mixin writing only its superclass and its clause; a
 metaclass's class; a byte array's bytes; a reified mixin's instance side
 and the side it stands for; a frame's kind, its body, its program
 counter, whether it can no longer continue, its receiver, its sender and
-home, its current class and its registers; and a body-less declaration's
+home, its current class and its registers, `nil` for one that names an object
+and that no closure of the graph names by reference
+([`vm.heap.shared-registers-traced-through-closures`](vm-invariants.md#r-vm.heap.shared-registers-traced-through-closures));
+and a body-less declaration's
 class's record followed by its declaration's enclosing object and
 declaring class.
 
@@ -412,7 +420,7 @@ object-body/object-body/instance           count:u32  field:value*count
 object-body/object-body/string             text:text
 object-body/object-body/symbol             symbol:symbol
 object-body/object-body/array              count:u32  element:value*count
-object-body/object-body/closure            code:code-id  frame:object-id  copied_count:u16  copied:value*copied_count
+object-body/object-body/closure            code:code-id  frame:object-id  variables:object-id?code-kind:FallbackBlock  copied_count:u16  copied:value*copied_count
 object-body/object-body/class              stamp:u64  record:class-record
 object-body/object-body/metaclass          stamp:u64  class:class-reference
 object-body/object-body/byte-array         bytes:bytes
@@ -516,11 +524,17 @@ r[image.verify.texts]
 
 r[image.verify.mixin-rows]
 7. A mixin row holds to the declaration it describes: its source range
-   does not end before it starts; its factory and each of its methods
-   take at most 255 parameters
+   does not end before it starts; its name and each of its slots' names
+   are names a send without arguments can have, neither a keyword nor a
+   binary selector, since a nested declaration's accessor and a slot's
+   getter are sent by them and take none; a row is named `class side`
+   exactly when it is a declaration's class side; its factory and each of
+   its methods take at most 255 parameters
    ([`bytecode.limit.arguments`](bytecode.md#r-bytecode.limit.arguments)),
-   each method record's argument count being its selector's arity
-   ([`bytecode.verify.attachment`](bytecode.md#r-bytecode.verify.attachment));
+   the argument count of the factory and of each method record being its
+   selector's arity, since every send passes that many
+   ([`bytecode.verify.send-arity`](bytecode.md#r-bytecode.verify.send-arity),
+   [`bytecode.verify.attachment`](bytecode.md#r-bytecode.verify.attachment));
    no two of its members share a name -- its methods, its eager slots'
    getters, its mutable slots' setters, its nested declarations and, on a
    row that is a declaration's class side, that declaration's factory, two
@@ -672,7 +686,8 @@ r[image.verify.metaclass-records]
 r[image.verify.frames]
 18. A frame record holds to the body it ran:
     - Every field the format types as a frame -- a frame's sender and
-      home, a closure's captured frame -- names a frame record.
+      home, a closure's captured frame and its variables frame -- names a
+      frame record.
     - A frame record's class is `Kernel Activation`.
     - Every frame record is marked as one that can no longer continue,
       since an image is written only when no activation runs.
@@ -700,8 +715,12 @@ r[image.verify.frames]
     - Its registers are as many as its body's arguments and its registers
       above the header, together
       ([`bytecode.register.layout`](bytecode.md#r-bytecode.register.layout)).
-    - A closure's captured frame runs the body that creates the closure's
+    - A closure's captured frame runs a body that creates the closure's
       body.
+    - A closure of a fallback body names as its variables frame the one
+      [`bytecode.instruction.make-closure`](bytecode.md#r-bytecode.instruction.make-closure)
+      would give it: its captured frame, or, where that frame runs a
+      fallback body, the variables frame of the closure it runs.
 
 r[image.verify.byte-arrays]
 19. A byte-array record is written only under `Kernel ByteArray`, and
@@ -713,7 +732,15 @@ r[image.verify.weak-records]
     count, none, as the instance `withoutSlots` makes. An ephemeron record
     is written only under `Kernel Ephemeron`, and `Kernel Ephemeron` is
     the class of no other record. An ephemeron record holds exactly as
-    many values as its class has slots, the key first.
+    many values as its class has slots, the key first. Each value of a
+    weak-array record and an ephemeron record's key is `nil` or an object
+    that is no value
+    ([`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)), judged by
+    the classes as the image makes them: no immediate but `nil`, no value
+    written by value, no instance of a value class, whether or not its
+    record marks it under construction, and no class object whose
+    enclosing objects are values, a shipped class among them; and it is no
+    future, which would be judged only once it is resolved.
 
 r[image.verify.mixin-records]
 21. A mixin record is written only under `Kernel Mixin`, and `Kernel
@@ -1217,14 +1244,12 @@ strongly otherwise, wherever in the walk that strong path lies, and is
 written `nil` if not. An ephemeron's value and finalizer are walked only
 once its key is reached -- through another ephemeron's value too, however
 long the chain -- and an ephemeron whose key the graph never reaches is
-written with every field `nil`. A weak slot holding what takes no record
--- an immediate, a shipped name, or a value written by value -- is
-written as it is, whether or not anything else reaches it: a
-collection's timing is unspecified, and keeping what a collection might
-clear is never wrong. What a weak slot holds is still met by the walk for
-what it refuses: a weak slot holding the VM mirror or its class refuses
-the write as a strong one does
-([`image.write.refusals`](#r-image.write.refusals)).
+written with every field `nil`. What takes no record -- an immediate, a
+value written by value, an object of the shipped world that a shipped name
+names -- is a value, `nil` apart, which neither a weak slot nor an
+ephemeron's key holds
+([`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)), so every
+weak word but `nil` names a record.
 
 r[image.write.lazy-slots]
 A lazy slot ([`semantics.slot.lazy`](language/semantics.md#r-semantics.slot.lazy))
@@ -1350,8 +1375,6 @@ refuses:
   -- `image encoding refuses Kernel Top as a value: no program may name it there, and the loader refuses an image that does`
   among them -- and a module's instance outside a frame's registers, with
   `image encoding refuses the module instance <module> outside a frame: it holds the core library's state`.
-  A weak slot holding the mirror or its class is refused as a strong one
-  is ([`image.write.weak`](#r-image.write.weak)).
 - **A shipped object no shipped name names**
   ([`image.verify.shipped-names`](#r-image.verify.shipped-names)): a class
   object compiled from shipped source that the shipped world does not

@@ -931,8 +931,10 @@ identifiers, as the canonical grammar does (`identifier = tokenFor: id`):
 `outer N foo` parses correctly, checked against
 `corpus/modules/AccessModifierTesting.ns`, which uses it heavily. `super` is
 followed by a message and `outer` by a class's name, or the parser refuses
-them (§5.10, §5.9; decided with the user on 2026-09-27); a bare `super`, which
-the runtime once raised on only when it ran, never reaches it.
+them (§5.10, §5.9; decided with the user on 2026-09-27). The check asks only
+that a message begin after `super`, not that `super` receive it: in
+`1 + super foo: 2` the message goes to `1 + super`, and the bare `super` left
+there raises when it runs.
 
 **The parser refuses every other use** (decided with the user on
 2026-09-25, `r[syntax.reserved-word]`): the error names what the word may
@@ -973,6 +975,9 @@ nesting limit, where the parser stops deriving, the book's throw at the
 entry of a 129th level, which a choice between two readings counts as a
 failure of the reading it ends (`r[syntax.nesting-limit]`;
 `formal-model.md`, decision 37).
+
+Open: [issue 450](../issues/0450-super-is-accepted-as-an-operand-that-receives-no-message.md),
+a `super` whose message goes to a larger expression is accepted as an operand.
 
 ## Words that are not reserved
 

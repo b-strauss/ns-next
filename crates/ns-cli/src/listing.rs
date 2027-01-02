@@ -313,8 +313,9 @@ fn write_bodies(text: &mut String, name: &str, bodies: &[ViewBody]) {
     let Some(root) = bodies.first() else {
         return;
     };
-    // The blocks under each `MakeClosure`, in the order they are listed:
-    // one block made at two places is listed at each.
+    // The blocks under each `MakeClosure`, in the order they are listed: a
+    // block made at two places is listed at each, but without its
+    // instructions at the second.
     let mut blocks: HashMap<(u32, u32), VecDeque<usize>> = HashMap::new();
     for (position, body) in bodies.iter().enumerate().skip(1) {
         if let Some(made_at) = body.made_at {
@@ -350,6 +351,9 @@ fn write_bodies(text: &mut String, name: &str, bodies: &[ViewBody]) {
 fn write_body_line(text: &mut String, body: &ViewBody, name: &str, indent: usize) {
     let pad = " ".repeat(indent);
     let line = match body.counts {
+        Some((arguments, registers)) if body.instructions.is_empty() => {
+            bytecode::listed_already_line(&body.kind, name, arguments, registers)
+        }
         Some((arguments, registers)) => bytecode::body_line(&body.kind, name, arguments, registers),
         None => format!("{} {name}", body.kind),
     };
@@ -495,11 +499,9 @@ fn write_code(text: &mut String, code: &CodeView) {
     );
     write_key(text, code.key.as_ref());
     let _ = writeln!(text, " base=0x{:x} bytes={}", code.base, code.bytes);
-    // Only an optimized copy and its twin lay out more than the body's
-    // own scope; a baseline body's positions name its program counters
-    // alone.
-    let optimized =
-        code.tier == CodeTier::Optimized.name() || code.tier == CodeTier::OptimizedTwin.name();
+    // Only an optimized copy lays out more than the body's own scope; a
+    // baseline body's positions name its program counters alone.
+    let optimized = code.tier == CodeTier::Optimized.name();
     if optimized {
         text.push_str("scopes:\n");
         write_scope_tree(text, &code.scopes);

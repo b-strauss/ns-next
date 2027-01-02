@@ -1,0 +1,127 @@
+/// A conditional in a conditional's block, both sent to an object that is
+/// no Boolean, so that both blocks run as closures and the outer one's body
+/// makes the inner one (docs/design/execution.md, "Fallback blocks"). What
+/// either writes into a temporary of the outer block, the other reads.
+///
+/// kept: the inner block is run again, twice, after both blocks and the
+/// method returned. The temporary was 10, then 11, then doubled: 23 24.
+/// inALoop: each turn's outer block has a temporary of its own, which each
+/// turn's kept inner block goes on counting: 2 12 22, then 3 13 23.
+/// captured: a real block writes the temporary too, 5 at first, 6 after the
+/// first call: 226 336. split: the four ways a Boolean and an object may
+/// be the two receivers all answer 8, and the block an object kept adds one
+/// more afterwards.
+class AFallbackBlockSharesItsOwnTemporaryWithAnInnerOne = Object new (
+  |
+    transcript ::= nil.
+    private List ::= nil.
+  |
+) (
+  class Keeper = Object new (
+    |
+      public last ::= nil.
+    |
+  ) (
+    public ifTrue: block = (
+      last:: block.
+      ^block value.
+    )
+  )
+
+  show: value = (
+    transcript
+        show: value printString;
+        show: ' '.
+  )
+
+  kept: keeper = (
+    |
+      own ::= 1.
+    |
+    keeper ifTrue: [
+      |
+        around ::= 10.
+      |
+      keeper ifTrue: [
+        around:: around + own.
+        around.
+      ].
+      around:: around * 2.
+    ].
+  )
+
+  inALoop: keeper = (
+    |
+      turn ::= 0.
+      blocks = List new.
+    |
+    [turn < 3] whileTrue: [
+      keeper ifTrue: [
+        |
+          around ::= turn * 10.
+        |
+        keeper ifTrue: [
+          around:: around + 1.
+          around.
+        ].
+      ].
+      blocks add: keeper last.
+      turn:: turn + 1.
+    ].
+    ^blocks.
+  )
+
+  captured: keeper = (
+    keeper ifTrue: [
+      |
+        around ::= 5.
+        add = [:number | around:: around + number].
+      |
+      add value: 1.
+      keeper ifTrue: [
+        add value: 10.
+        around:: around + 100.
+        around.
+      ].
+    ].
+  )
+
+  split: first with: second = (
+    ^first ifTrue: [
+      |
+        around ::= 3.
+      |
+      second ifTrue: [around:: around + 1].
+      around:: around * 2.
+      around.
+    ].
+  )
+
+  public main: platform args: arguments = (
+    |
+      keeper = Keeper new.
+      blocks
+    |
+    transcript:: platform transcript.
+    List:: platform collections List.
+    kept: keeper.
+    show: keeper last value.
+    show: keeper last value.
+    transcript newLine.
+    blocks:: inALoop: keeper.
+    blocks do: [:each | show: each value].
+    blocks do: [:each | show: each value].
+    transcript newLine.
+    captured: keeper.
+    show: keeper last value.
+    show: keeper last value.
+    transcript newLine.
+    show: (split: true with: true).
+    show: (split: keeper with: true).
+    show: (split: true with: keeper).
+    show: keeper last value.
+    show: (split: keeper with: keeper).
+    show: keeper last value.
+    transcript newLine.
+  )
+)

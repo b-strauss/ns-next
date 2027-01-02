@@ -12,7 +12,10 @@ use std::rc::Rc;
 
 use ns_syntax::{Span, ast};
 
-use super::{BodyMetadata, ItemRange, MetadataCollector, VariableEntry, VariablePlace, address};
+use super::{
+    BodyMetadata, EnclosingVariables, ItemRange, MetadataCollector, VariableEntry, VariablePlace,
+    address,
+};
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, compiles_alike};
 use crate::compiler::Lowering;
@@ -489,7 +492,8 @@ fn factory_again(declaration: &ast::ClassDeclaration) -> FactoryAgain {
                 place: VariablePlace::Register(u16::try_from(position).ok()?),
                 copied_by: Box::new([]),
                 scope: None,
-                while_its_block_runs: false,
+                block: None,
+                once: false,
             })
         })
         .collect();
@@ -502,6 +506,7 @@ fn factory_again(declaration: &ast::ClassDeclaration) -> FactoryAgain {
             sends: Box::new([]),
             block_sends: Box::new([]),
             variables,
+            enclosing: EnclosingVariables::default(),
             factory_pattern: Some(position),
             header_pattern: None,
         }),
@@ -550,11 +555,11 @@ impl Pairing<'_> {
     /// the header's. An initializer body stands at the header too, at its
     /// header stop (decision 12): its metadata takes the factory's place.
     fn side(&mut self, running: &Mixin, fresh: Option<&Mixin>) {
-        for (selector, entry) in &running.methods {
+        for (selector, entry) in running.methods_in_source_order() {
             match entry {
                 MethodEntry::Compiled(method) => {
                     let again = fresh
-                        .and_then(|fresh| fresh.compiled_method(*selector))
+                        .and_then(|fresh| fresh.compiled_method(selector))
                         .map(|method| Rc::clone(&method.code));
                     self.family(&method.code, again, None);
                 }

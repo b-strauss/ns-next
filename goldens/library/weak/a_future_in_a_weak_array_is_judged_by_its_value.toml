@@ -1,0 +1,12 @@
+rules = ["runtime.memory.weak", "runtime.memory.ephemeron", "semantics.slot.simultaneous"]
+stdout = '''
+at:put: requires an object that is not a value, got 2e+300
+at:put: requires an object that is not a value, got 'text'
+accepted
+2 true
+index 9 out of range: valid indices are 1..2 (size 2) 3
+boom 4 true true
+boom 5 true true
+boom 6 true true
+boom 7 true true
+'''

@@ -1,4 +1,5 @@
 rules = ["runtime.send", "bytecode.compact.wide"]
+stress_modes = ["WIDEN_INSTRUCTIONS"]
 status = 0
 stdout = '''
 451

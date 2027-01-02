@@ -90,7 +90,7 @@ with the rest, which is what ns-next follows today.
    remembered-set scan (unchanged, it goes by handle), the debugger's
    memory view, the image writer (by reachability, unchanged), the
    verifying walks of the debug build.
-5. The move stress mode shifts every object to catch stale handles; a
+5. The stress mode `MOVE_OBJECTS` shifts every object to catch stale handles; a
    large object would no longer move there either, so the mode's
    coverage of large objects ends -- or the mode keeps moving them, as
    the one mover that does, behind `realign`.
@@ -102,12 +102,12 @@ large object's offset is stable for its life, which machine code may
 then rely on. An image does not change: the decoder allocates old, and
 a large record would take a block. Tests: a heap with large objects
 between dying small ones holds their offsets across a full collection;
-committed memory falls when one dies; the collect and scavenge stress
-modes.
+committed memory falls when one dies; the stress modes `COLLECT_HEAP` and
+`COLLECT_NURSERY`.
 
 ## Open questions
 
-- Does the move stress mode still move large objects?
+- Does the stress mode `MOVE_OBJECTS` still move large objects?
 - Is a dead block decommitted at once, or kept on a free list against a
   program that allocates and drops large objects in a loop?
 - Is 32 KiB still the right limit once large objects cost a page-rounded

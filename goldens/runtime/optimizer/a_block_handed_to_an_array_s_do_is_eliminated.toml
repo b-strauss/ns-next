@@ -1,4 +1,5 @@
 rules = ["runtime.send", "vm.machine.eliminated-block-made-once"]
+stress_modes = ["OPTIMIZE_EARLY"]
 stdout = '''
 2525000
 5000

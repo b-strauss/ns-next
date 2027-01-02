@@ -2,61 +2,61 @@
 source: crates/ns-analyzer/tests/disasm_snapshots.rs
 expression: "disasm(\"language/control-flow/while_loop\",\n&[\"main:args:\", \"--lowering\", \"reference\"])"
 ---
-method main:args: (args 2, registers 37)
-   0   stmt 0  MakeClosure r15, [] ->
-        block block (args 0, registers 16)
-           0   stmt 0  SendLexical r13 <- depth 0 #n () @-
-           1   stmt 0  LoadLiteral r14, 5
-           2   stmt 0  SendPublic r15 <- r13 #< (r14) @-
-           3        -  ImplicitReturn r15
-   1   stmt 0  MakeClosure r16, [] ->
-        block block (args 0, registers 21)
-           0   stmt 0  SendLexical r13 <- depth 0 #sum () @-
-           1   stmt 0  SendLexical r14 <- depth 0 #n () @-
-           2   stmt 0  SendPublic r15 <- r13 #+ (r14) @-
-           3   stmt 0  SendLexical r16 <- depth 0 #sum: (r15) @-
-           4   stmt 1  SendLexical r17 <- depth 0 #n () @-
-           5   stmt 1  LoadLiteral r18, 1
-           6   stmt 1  SendPublic r19 <- r17 #+ (r18) @-
-           7   stmt 1  SendLexical r20 <- depth 0 #n: (r19) @-
-           8        -  ImplicitReturn r19
-   2   stmt 0  SendInlinable r17 <- r15 #value () @-
-   3   stmt 0  JumpIfNotBoolean r17 -> 7
-   4   stmt 0  BranchIfFalse r17 -> 8
-   5   stmt 0  SendInlinable r18 <- r16 #value () @-
-   6   stmt 0  Jump -> 2
-   7   stmt 0  SignalNonBoolean r17
-   8   stmt 0  LoadLiteral r19, nil
-   9   stmt 1  MakeClosure r20, [] ->
-        block block (args 0, registers 16)
-           0   stmt 0  SendLexical r13 <- depth 0 #n () @-
-           1   stmt 0  LoadLiteral r14, 0
-           2   stmt 0  SendPublic r15 <- r13 #= (r14) @-
-           3        -  ImplicitReturn r15
-  10   stmt 1  MakeClosure r21, [] ->
+method main:args: (args 2, registers 38)
+   0   stmt 0  MakeClosure r16, [] ->
         block block (args 0, registers 17)
-           0   stmt 0  SendLexical r13 <- depth 0 #n () @-
-           1   stmt 0  LoadLiteral r14, 1
-           2   stmt 0  SendPublic r15 <- r13 #- (r14) @-
-           3   stmt 0  SendLexical r16 <- depth 0 #n: (r15) @-
-           4        -  ImplicitReturn r15
-  11   stmt 1  SendInlinable r22 <- r20 #value () @-
-  12   stmt 1  JumpIfNotBoolean r22 -> 16
-  13   stmt 1  BranchIfTrue r22 -> 17
-  14   stmt 1  SendInlinable r23 <- r21 #value () @-
+           0   stmt 0  SendLexical r14 <- depth 0 #n () @-
+           1   stmt 0  LoadLiteral r15, 5
+           2   stmt 0  SendPublic r16 <- r14 #< (r15) @-
+           3        -  ImplicitReturn r16
+   1   stmt 0  MakeClosure r17, [] ->
+        block block (args 0, registers 22)
+           0   stmt 0  SendLexical r14 <- depth 0 #sum () @-
+           1   stmt 0  SendLexical r15 <- depth 0 #n () @-
+           2   stmt 0  SendPublic r16 <- r14 #+ (r15) @-
+           3   stmt 0  SendLexical r17 <- depth 0 #sum: (r16) @-
+           4   stmt 1  SendLexical r18 <- depth 0 #n () @-
+           5   stmt 1  LoadLiteral r19, 1
+           6   stmt 1  SendPublic r20 <- r18 #+ (r19) @-
+           7   stmt 1  SendLexical r21 <- depth 0 #n: (r20) @-
+           8        -  ImplicitReturn r20
+   2   stmt 0  SendInlinable r18 <- r16 #value () @-
+   3   stmt 0  JumpIfNotBoolean r18 -> 7
+   4   stmt 0  BranchIfFalse r18 -> 8
+   5   stmt 0  SendInlinable r19 <- r17 #value () @-
+   6   stmt 0  Jump -> 2
+   7   stmt 0  SignalNonBoolean r18
+   8   stmt 0  LoadLiteral r20, nil
+   9   stmt 1  MakeClosure r21, [] ->
+        block block (args 0, registers 17)
+           0   stmt 0  SendLexical r14 <- depth 0 #n () @-
+           1   stmt 0  LoadLiteral r15, 0
+           2   stmt 0  SendPublic r16 <- r14 #= (r15) @-
+           3        -  ImplicitReturn r16
+  10   stmt 1  MakeClosure r22, [] ->
+        block block (args 0, registers 18)
+           0   stmt 0  SendLexical r14 <- depth 0 #n () @-
+           1   stmt 0  LoadLiteral r15, 1
+           2   stmt 0  SendPublic r16 <- r14 #- (r15) @-
+           3   stmt 0  SendLexical r17 <- depth 0 #n: (r16) @-
+           4        -  ImplicitReturn r16
+  11   stmt 1  SendInlinable r23 <- r21 #value () @-
+  12   stmt 1  JumpIfNotBoolean r23 -> 16
+  13   stmt 1  BranchIfTrue r23 -> 17
+  14   stmt 1  SendInlinable r24 <- r22 #value () @-
   15   stmt 1  Jump -> 11
-  16   stmt 1  SignalNonBoolean r22
-  17   stmt 1  LoadLiteral r24, nil
-  18   stmt 2  Move r25, r0
-  19   stmt 2  SendPublic r26 <- r25 #transcript () @-
-  20   stmt 2  SendLexical r28 <- depth 0 #sum () @-
-  21   stmt 2  SendPublic r27 <- r28 #printString () @-
-  22   stmt 2  SendPublic r29 <- r26 #show: (r27) @-
-  23   stmt 2  LoadLiteral r30, ' '
-  24   stmt 2  SendPublic r31 <- r26 #show: (r30) @-
-  25   stmt 2  SendLexical r33 <- depth 0 #n () @-
-  26   stmt 2  SendPublic r32 <- r33 #printString () @-
-  27   stmt 2  SendPublic r34 <- r26 #show: (r32) @-
-  28   stmt 2  SendPublic r35 <- r26 #newLine () @-
-  29        -  LoadSelf r36
-  30        -  ImplicitReturn r36
+  16   stmt 1  SignalNonBoolean r23
+  17   stmt 1  LoadLiteral r25, nil
+  18   stmt 2  Move r26, r0
+  19   stmt 2  SendPublic r27 <- r26 #transcript () @-
+  20   stmt 2  SendLexical r29 <- depth 0 #sum () @-
+  21   stmt 2  SendPublic r28 <- r29 #printString () @-
+  22   stmt 2  SendPublic r30 <- r27 #show: (r28) @-
+  23   stmt 2  LoadLiteral r31, ' '
+  24   stmt 2  SendPublic r32 <- r27 #show: (r31) @-
+  25   stmt 2  SendLexical r34 <- depth 0 #n () @-
+  26   stmt 2  SendPublic r33 <- r34 #printString () @-
+  27   stmt 2  SendPublic r35 <- r27 #show: (r33) @-
+  28   stmt 2  SendPublic r36 <- r27 #newLine () @-
+  29        -  LoadSelf r37
+  30        -  ImplicitReturn r37

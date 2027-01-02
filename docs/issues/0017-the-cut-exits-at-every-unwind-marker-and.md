@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-01
 origin: "What road step 8's stages left to the ones after them, noted in their reviews and measurements, 2026-10-27 to 2026-11-01"
-related: [444]
+related: [444, 471]
 ---
 
 ### What is slow or unexplained
@@ -17,8 +17,10 @@ frame it passes** (`jit/cut.rs`; [execution.md](../design/execution.md), "Stage
 activation runs nothing when an unwind pops it -- the unwinder answers a block
 only for `ensure:` and `ifCurtailed:` -- so the cut could pop it as it pops any
 frame, and an `ensure:` or `ifCurtailed:` whose block has run (`complete` set)
-likewise; a `^` out of a protected block now exits instead. And Rust reads no
-native stack, so the walk to the home costs a leaf call per frame above it.
+likewise; a `^` out of a protected block now exits instead. And the walk to
+the home costs a leaf call per frame above it: each call asks about one frame,
+by its return address, though every compiled frame keeps that address in its
+header, where Rust can read it.
 
 ### Proposal or hypotheses
 

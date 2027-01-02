@@ -524,6 +524,16 @@ pub enum DecodeError {
         index: u16,
         local_count: u16,
     },
+    /// An outer local that is one of an inlined block's registers in the
+    /// body `depth` closure hops out, wherever the name stands: the
+    /// register is dead outside the block's inlined lifetimes, where the
+    /// collector drops it, and a block that names it may be stored and run
+    /// there (`r[bytecode.verify.outer-locals]`). A compiled block is
+    /// handed the temporary, or the vector it lives in, instead.
+    OuterLocalInlined {
+        depth: u16,
+        index: u16,
+    },
     /// A read of `register` at `instruction` where it may still hold what
     /// a callee left there -- above the slots of a send before it, where
     /// the callee was laid -- or the word the push left in a scratch
@@ -535,11 +545,11 @@ pub enum DecodeError {
         register: u16,
     },
     /// A read of `register`, an inlined block's temporary, at `instruction`
-    /// where the collector's pre-pass may have set it to nil: outside every
+    /// where the collector's pre-pass may have dropped it: outside every
     /// stretch of the block's inlined lifetimes, or inside one entered
-    /// without a write of it. A compiled body reads none there, and a
-    /// debug build's pre-pass poisons what it nils, whose read it refuses
-    /// (`bytecode::leftovers`; `r[bytecode.verify.inlined-lifetimes]`).
+    /// without a write of it. A compiled body reads none there: the
+    /// pre-pass writes a word that no value is, whose read a debug build
+    /// refuses (`bytecode::leftovers`; `r[bytecode.verify.inlined-lifetimes]`).
     EndedTemporaryRead {
         instruction: u32,
         register: u16,
@@ -571,6 +581,41 @@ pub enum DecodeError {
         argument_count: usize,
         arity: usize,
     },
+    /// A mixin-table row's factory whose argument count is not its
+    /// selector's arity: a send of the selector passes the arity, and
+    /// machine code enters the factory's body without counting, its
+    /// registers laid out for the record's count.
+    FactoryArityMismatch {
+        selector: String,
+        argument_count: usize,
+        arity: usize,
+    },
+    /// A mixin-table row's slot whose name takes arguments: the name is the
+    /// selector of its getter, which takes none, and the stem of its
+    /// setter's.
+    SlotNameTakesArguments {
+        slot: String,
+        arity: usize,
+    },
+    /// A mixin-table row whose name takes arguments: a declaration's name is
+    /// the selector of the accessor its enclosing declaration gives it,
+    /// which takes none.
+    DeclarationNameTakesArguments {
+        name: String,
+        arity: usize,
+    },
+    /// A mixin-table row that is a declaration's class side but not named
+    /// `class side`, or named so and no class side: the name is what a
+    /// class side is known by (`Mixin::is_class_side`), and an install that
+    /// replaces a mixin panics on a side that changed.
+    ClassSideNameMismatch {
+        row: u32,
+        name: String,
+        class_side: bool,
+    },
+    /// A rebuilt mixin with an entry the heap would panic on
+    /// (`Mixin::entry_defect`).
+    EntryDefect(crate::mixin::EntryDefect),
     /// A `local_count` past its body's register file.
     LocalCountOutOfRange {
         local_count: u16,
@@ -614,12 +659,26 @@ pub enum DecodeError {
         register_count: u16,
     },
     /// A `MakeClosure` (or a closure record) naming a body that is not in
-    /// the code table it is verified against.
+    /// the code table it is verified against, or one that does not precede
+    /// the body making it there.
     CodeNotInTable,
-    /// One block body created by more than one `MakeClosure`. The compiler
-    /// wraps every block body in its own `Rc`, used exactly once, which is
-    /// what makes "the body one closure hop out" well defined.
-    SharedBlockBody,
+    /// One block body made by several bodies that do not agree on the body
+    /// its steps outward reach (`LexicalParents::context`). The compiler
+    /// shares one between the body it is written in and the fallback
+    /// closures' bodies that stand in for that body, and nowhere else,
+    /// which is what makes "the body one step out" well defined.
+    BlockMakersDisagree,
+    /// A fallback closure's body no `MakeClosure` makes, which stands in for
+    /// no body.
+    UnmadeFallbackBody,
+    /// An outer local that goes out through a fallback closure's body: of
+    /// such a body itself past the one it stands in for, or of a block one
+    /// made. The compiler writes neither, and machine code counts on it
+    /// (`jit::closures::outer_local`).
+    OuterLocalPastAFallback {
+        depth: u16,
+        index: u16,
+    },
     /// A body-less declaration's full initializer named anywhere but as
     /// that declaration's full initializer: as another body of its own
     /// row, or as a body of another row. The body is its declaration's own
@@ -644,6 +703,9 @@ pub enum DecodeError {
     /// its own body is lexically nested in -- the link every
     /// `LoadOuterLocal`/`StoreOuterLocal` bound rests on.
     CapturedFrameMismatch,
+    /// A fallback closure's record names another variables frame than the
+    /// one its captured frame says (`Heap::variables_frame_at`).
+    VariablesFrameMismatch,
     /// A decoded frame's body is not one its kind runs: a method frame's
     /// not a method body of its method's argument count, a closure frame's
     /// not its closure's own code, a clause frame's not a body of that
@@ -748,6 +810,16 @@ pub enum DecodeError {
         expected: usize,
         found: usize,
     },
+    /// An `OBJECT_WEAK_ARRAY` record's slot `index`, from 0, holds a value
+    /// other than nil, or a future. A `WeakArray` refuses a value, which
+    /// has no identity (§3.1.1), and takes a future only once it is
+    /// resolved, which an image holds as its value, so no program makes one.
+    WeakSlotHoldsAValue {
+        index: usize,
+    },
+    /// An `OBJECT_EPHEMERON` record's key is a value other than nil, or a
+    /// future, which an `Ephemeron` refuses as a `WeakArray` does.
+    EphemeronKeyIsAValue,
     /// An `OBJECT_MIXIN` record under a header whose class is not the
     /// kernel-private `Mixin`, or a record of any other body, `body`, under
     /// `Mixin`'s. The first would make an object of that class stand for a
@@ -1222,6 +1294,10 @@ impl std::fmt::Display for DecodeError {
                 f,
                 "outer local r{index} at depth {depth} is a scratch register of the enclosing body, whose first is r{local_count}"
             ),
+            DecodeError::OuterLocalInlined { depth, index } => write!(
+                f,
+                "outer local r{index} at depth {depth} is an inlined block's temporary, which is dead outside its inlined lifetimes"
+            ),
             DecodeError::MethodArityMismatch {
                 selector,
                 argument_count,
@@ -1230,6 +1306,35 @@ impl std::fmt::Display for DecodeError {
                 f,
                 "method `{selector}` of a mixin-table row takes {argument_count} argument(s), but its selector takes {arity}"
             ),
+            DecodeError::FactoryArityMismatch {
+                selector,
+                argument_count,
+                arity,
+            } => write!(
+                f,
+                "factory `{selector}` of a mixin-table row takes {argument_count} argument(s), but its selector takes {arity}"
+            ),
+            DecodeError::SlotNameTakesArguments { slot, arity } => write!(
+                f,
+                "a slot of a mixin-table row is named `{slot}`, which takes {arity} argument(s), and its getter takes none"
+            ),
+            DecodeError::DeclarationNameTakesArguments { name, arity } => write!(
+                f,
+                "a mixin-table row is named `{name}`, which takes {arity} argument(s), and a declaration's accessor takes none"
+            ),
+            DecodeError::ClassSideNameMismatch {
+                row,
+                name,
+                class_side: true,
+            } => write!(
+                f,
+                "mixin-table row {row} is a class side, but is named `{name}`"
+            ),
+            DecodeError::ClassSideNameMismatch { row, name, .. } => write!(
+                f,
+                "mixin-table row {row} is named `{name}`, but is no class side"
+            ),
+            DecodeError::EntryDefect(defect) => write!(f, "a mixin-table row's {defect}"),
             DecodeError::SendArityMismatch {
                 body,
                 instruction,
@@ -1252,7 +1357,7 @@ impl std::fmt::Display for DecodeError {
                 register,
             } => write!(
                 f,
-                "register r{register}, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector set it to nil"
+                "register r{register}, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector drop it"
             ),
             DecodeError::VerificationPastTheBound { instruction } => write!(
                 f,
@@ -1305,9 +1410,17 @@ impl std::fmt::Display for DecodeError {
             DecodeError::CodeNotInTable => {
                 write!(f, "image code refers to a body outside its code table")
             }
-            DecodeError::SharedBlockBody => write!(
+            DecodeError::BlockMakersDisagree => write!(
                 f,
-                "one block body in the image is created by more than one MakeClosure"
+                "one block body in the image is made by bodies that nest it in different ones"
+            ),
+            DecodeError::UnmadeFallbackBody => write!(
+                f,
+                "a fallback closure's body in the image is made by no other body"
+            ),
+            DecodeError::OuterLocalPastAFallback { depth, index } => write!(
+                f,
+                "image code names variable {index} of the frame {depth} step(s) out through a fallback closure's body"
             ),
             DecodeError::SharedDeclarationCode => write!(
                 f,
@@ -1326,6 +1439,10 @@ impl std::fmt::Display for DecodeError {
             DecodeError::CapturedFrameMismatch => write!(
                 f,
                 "a decoded closure's captured frame does not run the body its own body is nested in"
+            ),
+            DecodeError::VariablesFrameMismatch => write!(
+                f,
+                "a decoded fallback closure names another frame's variables than its captured frame's"
             ),
             DecodeError::FrameCodeMismatch => {
                 write!(f, "a frame's body is not one its kind runs")
@@ -1406,6 +1523,16 @@ impl std::fmt::Display for DecodeError {
             DecodeError::EphemeronFieldCount { expected, found } => write!(
                 f,
                 "an ephemeron record has {found} fields, but an Ephemeron has {expected}"
+            ),
+            DecodeError::WeakSlotHoldsAValue { index } => write!(
+                f,
+                "a weak-array record holds a value or a future in slot {}, but a WeakArray \
+                 holds nil or an object that is no value",
+                index + 1
+            ),
+            DecodeError::EphemeronKeyIsAValue => f.write_str(
+                "an ephemeron record is keyed by a value or a future, but an Ephemeron's key is \
+                 nil or an object that is no value",
             ),
             DecodeError::MixinRecordMismatch { body } if *body == OBJECT_MIXIN => {
                 f.write_str("a mixin record has a class other than Mixin")
@@ -1848,6 +1975,12 @@ pub fn verify_mixins(mixins: &mixins::Decoded) -> Result<(), DecodeError> {
                 method.argument_count,
             )?;
         }
+        // What the heap asks of every mixin it names, and panics on. The
+        // rows' own errors and the one above name most of it sooner; this
+        // is what keeps the heap from being the stricter of the two.
+        if let Some(defect) = mixin.entry_defect() {
+            return Err(DecodeError::EntryDefect(defect));
+        }
         // The same reconciliation for the three initializer bodies, each of
         // whose `argument_count` is the mixin's factory parameter count and
         // whose activation's `arguments` are the factory arguments
@@ -1946,8 +2079,8 @@ pub fn verify_mixins(mixins: &mixins::Decoded) -> Result<(), DecodeError> {
 /// every block it creates, as the declaration's own code, which starts its
 /// lexical sends and `outer` from the declaration's scope; a crafted row
 /// that names it again would run it there from another body. A block it
-/// creates needs no check: a block has one creator (`SharedBlockBody`), and
-/// no row names a block as a body (`check_code_arity`).
+/// creates needs no check: a block's makers are one family's
+/// (`BlockMakersDisagree`), and no row names a block as a body (`check_code_arity`).
 fn check_declaration_code_unshared(mixins: &mixins::Decoded) -> Result<(), DecodeError> {
     let mut named: HashMap<usize, usize> = HashMap::new();
     for mixin in &mixins.mixins {
@@ -2017,20 +2150,52 @@ fn code_index(table: &DecodedCodeTable) -> HashMap<usize, usize> {
         .collect()
 }
 
-/// For each body, the body whose `MakeClosure` creates it -- the lexical
-/// parent, and so (the VM's `MakeClosure` arm sets
-/// `captured_frame` to the creating activation) the activation one
-/// `LoadOuterLocal` hop out. `None` for a method or initializer body, and
-/// for a block body nothing creates.
+/// Where each body of a code table is made, and what the steps outward of
+/// an outer local reach (`lexical_parents`).
+struct LexicalParents {
+    /// For each body, the one a step outward of its code reaches -- its
+    /// maker, or, where that is a fallback closure's body
+    /// (`CompiledCode::stands_in`), the one that body stands in for:
+    /// `Heap::frame_outward`'s static counterpart. `None` for a method or
+    /// initializer body, and for a block body nothing makes.
+    context: Vec<Option<usize>>,
+    /// Whether a fallback closure's body is among a body's makers.
+    made_in_fallback: Vec<bool>,
+    /// Every pair of a block's body and a body that makes it, in order.
+    makers: Vec<(u32, u32)>,
+}
+
+impl LexicalParents {
+    /// Whether the body `maker` has a `MakeClosure` of the body `block`.
+    fn makes(&self, maker: usize, block: usize) -> bool {
+        let pair = (u32::try_from(block), u32::try_from(maker));
+        matches!(pair, (Ok(block), Ok(maker)) if self.makers.binary_search(&(block, maker)).is_ok())
+    }
+}
+
+/// Finds each body's makers, in one pass from the last body to the first:
+/// a block precedes every body that makes it, so a body's own makers are
+/// all read before the blocks it makes are placed, and a body made by many
+/// costs one step for each `MakeClosure` that names it, however deep the
+/// table shares.
 ///
 /// Checks every `MakeClosure` on the way, because each is what makes the
 /// relation single-valued and meaningful: the named body must be in this
-/// table, must be a block body, must agree with the instruction's own
-/// parameter list about its arity, and must have exactly one creator.
-fn lexical_parents(table: &DecodedCodeTable) -> Result<Vec<Option<usize>>, DecodeError> {
+/// table, before its maker, must be a block body, must agree with the
+/// instruction's own parameter list about its arity, and every maker must
+/// place it in the same body (`BlockMakersDisagree`), or an outer local of
+/// its would mean a register of two different register files.
+fn lexical_parents(table: &DecodedCodeTable) -> Result<LexicalParents, DecodeError> {
     let index_of = code_index(table);
-    let mut parents: Vec<Option<usize>> = vec![None; table.codes.len()];
-    for (index, code) in table.codes.iter().enumerate() {
+    let mut context: Vec<Option<usize>> = vec![None; table.codes.len()];
+    let mut made_in_fallback = vec![false; table.codes.len()];
+    let mut makers: Vec<(u32, u32)> = Vec::new();
+    for (index, code) in table.codes.iter().enumerate().rev() {
+        let reached = if code.stands_in() {
+            context[index].ok_or(DecodeError::UnmadeFallbackBody)?
+        } else {
+            index
+        };
         for CreatedBlock {
             code: block,
             parameters,
@@ -2039,6 +2204,7 @@ fn lexical_parents(table: &DecodedCodeTable) -> Result<Vec<Option<usize>>, Decod
         {
             let id = *index_of
                 .get(&(Rc::as_ptr(block) as usize))
+                .filter(|id| **id < index)
                 .ok_or(DecodeError::CodeNotInTable)?;
             if block.kind != CodeKind::Block {
                 return Err(DecodeError::WrongCodeKind { expected: "block" });
@@ -2062,13 +2228,25 @@ fn lexical_parents(table: &DecodedCodeTable) -> Result<Vec<Option<usize>>, Decod
                     copied_count: block.copied_count,
                 });
             }
-            if parents[id].is_some() {
-                return Err(DecodeError::SharedBlockBody);
+            if context[id].is_some_and(|other| other != reached) {
+                return Err(DecodeError::BlockMakersDisagree);
             }
-            parents[id] = Some(index);
+            context[id] = Some(reached);
+            made_in_fallback[id] |= code.stands_in();
+            // A code id is 32 bits on the wire, so every index of a table
+            // that was read fits.
+            if let (Ok(id), Ok(index)) = (u32::try_from(id), u32::try_from(index)) {
+                makers.push((id, index));
+            }
         }
     }
-    Ok(parents)
+    makers.sort_unstable();
+    makers.dedup();
+    Ok(LexicalParents {
+        context,
+        made_in_fallback,
+        makers,
+    })
 }
 
 /// Assigns every family's call-site numbers once every body in the table is
@@ -2085,10 +2263,10 @@ fn lexical_parents(table: &DecodedCodeTable) -> Result<Vec<Option<usize>>, Decod
 /// and nothing has cloned anything out of the table yet -- `mixins::build`,
 /// the first thing that does, has not run. Mutating it in place through
 /// `Rc::get_mut` therefore never allocates. A block's slot, by contrast, is
-/// still shared with its parent's `MakeClosure` field, so numbering it
-/// through that field (`Rc::make_mut`) clones the block away from the
-/// table's own, still-unnumbered copy; `writeback` re-points the table at
-/// the numbered clone afterwards, so `Rc::as_ptr` identity -- what
+/// still shared with its makers' `MakeClosure` fields, so numbering it
+/// through the first of them (`Rc::make_mut`) clones the block away from the
+/// table's own, still-unnumbered copy; every later one is pointed at that
+/// clone, and so is the table afterwards (`numbered`), so `Rc::as_ptr` identity -- what
 /// `code_index`, `lexical_parents` and `verify_closure` all key on -- still
 /// agrees with what a decoded closure or frame points to later.
 ///
@@ -2103,8 +2281,9 @@ fn lexical_parents(table: &DecodedCodeTable) -> Result<Vec<Option<usize>>, Decod
 pub fn number_call_site_families(table: &mut DecodedCodeTable) -> Result<(), DecodeError> {
     let parents = lexical_parents(table)?;
     let index_of = code_index(table);
-    let mut writeback: Vec<(usize, Rc<CompiledCode>)> = Vec::new();
+    let mut numbered: HashMap<usize, Rc<CompiledCode>> = HashMap::new();
     for index in parents
+        .context
         .iter()
         .enumerate()
         .filter(|(_, parent)| parent.is_none())
@@ -2114,9 +2293,9 @@ pub fn number_call_site_families(table: &mut DecodedCodeTable) -> Result<(), Dec
             "internal: a root's own table slot is its only reference before the mixin table clones it",
         );
         let mut next = 0;
-        number_call_sites(root, &mut next, &index_of, &mut writeback)?;
+        number_call_sites(root, &mut next, &index_of, &mut numbered)?;
     }
-    for (index, code) in writeback {
+    for (index, code) in numbered {
         table.codes[index] = code;
     }
     Ok(())
@@ -2131,6 +2310,10 @@ pub fn number_call_site_families(table: &mut DecodedCodeTable) -> Result<(), Dec
 /// every send in such a body is `UNCACHED` (`encode::compiled_uncached`), so
 /// there is nothing to number and `next` does not advance for it.
 ///
+/// A block several bodies of the family make is numbered where the first of
+/// them makes it, and is that one body in each (`numbered`), so the walk
+/// visits every body once.
+///
 /// Recursion depth is the block-nesting depth, which `decode_code_table`
 /// already bounded (`MAX_BLOCK_NESTING`) before this ever runs, so a crafted
 /// artifact cannot use this walk to recurse further than that.
@@ -2138,7 +2321,7 @@ fn number_call_sites(
     code: &mut CompiledCode,
     next: &mut u32,
     index_of: &HashMap<usize, usize>,
-    writeback: &mut Vec<(usize, Rc<CompiledCode>)>,
+    numbered: &mut HashMap<usize, Rc<CompiledCode>>,
 ) -> Result<(), DecodeError> {
     // `for_each_emitted_mut` visits every send's call site and every block
     // in emission order, whichever form each was encoded in -- a wide one's
@@ -2150,13 +2333,16 @@ fn number_call_sites(
             Emitted::Block(block) => {
                 // Captured before `Rc::make_mut` can move the block to a
                 // fresh allocation: `index_of` was built from the table's
-                // original pointers, and `lexical_parents` already proved
-                // this one names exactly one table entry.
+                // original pointers.
                 let block_index = *index_of
                     .get(&(Rc::as_ptr(block) as usize))
                     .ok_or(DecodeError::CodeNotInTable)?;
-                number_call_sites(Rc::make_mut(block), next, index_of, writeback)?;
-                writeback.push((block_index, block.clone()));
+                if let Some(done) = numbered.get(&block_index) {
+                    *block = Rc::clone(done);
+                } else {
+                    number_call_sites(Rc::make_mut(block), next, index_of, numbered)?;
+                    numbered.insert(block_index, Rc::clone(block));
+                }
             }
             Emitted::CallSite(call_site) => {
                 if *call_site != CallSite::UNCACHED {
@@ -2181,7 +2367,8 @@ fn number_call_sites(
 /// have written -- what a callee left above a send's slots, or the push in
 /// the scratch -- and every outer local is inside the register file of the
 /// body it addresses, off that body's header's numbers and below its
-/// `local_count` -- off the scratch a live callee of that frame may lie on.
+/// `local_count` -- off the scratch a live callee of that frame may lie on --
+/// and no register of an inlined block's, which may be dead.
 ///
 /// Each body is decoded here once, and both checks that read every
 /// instruction read that one view; everything else at load reads the
@@ -2221,7 +2408,7 @@ fn verify_send_arities(body: usize, instructions: &[Instruction]) -> Result<(), 
 }
 
 /// Holds a body's inlined lifetimes to what the collector's pre-pass reads
-/// them as (`bytecode::leftovers::with_ended_temporaries`): it nils a
+/// them as (`bytecode::leftovers::with_ended_temporaries`): it drops a
 /// stretch's registers in a frame standing in none of their stretches, so
 /// each names named locals only -- past the arguments, the header's numbers
 /// and the copied values, below the local count, where no callee lies --
@@ -2584,7 +2771,7 @@ fn own_registers(instruction: &Instruction) -> Vec<u16> {
 
 fn verify_outer_locals(
     table: &DecodedCodeTable,
-    parents: &[Option<usize>],
+    parents: &LexicalParents,
     index: usize,
     instructions: &[Instruction],
 ) -> Result<(), DecodeError> {
@@ -2594,7 +2781,13 @@ fn verify_outer_locals(
             Instruction::StoreOuterLocal { depth, index, .. } => (*depth, *index, true),
             _ => continue,
         };
-        let enclosing = &table.codes[enclosing_body(table, parents, index, depth)];
+        let Some(enclosing) = enclosing_body(table, parents, index, depth) else {
+            return Err(DecodeError::OuterLocalPastAFallback {
+                depth,
+                index: local,
+            });
+        };
+        let enclosing = &table.codes[enclosing];
         if local >= enclosing.register_count {
             return Err(DecodeError::OuterLocalOutOfRange {
                 depth,
@@ -2626,8 +2819,30 @@ fn verify_outer_locals(
                 local_count: enclosing.local_count,
             });
         }
+        // Refused where the register is live too: a block made there can be
+        // stored and run once it is dead and the collector has dropped it.
+        if is_inlined_register(enclosing, local) {
+            return Err(DecodeError::OuterLocalInlined {
+                depth,
+                index: local,
+            });
+        }
     }
     Ok(())
+}
+
+/// Whether one of `code`'s inlined lifetimes covers `register`. A binary
+/// search, since a body can name an outer local at each of its instructions
+/// and another body have a lifetime at as many. It rests on the canonical
+/// order `verify_inlined_lifetimes` holds `code` to, which a block's own
+/// check runs before: over lifetimes out of order it may miss one, and the
+/// table is refused all the same once `code` is reached.
+fn is_inlined_register(code: &CompiledCode, register: u16) -> bool {
+    let past = code
+        .inlined_lifetimes
+        .partition_point(|lifetime| lifetime.registers.start <= register);
+    past.checked_sub(1)
+        .is_some_and(|last| code.inlined_lifetimes[last].registers.contains(&register))
 }
 
 /// Whether `register` is one of the numbers the frame header of a body
@@ -2639,34 +2854,47 @@ fn names_the_header(argument_count: u16, register: u16) -> bool {
 }
 
 /// `locals::frame_at_depth`'s static counterpart: the body of the activation
-/// `depth` hops out from an activation of `table.codes[at]`.
+/// `depth` steps out from an activation of `table.codes[index]`; `None` where
+/// the way there leads through a fallback closure's body, as no compiled
+/// one does (`OuterLocalPastAFallback`): such a body goes out one step, to
+/// the body it stands in for, and any other through no maker that is one.
 ///
 /// The two agree because `verify_graph` and the VM between them
-/// keep every closure's `captured_frame` an activation of its body's
-/// lexical parent -- created that way at run time, checked on load -- and
-/// because only a block body ever runs in a `FrameKind::Closure`
+/// keep every closure's `captured_frame` an activation of one of its
+/// body's makers, and a fallback closure's variables frame the one that
+/// captured frame says -- created that way at run time, checked on load --
+/// and because only a block body ever runs in a `FrameKind::Closure`
 /// activation (`lexical_parents` and `verify_graph` both refuse any other
 /// kind as a closure body). `frame_at_depth` stops hopping at a
 /// non-closure activation, so a depth past the lexical nesting lands on
 /// the outermost body rather than running off the chain; a block body no
 /// `MakeClosure` creates stops there too, and stopping is the conservative
-/// answer -- no activation of it can exist for `verify_graph` to admit.
+/// answer -- no activation of it can exist for `verify_graph` to admit. The
+/// walk is bounded by how deep blocks nest (`MAX_BLOCK_NESTING`).
 fn enclosing_body(
     table: &DecodedCodeTable,
-    parents: &[Option<usize>],
-    mut body_index: usize,
+    parents: &LexicalParents,
+    index: usize,
     depth: u16,
-) -> usize {
-    for _ in 0..depth {
-        if table.codes[body_index].kind != CodeKind::Block {
-            break;
-        }
-        match parents[body_index] {
-            Some(parent) => body_index = parent,
-            None => break,
-        }
+) -> Option<usize> {
+    if table.codes[index].stands_in() {
+        return match depth {
+            0 => Some(index),
+            1 => parents.context[index],
+            _ => None,
+        };
     }
-    body_index
+    let mut body_index = index;
+    for _ in 0..depth {
+        let Some(context) = parents.context[body_index] else {
+            break;
+        };
+        if parents.made_in_fallback[body_index] {
+            return None;
+        }
+        body_index = context;
+    }
+    Some(body_index)
 }
 
 fn decode_code(
@@ -2676,11 +2904,12 @@ fn decode_code(
 ) -> Result<CompiledCode, DecodeError> {
     // `encode::code_kind_tag`'s numbers; a retired one
     // (`opcodes::RETIRED_CODE_KIND_TAGS`) is refused as never assigned.
-    let kind = match reader.read_u8()? {
-        9 => CodeKind::Method,
-        10 => CodeKind::Block,
-        11 => CodeKind::Initializer,
-        12 => CodeKind::SuperclassClause,
+    let (kind, stands_in) = match reader.read_u8()? {
+        9 => (CodeKind::Method, false),
+        10 => (CodeKind::Block, false),
+        11 => (CodeKind::Initializer, false),
+        12 => (CodeKind::SuperclassClause, false),
+        CODE_KIND_FALLBACK_BLOCK => (CodeKind::Block, true),
         tag => {
             return Err(DecodeError::InvalidTag {
                 what: "code kind",
@@ -2772,6 +3001,9 @@ fn decode_code(
         source,
     );
     code.inlined_lifetimes = inlined_lifetimes.into_boxed_slice();
+    if stands_in {
+        code = code.standing_in();
+    }
     Ok(code)
 }
 
@@ -3682,6 +3914,13 @@ fn decode_closure_record<'gc>(
         .cloned()
         .ok_or(DecodeError::BadCodeId(code_id))?;
     let captured_frame = decode_frame_id(reader, context, tables)?;
+    // Held to the captured frame once every record is read
+    // (`verify_closure`).
+    let variables_frame = if code.stands_in() {
+        Some(decode_frame_id(reader, context, tables)?)
+    } else {
+        None
+    };
     let count = reader.read_u16()? as usize;
     // The one place in the format that can see both halves of a closure's
     // copied values. Checked before any of them is read, so a mismatch is
@@ -3701,6 +3940,7 @@ fn decode_closure_record<'gc>(
         identity_hash,
         &code,
         captured_frame,
+        variables_frame,
     );
     decode_fields_into(
         reader,
@@ -4576,6 +4816,37 @@ fn check_under_construction<'gc>(
     Ok(())
 }
 
+/// Every weak array's slot and every ephemeron's key is `nil` or an object
+/// that is no value, and no future, which would be judged only once it is
+/// forced: what `WeakArray` and `Ephemeron` refuse, so that only a crafted
+/// image holds one. An instance of a value class the image marks under
+/// construction counts as a value. Checked after `rebuild_applications`,
+/// since whether a program class inherits `Value` is its application's.
+/// Reads each weak word once and follows none.
+fn check_weakly_held<'gc>(
+    heap: &Heap<'gc>,
+    objects: &[ObjectReference<'gc>],
+) -> Result<(), DecodeError> {
+    let refused = |held: Value<'gc>| {
+        crate::interpreter::instantiate::is_a_weakly_held_value(heap, held)
+            || held.as_object().is_some_and(|object| {
+                heap.class_builtin(heap.object_class(object))
+                    == Some(BuiltinClass::FutureImplementation)
+            })
+    };
+    for object in objects {
+        for index in 0..heap.weak_array_size(*object).unwrap_or(0) {
+            if heap.weak_array_element(*object, index).is_some_and(refused) {
+                return Err(DecodeError::WeakSlotHoldsAValue { index });
+            }
+        }
+        if heap.ephemeron_field(*object, 0).is_some_and(refused) {
+            return Err(DecodeError::EphemeronKeyIsAValue);
+        }
+    }
+    Ok(())
+}
+
 /// Every field the format types as a class reference really names a class
 /// object, and a class object's own `class` is its metaclass or, for a
 /// metaclass, `Metaclass`.
@@ -5023,6 +5294,9 @@ impl Sizing<'_, '_, '_> {
                     .get(code_id as usize)
                     .ok_or(DecodeError::BadCodeId(code_id))?;
                 self.object_id(reader)?;
+                if code.stands_in() {
+                    self.object_id(reader)?;
+                }
                 let count = reader.read_u16()? as usize;
                 // Checked before the values are read, as the second pass
                 // checks it, so a mismatch is reported as itself.
@@ -5035,7 +5309,10 @@ impl Sizing<'_, '_, '_> {
                 for _ in 0..count {
                     self.value(reader, NamePosition::Value)?;
                 }
-                (record_size::CLOSURE_FIXED_FIELDS + count, false)
+                (
+                    record_size::CLOSURE_FIXED_FIELDS + count + usize::from(code.stands_in()),
+                    false,
+                )
             }
             OBJECT_CLASS => {
                 reader.read_u64()?;
@@ -5723,6 +6000,7 @@ pub fn decode_graph_section<'gc>(
     check_class_references(&context.mutator.heap, &objects, &frames)?;
     check_program_instances(&context.mutator.heap, &objects)?;
     check_under_construction(&context.mutator.heap, &objects)?;
+    check_weakly_held(&context.mutator.heap, &objects)?;
     let roots = decode_values(reader, context, &tables)?;
     Ok(DecodedGraph {
         roots,
@@ -6072,8 +6350,9 @@ pub fn verify_clause_frames<'gc>(
 ///    numbers, which no instruction names -- and the encoder writes all of
 ///    them. Its arguments are its code's, so the record carries no split of
 ///    its own.
-/// 2. A closure's `captured_frame` must be an activation of the body its
-///    own body is lexically nested in. Nothing else in the format ties the
+/// 2. A closure's `captured_frame` must be an activation of a body that
+///    makes its own, and a fallback closure's variables frame the one that
+///    captured frame says (`Heap::variables_frame_at`). Nothing else in the format ties the
 ///    two together, and `verify_code_table`'s outer-local bound -- which
 ///    walks the *static* `MakeClosure` nesting -- is only a bound on the
 ///    real `frame_at_depth` walk because of this.
@@ -6138,7 +6417,7 @@ pub fn verify_graph<'gc>(
             heap.closure_code(*object),
             heap.closure_captured_frame(*object),
         ) {
-            verify_closure(heap, &code, captured_frame, table, &parents, &index_of)?;
+            verify_closure(heap, *object, &code, captured_frame, &parents, &index_of)?;
         }
     }
     // A frame runs a body-less declaration's own code exactly when it runs
@@ -6186,12 +6465,17 @@ fn runs_its_kind<'gc>(heap: &Heap<'gc>, kind: &FrameKind<'gc>, code: &Rc<Compile
     }
 }
 
+/// A closure's body made by the body its captured frame runs, and a
+/// fallback closure's variables frame the one that captured frame says. One
+/// step each: a block precedes its makers in the table, so no chain of
+/// captured frames held to this comes back to where it began, and at its
+/// end stands a frame whose variables are its own.
 fn verify_closure<'gc>(
     heap: &Heap<'gc>,
+    closure: ObjectReference<'gc>,
     code: &Rc<CompiledCode>,
     captured_frame: FrameReference<'gc>,
-    table: &DecodedCodeTable,
-    parents: &[Option<usize>],
+    parents: &LexicalParents,
     index_of: &HashMap<usize, usize>,
 ) -> Result<(), DecodeError> {
     if code.kind != CodeKind::Block {
@@ -6204,10 +6488,18 @@ fn verify_closure<'gc>(
     // against, and `enclosing_body` would stop at the body itself -- a
     // bound the real chain need not respect. Refusing keeps the two walks
     // in step.
-    let parent = parents[id].ok_or(DecodeError::CapturedFrameMismatch)?;
-    let running = frame_body(heap, captured_frame).ok_or(DecodeError::CapturedFrameMismatch)?;
-    if !Rc::ptr_eq(&running, &table.codes[parent]) {
+    let running = frame_body(heap, captured_frame)
+        .and_then(|running| index_of.get(&(Rc::as_ptr(&running) as usize)).copied())
+        .ok_or(DecodeError::CapturedFrameMismatch)?;
+    if !parents.makes(running, id) {
         return Err(DecodeError::CapturedFrameMismatch);
+    }
+    if code.stands_in() {
+        let said = heap.frame_object(heap.variables_frame_at(captured_frame));
+        let named = heap.closure_variables_frame(closure);
+        if !named.is_some_and(|frame| heap.frame_object(frame).same(said)) {
+            return Err(DecodeError::VariablesFrameMismatch);
+        }
     }
     Ok(())
 }

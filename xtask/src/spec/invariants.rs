@@ -158,12 +158,14 @@ pub fn detectors_in(markdown: &str, chapter: &Path) -> Result<Vec<Detector>, Str
 }
 
 /// Holds the table of detectors to the rules and to the stress gate: every
-/// rule a row names is a `vm.` rule of the book, every mode the gate runs
-/// has its one `stress` row, and no `stress` row names another.
+/// rule a row names is a `vm.` rule of the book, every stress mode has its one
+/// `stress` row, a stress run one where what it finds shows under none of its
+/// modes alone, and no `stress` row names anything else.
 pub fn check_detectors(
     rules: &[Rule],
     detectors: &[Detector],
     stress_modes: &[&str],
+    stress_runs: &[&str],
 ) -> Result<(), String> {
     let mut refusals = Vec::new();
     for detector in detectors {
@@ -187,10 +189,13 @@ pub fn check_detectors(
                 ));
             }
         }
-        if detector.kind == DetectorKind::Stress && !stress_modes.contains(&detector.name.as_str())
+        if detector.kind == DetectorKind::Stress
+            && ![stress_modes, stress_runs]
+                .concat()
+                .contains(&detector.name.as_str())
         {
             refusals.push(format!(
-                "{location}: {} is no stress mode the stress gate runs",
+                "{location}: {} is neither a stress mode nor a stress run",
                 detector.name
             ));
         }
@@ -281,6 +286,15 @@ impl RuleSpan {
         })
     }
 
+    /// The line of a `Protects:` that follows the rule's text without a blank
+    /// line, which Markdown reads as the text's last sentence.
+    fn runs_into_protects(&self) -> Option<usize> {
+        self.lines
+            .windows(2)
+            .find(|pair| pair[1].1.starts_with(PROTECTS) && !pair[0].1.trim().is_empty())
+            .map(|pair| pair[1].0)
+    }
+
     /// The identifiers the paragraph that begins with `Protects:` links to,
     /// none when the rule has no such paragraph.
     fn protected(&self) -> Option<Vec<String>> {
@@ -357,6 +371,12 @@ pub fn check_invariants(
         .filter(|span| span.identifier.starts_with("vm."))
     {
         let location = format!("{VM_CHAPTER}:{}: `{}`", span.line, span.identifier);
+        if let Some(line) = span.runs_into_protects() {
+            refusals.push(format!(
+                "{VM_CHAPTER}:{line}: `{}` has no blank line before `{PROTECTS}`",
+                span.identifier
+            ));
+        }
         let Some(protected) = span.protected().filter(|protected| !protected.is_empty()) else {
             refusals.push(format!("{location} says nothing it protects"));
             continue;
@@ -474,6 +494,22 @@ mod tests {
         );
     }
 
+    /// Markdown reads a `Protects:` right after the rule's text as its last
+    /// sentence; one right after the rule's line has no text to run into.
+    #[test]
+    fn a_protects_line_that_follows_the_text_without_a_blank_line_is_refused() {
+        let chapter = |between: &str| {
+            format!("# VM\n\nr[vm.a]\nText.\n{between}{PROTECTS_SAMPLE}Undetected: x.\n")
+        };
+        vm_check(&vm_scratch("vm-apart", &chapter("\n"), ""), &[]).expect("a blank line");
+        let refusal =
+            vm_check(&vm_scratch("vm-run-on", &chapter(""), ""), &[]).expect_err("no blank line");
+        assert_eq!(
+            refusal,
+            "vm-invariants.md:5: `vm.a` has no blank line before `Protects:`"
+        );
+    }
+
     #[test]
     fn a_protection_cycle_among_vm_rules_is_refused() {
         let chapter = "# VM\n\nr[vm.a]\nProtects: [`vm.b`](#r-vm.b)\nUndetected: x.\n\nr[vm.b]\nProtects: [`vm.a`](#r-vm.a)\nUndetected: x.\n";
@@ -489,7 +525,7 @@ mod tests {
     fn a_vm_rule_protecting_through_another_is_accepted() {
         let chapter = format!(
             "# VM\n\nr[vm.a]\nProtects: [`vm.b`](#r-vm.b)\n\nr[vm.b]\n{PROTECTS_SAMPLE}\n{}",
-            detector_table(&["| MOVES | stress | moves | `vm.a`, `vm.b` |"])
+            detector_table(&["| MOVE_OBJECTS | stress | moves | `vm.a`, `vm.b` |"])
         );
         vm_check(&vm_scratch("vm-through", &chapter, ""), &[]).expect("accepted");
     }
@@ -509,7 +545,7 @@ mod tests {
     fn an_undetected_rule_with_a_detector_is_refused() {
         let chapter = format!(
             "# VM\n\nr[vm.a]\n{PROTECTS_SAMPLE}Undetected: none.\n\n{}",
-            detector_table(&["| MOVES | stress | moves | `vm.a` |"])
+            detector_table(&["| MOVE_OBJECTS | stress | moves | `vm.a` |"])
         );
         let refusal = vm_check(&vm_scratch("vm-both", &chapter, ""), &[]).expect_err("both");
         assert!(
@@ -569,7 +605,7 @@ Text.
             "| poison | compiler | q | `vm.b` |",
         ])
         .expect("rows");
-        let refusal = check_detectors(&[], &detectors, &[]).expect_err("two rows");
+        let refusal = check_detectors(&[], &detectors, &[], &[]).expect_err("two rows");
         assert!(
             refusal.contains("vm-invariants.md:5: the detector poison has more than one row"),
             "{refusal}"
@@ -585,16 +621,36 @@ Text.
     #[test]
     fn a_stress_mode_without_a_row_is_refused() {
         let detectors = [Detector {
-            name: "MOVES".to_string(),
+            name: "MOVE_OBJECTS".to_string(),
             kind: DetectorKind::Stress,
             rules: Vec::new(),
             line: 5,
         }];
-        let refusal =
-            check_detectors(&[], &detectors, &["MOVES", "JIT"]).expect_err("a missing row");
+        let refusal = check_detectors(&[], &detectors, &["MOVE_OBJECTS", "COMPILE_EARLY"], &[])
+            .expect_err("a missing row");
         assert!(
-            refusal.contains("the stress mode JIT has no row in the table of detectors"),
+            refusal.contains("the stress mode COMPILE_EARLY has no row in the table of detectors"),
             "{refusal}"
+        );
+    }
+
+    /// A run has a row only where it finds what none of its modes does.
+    #[test]
+    fn a_detector_row_names_a_mode_or_a_run() {
+        let rows = [
+            "| MOVE_OBJECTS | stress | m | |",
+            "| moving-code | stress | c | |",
+        ];
+        let detectors = table_of(&rows).expect("rows");
+        let refusals = |runs: &[&str]| {
+            check_detectors(&[], &detectors, &["MOVE_OBJECTS"], runs)
+                .expect_err("neither row names a rule")
+        };
+        assert!(!refusals(&["moving-code", "tier-changes"]).contains("neither a stress mode"));
+        assert!(!refusals(&["moving-code", "tier-changes"]).contains("has no row"));
+        assert!(
+            refusals(&["tier-changes"])
+                .contains("moving-code is neither a stress mode nor a stress run")
         );
     }
 
@@ -602,19 +658,20 @@ Text.
     fn a_row_naming_no_stress_mode_is_refused() {
         let markdown = detector_table(&["| ZONES | stress | zones | |"]);
         let detectors = detectors_in(&markdown, Path::new("vm-invariants.md")).expect("rows");
-        let refusal = check_detectors(&[], &detectors, &[]).expect_err("no such mode");
+        let refusal = check_detectors(&[], &detectors, &[], &[]).expect_err("no such mode");
         assert!(
-            refusal.contains("vm-invariants.md:4: ZONES is no stress mode the stress gate runs"),
+            refusal.contains("vm-invariants.md:4: ZONES is neither a stress mode nor a stress run"),
             "{refusal}"
         );
     }
 
     #[test]
     fn a_detector_naming_no_rule_is_refused() {
-        let detectors = table_of(&["| MOVES | stress | moves | |"]).expect("rows");
-        let refusal = check_detectors(&[], &detectors, &["MOVES"]).expect_err("an empty cell");
+        let detectors = table_of(&["| MOVE_OBJECTS | stress | moves | |"]).expect("rows");
+        let refusal =
+            check_detectors(&[], &detectors, &["MOVE_OBJECTS"], &[]).expect_err("an empty cell");
         assert!(
-            refusal.contains("vm-invariants.md:4: the detector MOVES names no rule"),
+            refusal.contains("vm-invariants.md:4: the detector MOVE_OBJECTS names no rule"),
             "{refusal}"
         );
     }
@@ -625,7 +682,7 @@ Text.
         let rules = book_rules(&scratch.0).expect("rules");
         let markdown = detector_table(&["| Compiler | compiler | rustc | `semantics.sample` |"]);
         let detectors = detectors_in(&markdown, Path::new("vm-invariants.md")).expect("rows");
-        let refusal = check_detectors(&rules, &detectors, &[]).expect_err("not a vm rule");
+        let refusal = check_detectors(&rules, &detectors, &[], &[]).expect_err("not a vm rule");
         assert!(
             refusal.contains("`semantics.sample` is no rule of the VM invariants"),
             "{refusal}"
@@ -648,10 +705,16 @@ Text.
         let book = root.join("docs/spec");
         let rules = book_rules(&book).expect("the book's rules");
         let references = references_in(&root).expect("the tests' references");
-        let markdown = std::fs::read_to_string(book.join("vm-invariants.md")).expect("the chapter");
+        let markdown = crate::checkout::text(book.join("vm-invariants.md"));
         let detectors =
             detectors_in(&markdown, Path::new("vm-invariants.md")).expect("the detectors");
-        check_detectors(&rules, &detectors, &crate::STRESS_MODES).expect("the detectors");
+        check_detectors(
+            &rules,
+            &detectors,
+            &crate::stress::STRESS_MODES,
+            &crate::stress::STRESS_RUNS.map(|run| run.name),
+        )
+        .expect("the detectors");
         check_invariants(&book, &rules, &references, &detectors).expect("the invariants");
     }
 
@@ -661,11 +724,11 @@ Text.
 
     #[test]
     fn adjacent_fenced_blocks_are_told_apart() {
-        let after = "```text\nx\n```\n```spec-table vm-detectors\n| Detector | Kind | What it checks | Rules |\n|---|---|---|---|\n| MOVES | stress | m | |\n```\n";
+        let after = "```text\nx\n```\n```spec-table vm-detectors\n| Detector | Kind | What it checks | Rules |\n|---|---|---|---|\n| MOVE_OBJECTS | stress | m | |\n```\n";
         let detectors = detectors_in(after, Path::new("vm-invariants.md")).expect("the table");
         assert_eq!(detectors.len(), 1);
         assert_eq!(detectors[0].line, 7);
-        let before = "```spec-table vm-detectors\n| Detector | Kind | What it checks | Rules |\n|---|---|---|---|\n| MOVES | stress | m | |\n```\n```text\n| JIT | stress | j | |\n```\n";
+        let before = "```spec-table vm-detectors\n| Detector | Kind | What it checks | Rules |\n|---|---|---|---|\n| MOVE_OBJECTS | stress | m | |\n```\n```text\n| COMPILE_EARLY | stress | j | |\n```\n";
         let detectors = detectors_in(before, Path::new("vm-invariants.md")).expect("the table");
         assert_eq!(detectors.len(), 1);
     }
@@ -689,7 +752,7 @@ Text.
 
     #[test]
     fn a_line_that_is_no_separator_row_is_refused() {
-        let markdown = "```spec-table vm-detectors\n| Detector | Kind | What it checks | Rules |\n| MOVES | stress | m | |\n```\n";
+        let markdown = "```spec-table vm-detectors\n| Detector | Kind | What it checks | Rules |\n| MOVE_OBJECTS | stress | m | |\n```\n";
         let refusal = detectors_in(markdown, Path::new("vm-invariants.md")).expect_err("separator");
         assert!(
             refusal.contains("vm-invariants.md:3: the line under the header"),
@@ -703,7 +766,7 @@ Text.
 
     #[test]
     fn a_kind_that_is_none_is_refused() {
-        let refusal = table_of(&["| MOVES | fuzz | m | |"]).expect_err("kind");
+        let refusal = table_of(&["| MOVE_OBJECTS | fuzz | m | |"]).expect_err("kind");
         assert!(
             refusal.contains("vm-invariants.md:4: `fuzz` is no kind of detector"),
             "{refusal}"
@@ -712,17 +775,21 @@ Text.
 
     #[test]
     fn a_row_with_the_wrong_number_of_cells_is_refused() {
-        let refusal = table_of(&["| MOVES | stress | m |"]).expect_err("cells");
+        let refusal = table_of(&["| MOVE_OBJECTS | stress | m |"]).expect_err("cells");
         assert!(refusal.contains("has 3 cells, not 4"), "{refusal}");
     }
 
     #[test]
     fn a_stress_mode_with_two_rows_is_refused() {
-        let detectors =
-            table_of(&["| MOVES | stress | m | |", "| MOVES | stress | m | |"]).expect("rows");
-        let refusal = check_detectors(&[], &detectors, &["MOVES"]).expect_err("two rows");
+        let detectors = table_of(&[
+            "| MOVE_OBJECTS | stress | m | |",
+            "| MOVE_OBJECTS | stress | m | |",
+        ])
+        .expect("rows");
+        let refusal =
+            check_detectors(&[], &detectors, &["MOVE_OBJECTS"], &[]).expect_err("two rows");
         assert!(
-            refusal.contains("vm-invariants.md:5: the detector MOVES has more than one row"),
+            refusal.contains("vm-invariants.md:5: the detector MOVE_OBJECTS has more than one row"),
             "{refusal}"
         );
     }

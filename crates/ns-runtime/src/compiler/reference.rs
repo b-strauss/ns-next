@@ -26,8 +26,9 @@ use crate::bytecode::{
     Instruction, Literal as BytecodeLiteral, Unbuilt, register_written, registers_read,
 };
 use crate::debugger::metadata::{
-    BlockPlace, BlockSendEntry, BodyMetadata, DeclaredVariable, MetadataCollector, SendEntry,
-    StatementEntry, TakenBlock, VariableEntry, VariablePlace, VectorHolder, declared_variables,
+    BlockPlace, BlockSendEntry, BodyMetadata, DeclaredVariable, EnclosingVariables,
+    MetadataCollector, SendEntry, StatementEntry, TakenBlock, VariableEntry, VariablePlace,
+    VectorHolder, declared_variables,
 };
 use crate::mixin::Mixin;
 use crate::types::Binding;
@@ -272,6 +273,78 @@ enum FrameAccess {
     Vector { depth: u16, index: u16, slot: u16 },
 }
 
+/// A body around the one being lowered: what a local of it is reached and
+/// named by there.
+#[derive(Clone)]
+struct EnclosingBody {
+    /// Maps the resolver index of a local onto the register it sits in
+    /// (`register_of_local`).
+    argument_count: u16,
+    /// Its own variables by resolver index, the list every block in it
+    /// shares; empty when no metadata is collected.
+    names: Rc<[DeclaredVariable]>,
+}
+
+/// The register the local at resolver index `index` of a body of
+/// `argument_count` arguments sits in: a parameter's is its index, a
+/// temporary's is past the header's numbers.
+fn register_of_local(argument_count: u16, index: u16) -> u16 {
+    if index < argument_count {
+        index
+    } else {
+        index.checked_add(HEADER_REGISTERS).expect(
+            "internal: a local's register past u16::MAX in a body whose locals were checked",
+        )
+    }
+}
+
+/// The variables a block's body sees in the bodies around it, those bodies
+/// outermost first, listed when the debugger asks for them: every block
+/// sees every variable around it, so a list a block would grow with the
+/// literals times the variables.
+#[derive(Clone)]
+pub(crate) struct ByReferenceVariables(Rc<[EnclosingBody]>);
+
+impl ByReferenceVariables {
+    /// The variables of each enclosing body, outward. Nothing is copied
+    /// into a closure, so every one is read through the captured frames, in
+    /// the register its declaring body keeps it in
+    /// (`docs/design/debugger.md`, decision 10).
+    pub(crate) fn list(&self) -> Vec<VariableEntry> {
+        self.0
+            .iter()
+            .rev()
+            .enumerate()
+            .flat_map(|(offset, body)| {
+                // One per enclosing body, and the parser bounds the nesting
+                // far below `u16::MAX`.
+                let depth = u16::try_from(offset + 1)
+                    .expect("internal: more block nesting than the parser admits");
+                super::lower::take_steps(body.names.len());
+                body.names
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, declared)| VariableEntry {
+                        name: declared.name,
+                        assignable: declared.assignable,
+                        depth,
+                        place: VariablePlace::Outer {
+                            hops: depth,
+                            register: register_of_local(
+                                body.argument_count,
+                                super::local_index(index),
+                            ),
+                        },
+                        copied_by: Box::new([]),
+                        scope: None,
+                        block: None,
+                        once: false,
+                    })
+            })
+            .collect()
+    }
+}
+
 /// One body being lowered: a method, a block, an initializer or a
 /// superclass-clause body.
 struct Body<'a> {
@@ -285,10 +358,8 @@ struct Body<'a> {
     /// register from here on is written by exactly one instruction.
     first_scratch: u16,
     next_register: u16,
-    /// The argument count of every body this one is nested in, outermost
-    /// first: what maps an outer local's resolver index onto the register
-    /// it sits in, in the frame that declares it.
-    enclosing_argument_counts: Vec<u16>,
+    /// Every body this one is nested in, outermost first.
+    enclosing: Rc<[EnclosingBody]>,
     /// The limit the body passed, if any: more registers than a `u16`
     /// numbers, more than `ARGUMENT_LIMIT` arguments taken or sent, more
     /// than `INSTRUCTION_LIMIT` instructions (`docs/design/compiler.md`,
@@ -305,10 +376,6 @@ struct Body<'a> {
     /// `lower.rs`'s `Lowerer` does; no instruction depends on it.
     collector: Option<&'a MetadataCollector>,
     collected: Option<Collected>,
-    /// The variables of every body this one is nested in, outermost
-    /// first, parallel to `enclosing_argument_counts`; empty when no
-    /// metadata is collected.
-    enclosing_variable_names: Vec<Rc<[DeclaredVariable]>>,
     /// Where the stopped frame keeps each variable an evaluated expression
     /// names (`Binding::FrameVariable`), for the expression's body and every
     /// block in it; `None` outside an evaluation (`super::evaluation`).
@@ -380,13 +447,12 @@ impl<'a> Body<'a> {
             argument_count: super::saturated_count(argument_count),
             first_scratch,
             next_register: first_scratch,
-            enclosing_argument_counts: Vec::new(),
+            enclosing: Rc::from([]),
             too_large,
             code: CodeBuilder::new(),
             statement_program_counter: Vec::new(),
             collector,
             collected,
-            enclosing_variable_names: Vec::new(),
             frame_variables: None,
         }
     }
@@ -397,15 +463,9 @@ impl<'a> Body<'a> {
     fn local_register(&self, depth: u16, index: u16) -> u16 {
         let argument_count = match usize::from(depth) {
             0 => self.argument_count,
-            depth => self.enclosing_argument_counts[self.enclosing_argument_counts.len() - depth],
+            depth => self.enclosing[self.enclosing.len() - depth].argument_count,
         };
-        if index < argument_count {
-            index
-        } else {
-            index.checked_add(HEADER_REGISTERS).expect(
-                "internal: a local's register past u16::MAX in a body whose locals were checked",
-            )
-        }
+        register_of_local(argument_count, index)
     }
 
     /// A register nothing has written yet. Checked in every build rather than
@@ -452,7 +512,7 @@ impl<'a> Body<'a> {
             .frame_variables
             .as_ref()
             .expect("internal: a frame variable outside an evaluation");
-        let to_stopped = u16::try_from(self.enclosing_argument_counts.len() + 1)
+        let to_stopped = u16::try_from(self.enclosing.len() + 1)
             .expect("internal: more block nesting than the parser admits");
         let further = |hops: u16| {
             to_stopped
@@ -475,7 +535,7 @@ impl<'a> Body<'a> {
                 };
                 FrameAccess::Vector { depth, index, slot }
             }
-            VariablePlace::Nowhere => {
+            VariablePlace::Maker | VariablePlace::Nowhere => {
                 unreachable!("internal: an evaluation never reads a variable not available")
             }
         }
@@ -734,6 +794,7 @@ impl<'a> Body<'a> {
     /// Every expression's value is written by one instruction of its own,
     /// so it can be produced in any register: answers `into` when given.
     fn value_to(&mut self, expression: &Expression, into: Option<u16>) -> u16 {
+        super::lower::take_steps(1);
         match &expression.kind {
             ExpressionKind::Literal(literal) => self.literal(lower_literal(literal), into),
             ExpressionKind::Interpolation(interpolation) => self.interpolation(interpolation, into),
@@ -1338,13 +1399,19 @@ impl<'a> Body<'a> {
             self.bindings,
             collecting,
         );
-        inner.enclosing_argument_counts = self.enclosing_argument_counts.clone();
-        inner.enclosing_argument_counts.push(self.argument_count);
+        inner.enclosing = self
+            .enclosing
+            .iter()
+            .cloned()
+            .chain(std::iter::once(EnclosingBody {
+                argument_count: self.argument_count,
+                names: self
+                    .collected
+                    .as_ref()
+                    .map_or_else(|| Rc::from([]), |collected| Rc::clone(&collected.names)),
+            }))
+            .collect();
         inner.frame_variables = self.frame_variables.clone();
-        if let Some(collected) = &self.collected {
-            inner.enclosing_variable_names = self.enclosing_variable_names.clone();
-            inner.enclosing_variable_names.push(collected.names.clone());
-        }
         inner.local_initializers(&block.body.temporaries);
         inner.statements_and_end(&block.body.statements);
         let code = inner.finish(block.span);
@@ -1458,12 +1525,9 @@ impl<'a> Body<'a> {
         }
     }
 
-    /// The variable table of the debugger's metadata: this body's own
-    /// variables, then each enclosing body's, outward. Nothing is copied
-    /// into a closure, so every enclosing variable is read through the
-    /// captured frames, in the register its declaring body keeps it in
-    /// (`docs/design/debugger.md`, decision 10).
+    /// This body's own variables, for the debugger's metadata.
     fn collected_variables(&self, names: &[DeclaredVariable]) -> Vec<VariableEntry> {
+        super::lower::take_steps(names.len());
         let own = names
             .iter()
             .enumerate()
@@ -1474,35 +1538,10 @@ impl<'a> Body<'a> {
                 place: VariablePlace::Register(self.local_register(0, super::local_index(index))),
                 copied_by: Box::new([]),
                 scope: None,
-                while_its_block_runs: false,
+                block: None,
+                once: false,
             });
-        let enclosing = self
-            .enclosing_variable_names
-            .iter()
-            .rev()
-            .enumerate()
-            .flat_map(|(offset, names)| {
-                // One per enclosing body, and the parser bounds the nesting
-                // far below `u16::MAX`.
-                let depth = u16::try_from(offset + 1)
-                    .expect("internal: more block nesting than the parser admits");
-                names
-                    .iter()
-                    .enumerate()
-                    .map(move |(index, declared)| VariableEntry {
-                        name: declared.name,
-                        assignable: declared.assignable,
-                        depth,
-                        place: VariablePlace::Outer {
-                            hops: depth,
-                            register: self.local_register(depth, super::local_index(index)),
-                        },
-                        copied_by: Box::new([]),
-                        scope: None,
-                        while_its_block_runs: false,
-                    })
-            });
-        own.chain(enclosing).collect()
+        own.collect()
     }
 
     /// Answers the body, and records its debugger metadata when it is
@@ -1519,6 +1558,9 @@ impl<'a> Body<'a> {
         let metadata = self.collected.take().map(|collected| BodyMetadata {
             source,
             variables: self.collected_variables(&collected.names).into(),
+            enclosing: EnclosingVariables::ByReference(ByReferenceVariables(Rc::clone(
+                &self.enclosing,
+            ))),
             statements: collected.statements.into(),
             sends: collected.sends.into(),
             block_sends: collected.block_sends.into(),
@@ -1635,7 +1677,7 @@ fn check_shape(instructions: &[Instruction], first_scratch: u16) {
 /// follows the control flow, back edges and the entry state included --
 /// and with it the optimized lowering's inlined lifetimes, `lifetimes`:
 /// no instruction reads an inlined block's register where the collector's
-/// pre-pass may have nilled it (`r[vm.compiler.inlined-temporaries-fresh]`).
+/// pre-pass may have dropped it (`r[vm.compiler.inlined-temporaries-fresh]`).
 pub(super) fn check_leftovers(
     instructions: &[Instruction],
     local_count: u16,
@@ -1912,33 +1954,33 @@ mod tests {
         assert!(matches!(
             code.instruction(0),
             Instruction::SendLexical {
-                destination: 14,
+                destination: 15,
                 ..
             }
         ));
         assert_eq!(
             code.instruction(1),
-            Instruction::LoadSelf { destination: 15 }
+            Instruction::LoadSelf { destination: 16 }
         );
         assert_eq!(
             code.instruction(2),
             Instruction::Move {
-                destination: 16,
+                destination: 17,
                 source: 0
             }
         );
         assert!(matches!(
             code.instruction(3),
             Instruction::MakeClosure {
-                destination: 17,
+                destination: 18,
                 ..
             }
         ));
         assert_eq!(
             code.instruction(4),
-            inlinable("string:concatenate:ifFail:", 14, 15, vec![15, 16, 17], 18)
+            inlinable("string:concatenate:ifFail:", 15, 16, vec![16, 17, 18], 19)
         );
-        assert_eq!(code.instruction(5), Instruction::Return { register: 18 });
+        assert_eq!(code.instruction(5), Instruction::Return { register: 19 });
     }
 
     /// A failure argument that is not a literal block is not lowered inline
@@ -1967,13 +2009,13 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::Move {
-                    destination: 14,
+                    destination: 15,
                     source: 0
                 },
-                Instruction::Return { register: 14 }
+                Instruction::Return { register: 15 }
             ]
         );
-        assert_eq!(code.register_count, 15);
+        assert_eq!(code.register_count, 16);
     }
 
     #[test]
@@ -1983,19 +2025,19 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(2)
                 },
-                Instruction::LoadSelf { destination: 15 },
-                Instruction::ImplicitReturn { register: 15 },
+                Instruction::LoadSelf { destination: 16 },
+                Instruction::ImplicitReturn { register: 16 },
             ]
         );
         assert_eq!(code.statement_program_counter, vec![(0, 0..1), (1, 1..2)]);
-        assert_eq!(code.register_count, 16);
+        assert_eq!(code.register_count, 17);
     }
 
     #[test]
@@ -2006,37 +2048,37 @@ mod tests {
         assert_eq!(
             code.instruction(0),
             Instruction::Move {
-                destination: 14,
+                destination: 15,
                 source: 0
             }
         );
         assert!(matches!(
             code.instruction(1),
             Instruction::MakeClosure {
-                destination: 15,
+                destination: 16,
                 ..
             }
         ));
         assert!(matches!(
             code.instruction(2),
             Instruction::MakeClosure {
-                destination: 16,
+                destination: 17,
                 ..
             }
         ));
         assert_eq!(
             code.instruction(3),
-            inlinable("ifTrue:ifFalse:", 14, 15, vec![15, 16], 17)
+            inlinable("ifTrue:ifFalse:", 15, 16, vec![16, 17], 18)
         );
-        assert_eq!(code.instruction(4), Instruction::Return { register: 17 });
+        assert_eq!(code.instruction(4), Instruction::Return { register: 18 });
         assert_eq!(
             closure_code(&code.instruction(1)).instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::ImplicitReturn { register: 13 },
+                Instruction::ImplicitReturn { register: 14 },
             ]
         );
     }
@@ -2050,67 +2092,67 @@ mod tests {
         assert_eq!(
             code.instruction(0),
             Instruction::LoadLiteral {
-                destination: 14,
+                destination: 15,
                 literal: BytecodeLiteral::SmallInteger(0)
             }
         );
         assert_eq!(
             code.instruction(1),
             Instruction::StoreLocal {
-                source: 14,
-                slot: 13
+                source: 15,
+                slot: 14
             }
         );
         assert!(matches!(
             code.instruction(2),
             Instruction::MakeClosure {
-                destination: 15,
+                destination: 16,
                 ..
             }
         ));
         assert!(matches!(
             code.instruction(3),
             Instruction::MakeClosure {
-                destination: 16,
+                destination: 17,
                 ..
             }
         ));
-        assert_eq!(code.instruction(4), inlinable("value", 15, 17, vec![], 17));
+        assert_eq!(code.instruction(4), inlinable("value", 16, 18, vec![], 18));
         assert_eq!(
             code.instruction(5),
             Instruction::JumpIfNotBoolean {
-                register: 17,
+                register: 18,
                 target: 9
             }
         );
         assert_eq!(
             code.instruction(6),
             Instruction::BranchIfFalse {
-                register: 17,
+                register: 18,
                 target: 10
             }
         );
-        assert_eq!(code.instruction(7), inlinable("value", 16, 18, vec![], 18));
+        assert_eq!(code.instruction(7), inlinable("value", 17, 19, vec![], 19));
         assert_eq!(code.instruction(8), Instruction::Jump { target: 4 });
         assert_eq!(
             code.instruction(9),
-            Instruction::SignalNonBoolean { register: 17 }
+            Instruction::SignalNonBoolean { register: 18 }
         );
         assert_eq!(
             code.instruction(10),
             Instruction::LoadLiteral {
-                destination: 19,
+                destination: 20,
                 literal: BytecodeLiteral::Nil
             }
         );
         assert_eq!(
             code.instruction(11),
             Instruction::Move {
-                destination: 20,
-                source: 13
+                destination: 21,
+                source: 14
             }
         );
-        assert_eq!(code.instruction(12), Instruction::Return { register: 20 });
+        assert_eq!(code.instruction(12), Instruction::Return { register: 21 });
         assert_eq!(
             code.statement_program_counter,
             vec![(0, 0..2), (1, 2..11), (2, 11..13)]
@@ -2119,37 +2161,37 @@ mod tests {
             closure_code(&code.instruction(2)).instructions(),
             vec![
                 Instruction::LoadOuterLocal {
-                    destination: 13,
+                    destination: 14,
                     depth: 1,
-                    index: 13
+                    index: 14
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(3)
                 },
-                send("<", 13, 14, vec![14], 15),
-                Instruction::ImplicitReturn { register: 15 },
+                send("<", 14, 15, vec![15], 16),
+                Instruction::ImplicitReturn { register: 16 },
             ]
         );
         assert_eq!(
             closure_code(&code.instruction(3)).instructions(),
             vec![
                 Instruction::LoadOuterLocal {
-                    destination: 13,
+                    destination: 14,
                     depth: 1,
-                    index: 13
+                    index: 14
                 },
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                send("+", 13, 14, vec![14], 15),
+                send("+", 14, 15, vec![15], 16),
                 Instruction::StoreOuterLocal {
-                    source: 15,
+                    source: 16,
                     depth: 1,
-                    index: 13
+                    index: 14
                 },
-                Instruction::ImplicitReturn { register: 15 },
+                Instruction::ImplicitReturn { register: 16 },
             ]
         );
     }
@@ -2163,10 +2205,10 @@ mod tests {
             block.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::SmallInteger(1)
                 },
-                Instruction::NonLocalReturn { register: 13 },
+                Instruction::NonLocalReturn { register: 14 },
             ]
         );
     }
@@ -2178,14 +2220,14 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 14,
+                    destination: 15,
                     literal: BytecodeLiteral::SmallInteger(3)
                 },
                 Instruction::StoreLocal {
-                    source: 14,
-                    slot: 13
+                    source: 15,
+                    slot: 14
                 },
-                Instruction::Return { register: 14 },
+                Instruction::Return { register: 15 },
             ]
         );
     }
@@ -2197,12 +2239,12 @@ mod tests {
             code.instructions(),
             vec![
                 Instruction::Move {
-                    destination: 14,
+                    destination: 15,
                     source: 0
                 },
-                send("foo", 14, 15, vec![], 15),
-                send("bar", 14, 16, vec![], 16),
-                Instruction::Return { register: 16 },
+                send("foo", 15, 16, vec![], 16),
+                send("bar", 15, 17, vec![], 17),
+                Instruction::Return { register: 17 },
             ]
         );
     }
@@ -2283,10 +2325,10 @@ mod tests {
             closure_code(&code.instruction(0)).instructions(),
             vec![
                 Instruction::LoadLiteral {
-                    destination: 13,
+                    destination: 14,
                     literal: BytecodeLiteral::Nil
                 },
-                Instruction::ImplicitReturn { register: 13 },
+                Instruction::ImplicitReturn { register: 14 },
             ]
         );
     }

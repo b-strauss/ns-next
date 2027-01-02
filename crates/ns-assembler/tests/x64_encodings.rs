@@ -5,7 +5,7 @@
 use iced_x86::{Code, Decoder, DecoderOptions, Formatter, Instruction, IntelFormatter, Mnemonic};
 use ns_assembler::{
     Assembled, Assembler, AssemblyError, Condition, Encoder, FloatArithmetic, FloatRegister, Label,
-    Memory, Register, Rounding, Width, X64, x64,
+    Memory, Register, Rewritable, Rounding, Width, X64, x64,
 };
 
 const QUADWORD_NAMES: [&str; 16] = [
@@ -994,31 +994,63 @@ fn assemble(build: impl FnOnce(&mut Assembler<X64>)) -> Assembled {
     assembler.finish().expect("the code assembles")
 }
 
+/// The word of a frame its return address lies in.
+const PLACE: Memory = Memory {
+    base: x64::RBX,
+    displacement: -24,
+};
+
 #[test]
 fn entering_a_called_address_emits_nothing() {
     let assembled = assemble(|assembler| {
-        assembler.enter_called();
+        assembler.enter_called(PLACE);
         assembler.return_();
     });
     assert_eq!(assembled.bytes, [0xC3]);
 }
 
+/// A call into a body pushes where the stack pointer stands and moves the
+/// return address into its place from there, the callee returning to the
+/// jump over both.
 #[test]
-fn a_jump_into_a_called_address_is_a_register_jump() {
-    for register in registers() {
-        let into = assemble(|assembler| assembler.jump_into_called(register));
-        let plain = assemble(|assembler| assembler.jump_register(register));
-        assert_eq!(into.bytes, plain.bytes);
+fn a_call_into_a_body_keeps_the_stack_pointer_where_it_stands() {
+    for register in registers().filter(|register| ![x64::RBX, x64::RSP].contains(register)) {
+        let unentered = assemble(|assembler| assembler.call_unentered(register, PLACE));
+        let instructions = decode(&unentered.bytes);
+        let mnemonics: Vec<_> = instructions.iter().map(Instruction::mnemonic).collect();
+        assert_eq!(
+            mnemonics,
+            [Mnemonic::Call, Mnemonic::Jmp, Mnemonic::Pop, Mnemonic::Jmp]
+        );
+        let [call, skip, save, jump] = instructions[..] else {
+            panic!("four instructions");
+        };
+        assert_eq!(call.near_branch_target(), save.ip());
+        assert_eq!(skip.near_branch_target(), jump.next_ip());
+        assert_eq!(save.memory_base(), iced_x86::Register::RBX);
+        assert_eq!(
+            save.memory_displacement64().cast_signed(),
+            i64::from(PLACE.displacement)
+        );
+        assert_eq!(save.memory_size(), iced_x86::MemorySize::UInt64);
+        let expected = assemble(|assembler| assembler.jump_register(register));
+        assert!(unentered.bytes.ends_with(&expected.bytes));
     }
 }
 
+/// Restoring a return address moves the stack pointer to its word, from
+/// which `ret` returns; an address is a `lea`, which keeps the flags.
 #[test]
-fn a_call_into_a_body_is_a_register_call() {
-    for register in registers() {
-        let unentered = assemble(|assembler| assembler.call_unentered(register));
-        let plain = assemble(|assembler| assembler.call_register(register));
-        assert_eq!(unentered.bytes, plain.bytes);
-    }
+fn a_restored_return_address_has_the_stack_pointer_at_its_word() {
+    let returned = assemble(|assembler| {
+        assembler.restore_return_address(PLACE);
+        assembler.return_();
+    });
+    // `lea rsp, [rbx-24]` and `ret`.
+    assert_eq!(returned.bytes, [0x48, 0x8D, 0x63, 0xE8, 0xC3]);
+    let loaded = assemble(|assembler| assembler.load_return_address(x64::RAX));
+    // `mov rax, [rsp]`.
+    assert_eq!(loaded.bytes, [0x48, 0x8B, 0x04, 0x24]);
 }
 
 #[test]
@@ -1026,4 +1058,180 @@ fn x64_has_eight_byte_slots_and_no_instruction_alignment() {
     assert_eq!(X64.stack_slot_bytes(), 8);
     assert_eq!(X64.instruction_alignment(), 1);
     assert_eq!(assemble(|assembler| assembler.return_()).alignment, 1);
+}
+
+/// The offsets and values at the edges of each architecture's forms.
+const REWRITABLE_NUMBERS: [u32; 10] = [
+    0,
+    1,
+    0xFFF,
+    0x1000,
+    0xFFFF,
+    0x1_0000,
+    0xFF_FFFF,
+    0x100_0000,
+    0x1234_5678,
+    0x7FFF_FFFF,
+];
+
+#[test]
+fn a_rewritable_add_has_the_doubleword_displacement_of_any_offset() {
+    for target in registers() {
+        for base in registers() {
+            for offset in REWRITABLE_NUMBERS {
+                let code = bytes(|assembler| assembler.add_rewritable(target, base, offset));
+                // REX, opcode, ModRM and displacement, and a SIB byte
+                // after a base that takes one.
+                let sib = usize::from(matches!(base, x64::RSP | x64::R12));
+                assert_eq!(code.len(), 7 + sib);
+                assert_eq!(X64.rewritable_value(Rewritable::Add, &code), Some(offset));
+                let memory = Memory {
+                    base,
+                    displacement: offset.cast_signed(),
+                };
+                assert_eq!(
+                    disassemble(&code),
+                    format!("lea {},{}", name(target), memory_text(memory))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rewritable_move_has_the_doubleword_immediate_of_any_value() {
+    for target in registers() {
+        for value in REWRITABLE_NUMBERS.into_iter().chain([u32::MAX]) {
+            let code = bytes(|assembler| assembler.move_rewritable(target, value));
+            assert_eq!(code.len(), 5 + usize::from(target.0 > 7));
+            assert_eq!(X64.rewritable_value(Rewritable::Move, &code), Some(value));
+            assert_eq!(
+                disassemble(&code),
+                format!(
+                    "mov {},{}",
+                    DOUBLEWORD_NAMES[usize::from(target.0)],
+                    number(value.into())
+                )
+            );
+        }
+    }
+}
+
+/// Rewritten code is the code assembled with the new number, in what
+/// follows it too.
+#[test]
+fn a_rewritten_operation_is_the_one_assembled_with_the_number() {
+    for old in REWRITABLE_NUMBERS {
+        for new in REWRITABLE_NUMBERS {
+            let add = |offset| {
+                bytes(|assembler| {
+                    assembler.add_rewritable(x64::R12, x64::R12, offset);
+                    assembler.add_immediate(x64::RAX, 1);
+                })
+            };
+            let mut code = add(old);
+            assert!(X64.rewrite(Rewritable::Add, &mut code, new));
+            assert_eq!(code, add(new), "{old:#x} to {new:#x}");
+            let moved = |value| {
+                bytes(|assembler| {
+                    assembler.move_rewritable(x64::R9, value);
+                    assembler.add_immediate(x64::RAX, 1);
+                })
+            };
+            let mut code = moved(old);
+            assert!(X64.rewrite(Rewritable::Move, &mut code, new));
+            assert_eq!(code, moved(new), "{old:#x} to {new:#x}");
+        }
+    }
+}
+
+#[test]
+fn no_other_operation_is_taken_for_a_rewritable_one() {
+    let memory = Memory {
+        base: x64::RBX,
+        displacement: 0x1234,
+    };
+    let others = [
+        bytes(|assembler| assembler.load(Width::Word64, x64::RAX, memory)),
+        bytes(|assembler| {
+            assembler.load_address(
+                x64::RAX,
+                Memory {
+                    displacement: 8,
+                    ..memory
+                },
+            )
+        }),
+        bytes(|assembler| assembler.add_immediate(x64::RAX, 0x1234)),
+        bytes(|assembler| assembler.move_immediate(x64::RAX, u64::MAX >> 1)),
+        Vec::new(),
+        bytes(|assembler| assembler.add_rewritable(x64::RAX, x64::RBX, 5))[..6].to_vec(),
+    ];
+    for mut code in others {
+        for rewritable in [Rewritable::Add, Rewritable::Move] {
+            let before = code.clone();
+            assert_eq!(X64.rewritable_value(rewritable, &code), None, "{code:x?}");
+            assert!(!X64.rewrite(rewritable, &mut code, 0));
+            assert_eq!(code, before);
+        }
+    }
+    let mut add = bytes(|assembler| assembler.add_rewritable(x64::RAX, x64::RBX, 5));
+    assert!(
+        !X64.rewrite(Rewritable::Add, &mut add, 1 << 31),
+        "it would be negative"
+    );
+}
+
+/// The code says where each operation but a branch starts, past branches,
+/// whose length only the layout decides, and past an alignment, so that a
+/// constant holding an instruction's bytes is told from the instruction.
+#[cfg(debug_assertions)]
+#[test]
+fn the_code_says_where_its_operations_start() {
+    let register = Register(0);
+    let copy = |assembler: &mut Assembler<X64>| assembler.move_register(register, Register(1));
+    let copied = bytes(copy);
+    let mut word = [0; 8];
+    word[..copied.len()].copy_from_slice(&copied);
+    word[7] = 1;
+    let constant = |assembler: &mut Assembler<X64>| {
+        assembler.move_immediate(register, u64::from_le_bytes(word))
+    };
+    let assembled = assembled(|assembler| {
+        let (behind, ahead) = (assembler.label(), assembler.label());
+        assembler.bind(behind);
+        constant(assembler);
+        assembler.jump_if(Condition::Equal, behind);
+        copy(assembler);
+        copy(assembler);
+        assembler.jump(ahead);
+        assembler.align_data(64);
+        constant(assembler);
+        assembler.bind(ahead);
+        copy(assembler);
+    });
+    let starts: Vec<usize> = assembled
+        .operation_starts
+        .iter()
+        .map(|start| *start as usize)
+        .collect();
+    let expected = [
+        bytes(constant),
+        copied.clone(),
+        copied.clone(),
+        bytes(constant),
+        copied.clone(),
+    ];
+    assert_eq!(starts.len(), expected.len());
+    assert!(starts.is_sorted());
+    assert_eq!(starts[3], 64, "past the alignment");
+    for (start, operation) in starts.iter().zip(&expected) {
+        assert!(
+            assembled.bytes[*start..].starts_with(operation),
+            "at {start}"
+        );
+    }
+    let found = assembled.bytes.windows(copied.len());
+    let found = found.filter(|window| *window == copied).count();
+    assert_eq!(found, 5, "three moves and two constants that hold one");
 }

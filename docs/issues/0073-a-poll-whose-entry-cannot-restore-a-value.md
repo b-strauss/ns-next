@@ -1,5 +1,5 @@
 ---
-title: "A poll whose entry cannot restore a value keeps the full exit"
+title: "A loop's head whose entry cannot restore a value takes no frame in"
 kind: performance
 areas: [jit]
 priority: P3
@@ -10,14 +10,15 @@ origin: "Road step 9's third stage, inlining, 2026-11-08"
 
 ### What is slow or unexplained
 
-A frame of optimized code that left at a poll goes back in at the poll's entry,
-which reads every value the code reads past the poll back from a frame word the
+A frame enters optimized code at a loop's head from the interpreter, by an entry
+that reads every value the code reads from the head on from a frame word the
 leftover analysis leaves to the frame there, or from a constant's word
-(`optimizing::metadata`'s `poll_restores`). A value read past the poll that is
-bound only to registers the analysis taints at the loop's head, and no constant,
-has no such source: the compile gives that poll no entry, and every scavenge
-sends the frame on in baseline code until its next push
-(`JitStatistics::polls_without_an_entry`).
+(`optimizing::metadata`'s `head_restores`). A value bound only to registers the
+analysis taints at the loop's head, and no constant, has no such source: the
+compile gives that head no entry, so that a loop that runs in baseline code or
+the interpreter never switches into the copy there, and a frame that leaves the
+copy, as for a debugger's stop, goes on in baseline code until its loop ends. A
+frame that stands through a safepoint needs no entry.
 
 ### Measurement
 
@@ -32,6 +33,6 @@ the field.
 
 ### Where
 
-`optimizing::metadata`'s `poll_restores`;
-`JitStatistics::polls_without_an_entry`; [execution.md](../design/execution.md),
-"Back into optimized code at a poll".
+`optimizing::metadata`'s `head_restores`;
+[execution.md](../design/execution.md), "Back into optimized code after an
+exit", "On-stack replacement into optimized code".

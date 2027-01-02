@@ -45,7 +45,12 @@ A body's kind is one of four:
   the message was sent to, its arguments the message's;
 - `Block`: a block's body, run in a frame whose receiver and current class
   are those of the activation that made the closure, its arguments the
-  block's parameters;
+  block's parameters. It may be a *fallback body*: that of a block of a
+  conditional the compiler lowers inline, `ifTrue:` or `and:` among them,
+  whose closure is made only where the conditional's receiver is no
+  Boolean. A fallback body has no variables of its own frame but the
+  block's own: it uses the registers of its closure's *variables frame*,
+  the frame it stands in for, as that frame's own code does;
 - `Initializer`: one of a class's initializer bodies, run on a new
   instance with the factory's arguments;
 - `SuperclassClause`: one of a class declaration's inheritance clauses,
@@ -73,15 +78,15 @@ r[bytecode.register.layout]
 A frame's registers are numbered from 0 in this order:
 
 1. the arguments, `0 .. argument count`;
-2. the thirteen numbers of the frame's header,
-   `argument count .. argument count + 13`, which no instruction names;
+2. the fourteen numbers of the frame's header,
+   `argument count .. argument count + 14`, which no instruction names;
 3. a block's copied values, `copied count` of them;
 4. the named temporaries;
 5. one register holding the body's indirection vector, when a block
    writes one of its variables;
 6. the scratch registers, from the local count up to the register count.
 
-The register count is at least the argument count plus 13, but for a body
+The register count is at least the argument count plus 14, but for a body
 past the register ceiling whose arguments leave no room for the header
 ([`bytecode.limit.registers`](#r-bytecode.limit.registers)), whose
 registers are its arguments alone. The local count is at most the
@@ -96,22 +101,26 @@ A send and an initializer invocation pass their arguments in a *window*
 of contiguous registers, `argument base .. argument base + n` for *n*
 arguments, each with its *source* register. Before it decides anything,
 the instruction copies each source into its slot of the window where the
-two differ. The window starts at or above the argument count plus 13 and
+two differ. The window starts at or above the argument count plus 14 and
 at or above the local count, and lies below the register count; no source
 is another slot of the same window. The callee's frame lies on the window:
-its arguments are the window's registers, its header where they end.
+its arguments are the window's registers, its header where they end. An
+initializer an invocation reaches past levels that run nothing takes none
+of the window's arguments, and its header may lie anywhere from the
+window's first register on.
 `InitializeInstance` passes its own body's arguments and names no window.
 
 r[bytecode.register.leftovers]
-A register the frame did not write since it was last overwritten by a
-callee is dead. When an instruction with a window executes -- a send but
-`SendMirror`, `InitializeSuperclass`, `InitializeAppliedLevel` -- every
-register from the end of its window, or from the local count when that
-is higher, is dead: the callee's header and registers lie over them. No instruction
-reads a register that is dead along any path from the body's entry to it
--- a loop's back edges and the entry included, where every scratch
-register is dead -- and a reference lowering, an image and every
-compiled body are held to this rule.
+A register the frame did not write since it was last overwritten by a callee is
+dead. When a send executes, every register from the end of its window, or from
+the local count when that is higher, is dead, but after a `SendMirror` whose row
+machine code does not call on those registers: the callee's header and registers
+lie over them. When an `InitializeSuperclass` or an `InitializeAppliedLevel`
+executes, every register from the start of its window is dead, since its callee
+may take none of the arguments and lie on them. No instruction reads a register
+that is dead along any path from the body's entry to it -- a loop's back edges
+and the entry included, where every scratch register is dead -- and a reference
+lowering, an image and every compiled body are held to this rule.
 
 r[bytecode.register.inlined-lifetimes]
 A body carries its *inlined lifetimes*: entries of a range of its named
@@ -124,7 +133,7 @@ at an instruction outside all of them -- the instruction it runs next,
 or the one it stopped at below a callee or a signal -- holds nothing in
 those registers that it reads again. They are dead there, as a callee's
 leftovers are ([`bytecode.register.leftovers`](#r-bytecode.register.leftovers)),
-and the collector nils them before it traces the frame, as does every
+and the collector drops them before it traces the frame, as does every
 copy of the frame's registers
 ([`vm.compiler.inlined-temporaries-fresh`](vm-invariants.md#r-vm.compiler.inlined-temporaries-fresh)).
 An entry's instructions begin where its evaluation writes the block's
@@ -133,9 +142,13 @@ dead: outside every entry of its registers, at an instruction a path
 reaches from outside them -- a jump from outside, or a loop's back edge
 when an entry of them inside the loop ends inside it -- before a write
 of it inside the entry, or after a write of it outside every entry,
-which the collector may nil before the next instruction. A compiled body
-and an image are held to this rule
-([`bytecode.verify.inlined-lifetimes`](#r-bytecode.verify.inlined-lifetimes)).
+which the collector may drop before the next instruction. No
+`LoadOuterLocal` or `StoreOuterLocal` of the body or of a block nested in
+it names one of them at all: a block is handed the temporary, or the
+vector it lives in, when it is made. A body of an image, and every body
+compiled from a declaration, is held to this rule
+([`bytecode.verify.inlined-lifetimes`](#r-bytecode.verify.inlined-lifetimes),
+[`bytecode.verify.outer-locals`](#r-bytecode.verify.outer-locals)).
 The entries are in canonical order: by their registers' start, then by
 their instructions' start; two entries with the same registers have
 instruction ranges apart -- not even touching, since two that touch are
@@ -305,13 +318,10 @@ and the three a body defers to its run, `UnresolvedIdentifier`,
    and so does every evaluation in a body the table has no room for.
    A value object has no identity of its own
    ([`semantics.value.identity`](language/semantics.md#r-semantics.value.identity)),
-   so no program tells which of these it was handed by `==`; the one
-   difference a program can see is liveness: the row keeps the object
-   alive while the body lives, so a weak array's element or an
-   ephemeron's key that is a literal's object is not cleared until then
-   ([`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)). An image holds no
-   row: a loaded program makes each literal's object at its first
-   evaluation.
+   and none is held weakly
+   ([`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)), so no
+   program tells which of these it was handed. An image holds no row: a loaded
+   program makes each literal's object at its first evaluation.
 
 ### LoadSelf
 
@@ -369,8 +379,12 @@ register number of the frame `depth` steps out.
 **Outer reach** `depth`. **Jumps** nowhere.
 
 1. Let *f* be the executing frame. Repeat `depth` times: if *f* runs a
-   closure, let *f* be the frame that made it; otherwise stop, so that a
-   depth past the nesting finds the outermost frame.
+   closure, let *f* be the frame one step out of it; otherwise stop, so
+   that a depth past the nesting finds the outermost frame. One step out
+   of a closure of a fallback body is its variables frame; one step out of
+   any other is the frame that made it, or, where that frame runs a
+   fallback body, the variables frame of the closure it runs. So no step
+   ends at a frame that runs a fallback body.
 2. `destination` := the value of register `index` of *f*.
 
 ### StoreOuterLocal
@@ -393,14 +407,20 @@ r[bytecode.instruction.make-closure]
 count; `copied`, registers, as many as `code`'s copied count.
 **Encoding.** [Wire](#r-bytecode.wire.tags) tag 29; [eight-byte](#r-bytecode.compact.forms) forms `MakeClosure`, `Wide`.
 **Reads** `copied`. **Writes** `destination`. **Outer reach** `code`'s
-outer reach less one. **Jumps** nowhere.
+outer reach less one, or, in a fallback body, which is no step on the way
+out, all of it. **Jumps** nowhere.
 
 1. Let *c* be a new closure of `code` whose making frame is the executing
    frame and whose copied values are the values of `copied`, in order
    ([`semantics.block.closure`](language/semantics.md#r-semantics.block.closure)).
-2. If `code`'s outer reach is not 0, the executing frame keeps its
-   registers after it returns, for *c* and the closures it makes to
-   reach.
+   If `code` is a fallback body, *c*'s variables frame is the executing
+   frame, or, where the executing body is a fallback body itself, the
+   variables frame of the closure it runs.
+2. If `code`'s outer reach is not 0 and the executing body is no fallback
+   body, the executing frame keeps its registers after it returns, for
+   *c* and the closures it makes to reach. A closure made in a fallback
+   body reaches past its maker, to a frame that kept its registers when it
+   made the maker's closure.
 3. `destination` := *c*.
 
 An activation of *c* has the receiver and the current class of its making
@@ -948,14 +968,17 @@ count of digits and that many `u64` digits, least significant first.
 r[bytecode.wire.call-sites]
 Call-site numbers are not written. The decoder numbers the sends and the
 initializer invocations of each code family in the order the compiler
-emitted them, which a family's bodies record -- or, for a body written
+emitted them, which a family's bodies record, a block several bodies make
+numbered once, where the first `MakeClosure` that names it stands -- or, for a body written
 uncached, marks every one uncached
 ([`bytecode.call-site`](#r-bytecode.call-site)). A factory's body is
 never written: the decoder synthesizes it.
 
 r[bytecode.wire.tags]
 The tags of the four spaces a body's encoding uses -- instructions,
-literals, integer operations and code kinds -- are those of the table;
+literals, integer operations and code kinds -- are those of the table,
+the code kind `FallbackBlock` that of a body of kind `Block` which is a
+fallback body ([`bytecode.body.kind`](#r-bytecode.body.kind));
 `retired` marks a number no longer assigned, which the decoder refuses
 as it refuses any number the table does not give.
 
@@ -1059,6 +1082,7 @@ code-kind          Method                         9
 code-kind          Block                          10
 code-kind          Initializer                    11
 code-kind          SuperclassClause               12
+code-kind          FallbackBlock                  13
 ```
 
 The layouts, an instruction's or a literal's operands after its tag:
@@ -1310,8 +1334,10 @@ r[bytecode.verify.control-flow]
 
 r[bytecode.verify.blocks]
 7. A `MakeClosure` names a body of kind `Block` in the image's code table
-   that comes before the body that names it; no block body is named by
-   two of them; its parameter count is the block's argument count and its
+   that comes before the body that names it; a block several of them name
+   is a block of one body: that of each that names it, or, where that is a
+   fallback body, the body the fallback body is a block of; a fallback
+   body is named by one at least; its parameter count is the block's argument count and its
    copied registers are as many as the block's copied count; and blocks
    nest at most 128 deep, the parser's own limit.
 
@@ -1319,8 +1345,14 @@ r[bytecode.verify.outer-locals]
 8. An outer local's index, counted in the body `depth` steps out -- the
    outermost body when the depth exceeds the nesting -- is below that
    body's local count, and so below its register count, is none of its
-   header's numbers, and, for `StoreOuterLocal`, is not one of its
-   arguments.
+   header's numbers, is in no inlined lifetime's range of registers, and,
+   for `StoreOuterLocal`, is not one of its arguments. An inlined block's
+   register is refused wherever the access or the `MakeClosure` stands,
+   within an entry's instructions too: the block may be stored and run
+   once they ended, where the register is dead
+   ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)).
+   In a fallback body the depth is 1 at most, and no step of any other
+   body's outer local goes out of a block a fallback body makes.
 
 r[bytecode.verify.leftovers]
 9. No instruction reads a dead register
@@ -1350,7 +1382,7 @@ r[bytecode.verify.send-arity]
 
 r[bytecode.verify.inlined-lifetimes]
 13. Every inlined lifetime names a non-empty range of registers at or
-    above the argument count plus 13 plus the copied count and at most
+    above the argument count plus 14 plus the copied count and at most
     the local count -- never an argument, the header's numbers, a copied
     value or a scratch register a callee may lie on -- and a non-empty
     range of instructions within the body, and the lifetimes are in
@@ -1359,9 +1391,9 @@ r[bytecode.verify.inlined-lifetimes]
     where the lifetimes leave it dead, along any path, the back edges
     included
     ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)):
-    the collector nils it there, and a debug build, which poisons what it
-    nils, would refuse the read. The leftover analysis checks it in the
-    same pass and within the same bound
+    the collector drops it there, writing a word that no value is, which a
+    read would answer and a debug build refuses. The leftover analysis
+    checks it in the same pass and within the same bound
     ([`bytecode.verify.leftovers`](#r-bytecode.verify.leftovers)).
 
 r[bytecode.verify.not-checked]

@@ -1,0 +1,81 @@
+/// `held` takes `turning`'s `Float` before a loop that assigns neither, and
+/// `turning` turns in the next loop: at the inner loop's head both hold what
+/// they held before it, one `Float`, which the way back to the outer loop's
+/// head brings as such. `counted` changes in the inner loop beside them.
+class TwoVariablesShareAFloatThroughALoop = Object new () (
+  run: rounds = (
+    |
+      turning ::= 0.5.
+      held ::= 'x'.
+      digits ::= 0.
+      round ::= 1.
+      turn ::= 1.
+      inner ::= 1.
+    |
+    [round <= rounds] whileTrue: [
+      turn:: 1.
+      inner:: 1.
+      [turn <= 12] whileTrue: [
+        held:: turning.
+        [inner <= 7] whileTrue: [inner:: inner + 1].
+        turn:: turn + 1.
+      ].
+      [turn <= 18] whileTrue: [
+        turning:: (turning + 0.5) - 0.25.
+        digits:: digits + turn printString size.
+        turn:: turn + 1.
+      ].
+      round:: round + 1.
+    ].
+    ^turning printString , ' ' , held printString , ' ' , digits printString.
+  )
+
+  counted: rounds = (
+    |
+      counted ::= 3.
+      turning ::= 0.5.
+      held ::= 'x'.
+      digits ::= 0.
+      round ::= 1.
+      turn ::= 1.
+      inner ::= 1.
+    |
+    [round <= rounds] whileTrue: [
+      [turn <= 12] whileTrue: [
+        held:: turning.
+        [inner <= 7] whileTrue: [
+          counted:: 0.5.
+          inner:: inner + 1.
+        ].
+        turn:: turn + 1.
+      ].
+      [turn <= 18] whileTrue: [
+        turning:: (turning + 0.5) - 0.25.
+        digits:: digits + ((turn \\ 4) = 0) printString size.
+        turn:: turn + 1.
+      ].
+      round:: round + 1.
+    ].
+    ^counted printString
+        , ' '
+        , turning printString
+        , ' '
+        , held printString
+        , ' '
+        , digits printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    1 to: 3 do: [:each |
+      transcript
+          show: (self run: 20000);
+          newLine.
+      transcript
+          show: (self counted: 20000);
+          newLine.
+    ].
+  )
+)

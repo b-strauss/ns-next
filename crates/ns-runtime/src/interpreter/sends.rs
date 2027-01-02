@@ -37,7 +37,11 @@ pub(crate) fn lexical_origin<'gc>(
     let (self_value, defining_class) = heap.activation_receiver_and_current_class(activation);
     match defining_class {
         Some(class) if declaration_code => {
-            (self_value, declaration_origin(heap, activation, class))
+            debug_assert!(
+                runs_declaration_code(heap, activation, class),
+                "internal: code marked as a body-less declaration's own runs elsewhere"
+            );
+            (self_value, declaration_origin(heap, class))
         }
         _ => {
             debug_assert!(
@@ -53,15 +57,7 @@ pub(crate) fn lexical_origin<'gc>(
 /// class object `class`, out of line: only such code comes here.
 #[cold]
 #[inline(never)]
-fn declaration_origin<'gc>(
-    heap: &Heap<'gc>,
-    activation: ActivationReference,
-    class: ClassReference<'gc>,
-) -> LexicalOrigin<'gc> {
-    debug_assert!(
-        runs_declaration_code(heap, activation, class),
-        "internal: code marked as a body-less declaration's own runs elsewhere"
-    );
+fn declaration_origin<'gc>(heap: &Heap<'gc>, class: ClassReference<'gc>) -> LexicalOrigin<'gc> {
     match heap.class_declaration_scope(class) {
         Some(scope) => LexicalOrigin::Declaration(scope),
         None => LexicalOrigin::Class(Some(class)),
@@ -134,6 +130,23 @@ pub(crate) fn enclosing_object<'gc>(
 ) -> Value<'gc> {
     let (self_value, origin) = lexical_origin(&mutator.heap, activation, declaration_code);
     dispatch::kth_enclosing_object(&mutator.heap, self_value, origin, depth)
+}
+
+/// `enclosing_object` of a body-less declaration's own code running for
+/// `receiver` with `current_class` as its current class, which decide it:
+/// what the leaf answers (`jit::leaves`), machine code finding every other
+/// code's enclosing object itself.
+#[cfg(ns_jit)]
+pub(crate) fn declaration_enclosing_object<'gc>(
+    heap: &Heap<'gc>,
+    receiver: Value<'gc>,
+    current_class: Option<ClassReference<'gc>>,
+    depth: u16,
+) -> Value<'gc> {
+    let origin = current_class.map_or(LexicalOrigin::Class(None), |class| {
+        declaration_origin(heap, class)
+    });
+    dispatch::kth_enclosing_object(heap, receiver, origin, depth)
 }
 
 /// `newspeak-spec.pdf` §5.10: starts at S (`super_start`), the superclass of the *current

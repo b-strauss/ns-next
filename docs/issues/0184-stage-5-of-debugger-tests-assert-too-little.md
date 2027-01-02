@@ -20,10 +20,11 @@ inlined scopes, restarts the initializer of a declaration with no slots,
 smart-steps in a `whileFalse:` loop over a bare local, or detaches with marks
 set; and the endless evaluations' tests (`start_endless`) wait for the
 evaluation to start by a sleep (`crates/ns-runtime/tests/debugger.rs`). The
-pause stress reader's refusal to evaluate while a breakpoint's token waits
-(`Breakpoints::waits_for_a_fetch`) is exercised only beside the suspend stress
-mode, by one test, never by the pause mode alone; and the two regression tests
-of the stage's end-of-batch fixes, `a_suspended_frame_refers_from_the_stack` and
+refusal of `PAUSE_DEBUGGER`'s reader to evaluate while a breakpoint's token
+waits (`Breakpoints::waits_for_a_fetch`) is exercised only beside the stress
+mode `SUSPEND_FRAMES`, by one test, never by `PAUSE_DEBUGGER` alone; and the two
+regression tests of the stage's end-of-batch fixes,
+`a_suspended_frame_refers_from_the_stack` and
 `a_stress_pause_beside_suspensions_leaves_a_token_to_its_frame`, do not assert
 their precondition -- that a frame was suspended, that a token waited when the
 mode stopped -- so a change that stopped producing it would leave them passing
