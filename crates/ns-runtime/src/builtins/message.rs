@@ -78,32 +78,22 @@ fn message_parts<'gc>(
 /// the message's here, not the arguments of the `sendTo:` send the run loop
 /// delivers the step for.
 fn owning_the_message_arguments<'gc>(
-    step: Step<'gc>,
+    mut step: Step<'gc>,
     message_arguments: Vec<Value<'gc>>,
 ) -> Step<'gc> {
-    match step {
-        Step::Method {
-            receiver,
-            method,
-            defining_class,
-            arguments: StepArguments::Send,
-            feedback_base,
-        } => Step::Method {
-            receiver,
-            method,
-            defining_class,
-            arguments: StepArguments::Owned(message_arguments),
-            feedback_base,
-        },
-        Step::Block {
-            closure,
-            arguments: StepArguments::Send,
-            then,
-        } => Step::Block {
-            closure,
-            arguments: StepArguments::Owned(message_arguments),
-            then,
-        },
-        other => other,
+    let arguments = match &mut step {
+        Step::Method { arguments, .. }
+        | Step::Block { arguments, .. }
+        | Step::Factory { arguments, .. }
+        | Step::Initializer { arguments, .. } => arguments,
+        // These hold what they are activated with, and take none of a send's.
+        Step::Value(_)
+        | Step::SuperclassClause(_)
+        | Step::ClauseEvaluation(_)
+        | Step::MethodThen(_) => return step,
+    };
+    if matches!(arguments, StepArguments::Send) {
+        *arguments = StepArguments::Owned(message_arguments);
     }
+    step
 }
