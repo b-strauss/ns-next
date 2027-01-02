@@ -434,7 +434,7 @@ impl Callee<'_> {
     /// counts against the caller, as one for an uncompiled callee does not
     /// (`JitState::refused_for_an_uncompiled_callee`). A wrong list handed to
     /// `valueWithArguments:` comes here too and counts against none, since the
-    /// caller's code had left for the operation before this push
+    /// list is the operation's argument, which is then left to the interpreter
     /// (`inline_cache::calls_a_row_at`).
     #[inline(always)]
     fn pushed_by<'step, 'gc>(

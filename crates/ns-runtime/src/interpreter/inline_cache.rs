@@ -3041,8 +3041,9 @@ pub(crate) fn entry_called_at<'gc>(
 /// arguments, for want of room or at the depth limit, as any method's. Every
 /// other refusal or exit is the operation's own: its machine code or its leaf
 /// declined, it left an error to the interpreter, or the run loop runs it.
-/// `valueWithArguments:` is among these: the caller's code leaves for it before
-/// its block is pushed, whatever count that takes.
+/// `valueWithArguments:` is among these: its list is the operation's argument,
+/// so that where the push of its block is refused, for a list of another length
+/// too, the operation is what is left to the interpreter.
 #[cfg(ns_jit)]
 #[cold]
 pub(crate) fn calls_a_row_at(

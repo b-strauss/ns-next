@@ -14078,14 +14078,15 @@ something other than the operation itself, the push of the block: for a wrong
 count of arguments, for want of room or at the depth limit, and that counts as
 any method's. Every other refusal or exit is the operation's own: its machine
 code or its leaf declined, it left an error to the interpreter, or the run loop
-runs it. The caller's code leaves for `valueWithArguments:` before its block is
-pushed, so that a list of a wrong length counts no more than any other
-operation; and a push a callee's prologue refused at the depth limit word while
-a real safepoint request stands -- the request lowered the word to 0, and it is
-often the optimization request of a callee whose budget just ran out, so that,
-counted, it would abandon a hot caller of callees optimized one after another.
-The prologue's refusal names itself in the exit (`stubs::REFUSED_AT_THE_BOUND`)
-and `resumption_after_exit` reads whether a real request stands
+runs it. The list handed to `valueWithArguments:` is the operation's argument,
+so that one of a wrong length, for which the push of its block is refused,
+counts no more than any other operation left to the interpreter; and a push a
+callee's prologue refused at the depth limit word while a real safepoint request
+stands -- the request lowered the word to 0, and it is often the optimization
+request of a callee whose budget just ran out, so that, counted, it would
+abandon a hot caller of callees optimized one after another. The prologue's
+refusal names itself in the exit (`stubs::REFUSED_AT_THE_BOUND`) and
+`resumption_after_exit` reads whether a real request stands
 (`Heap::real_safepoint_requested`); the interpreter's push at the safepoint
 decides the depth limit, and a refusal at the word with no request standing is a
 real overflow and counts, as one past the stack's room does. So one body that
