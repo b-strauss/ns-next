@@ -2539,7 +2539,7 @@ impl<'gc> Mutator<'gc> {
     /// together, so that the limit machine code compares a push against is
     /// the one the reserve implies. A `signal` never returns -- it leaves
     /// by an unwind, which pops through `pop_for_unwind`, and that gives the
-    /// reserve back (`release_depth_reserve_if_ended`) the moment it is no
+    /// reserve back (`release_depth_reserve_after`) the moment it is no
     /// longer held -- so the word is the higher limit exactly while the
     /// reserve is held.
     pub(crate) fn set_depth_reserve(&mut self, frame: Option<FrameReference<'gc>>) {
@@ -2555,9 +2555,15 @@ impl<'gc> Mutator<'gc> {
     /// Gives the reserve back as soon as an unwind's pop has ended it, so
     /// that the `DepthLimit` word does not wait for the next slow-path
     /// question (`depth_reserve_held` forgets a reserve it finds ended).
+    /// `arrived` says what the unwind left on top, if it ended with the pop.
     #[inline]
-    fn release_depth_reserve_if_ended(&mut self) {
-        if self.depth_reserve.is_some() {
+    fn release_depth_reserve_after(&mut self, arrived: Option<ArrivedAbove>) {
+        if self.depth_reserve.is_none() {
+            return;
+        }
+        if matches!(arrived, Some(ArrivedAbove::Standing)) {
+            crate::jit::held::with_those_on_top(self, Mutator::depth_reserve_held);
+        } else {
             self.depth_reserve_held();
         }
     }
@@ -3512,7 +3518,7 @@ impl<'gc> Mutator<'gc> {
         } else {
             None
         };
-        self.release_depth_reserve_if_ended();
+        self.release_depth_reserve_after(arrived);
         arrived
     }
 
@@ -3546,7 +3552,7 @@ impl<'gc> Mutator<'gc> {
             self.passes_to(Some(target), true)
         };
         let arrived = crate::jit::held::uncover(self, passes);
-        self.release_depth_reserve_if_ended();
+        self.release_depth_reserve_after(arrived);
         arrived
     }
 

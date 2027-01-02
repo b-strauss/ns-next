@@ -11461,6 +11461,23 @@ impl<'gc> Heap<'gc> {
         self.stack.innermost = innermost.offset();
     }
 
+    /// `view_frames_below` where compiled frames stand past `top`, below the
+    /// place `above` of one that is gone: the stack reaches past each one's
+    /// header. Optimized code puts its callees' frames on header words it took
+    /// over, so that `above` may lie inside the header below it.
+    #[cfg(ns_jit)]
+    pub(crate) fn view_headers_below(
+        &mut self,
+        innermost: PhysicalFrame,
+        top: StackPosition,
+        above: PhysicalFrame,
+    ) {
+        let past_the_headers = above.offset() as usize + frame_header::COUNT;
+        let end = past_the_headers.min(self.stack.frames.committed_words());
+        self.stack.frames.set_top(end.max(top.words()));
+        self.stack.innermost = innermost.offset();
+    }
+
     /// Puts the frames above back that `view_frames_below` took out of sight,
     /// `extent` what `stack_extent` answered before it. The top stays past the
     /// frames written meanwhile, whose windows may reach further than those

@@ -447,6 +447,17 @@ impl<'gc> ScopeCursor<'gc> {
         }
     }
 
+    /// The innermost scope of `frame`, a compiled one that stands on top of the
+    /// stack and was read (`jit::held::with_those_on_top`): its header says
+    /// nothing where it is of optimized code.
+    #[cfg(ns_jit)]
+    pub(crate) fn innermost_of(heap: &Heap<'gc>, frame: PhysicalFrame) -> ScopeCursor<'gc> {
+        ScopeCursor {
+            scope: heap.innermost_scope_of(frame),
+            callee_delivers: false,
+        }
+    }
+
     /// The innermost scope of the frame that machine code called `above` from,
     /// which was read and whose activation may have ended.
     #[cfg(all(test, ns_jit, debug_assertions))]

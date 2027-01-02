@@ -369,6 +369,28 @@ pub(super) fn hold_while_asked(
     mutator.heap.view_frames_below(innermost, end);
 }
 
+/// What `asks` answers of the compiled frames that an unwind left on top of the
+/// stack, having popped the one above them. The stack ends below such frames,
+/// so that none of them could be named: it reaches past the innermost stretch
+/// meanwhile, as it does while a leaf reads one.
+pub(crate) fn with_those_on_top<'gc, Answer>(
+    mutator: &mut Mutator<'gc>,
+    asks: impl FnOnce(&mut Mutator<'gc>) -> Answer,
+) -> Answer {
+    let Some(held) = mutator.jit.held.last() else {
+        unreachable!("internal: an unwind that ends in a stretch leaves it held");
+    };
+    let below = Heap::physical_frame_of(held.below());
+    let (top, popped) = (held.top, held.callee.header);
+    mutator.heap.view_headers_below(below, top, popped);
+    let answer = asks(mutator);
+    let Some(held) = mutator.jit.held.last() else {
+        unreachable!("internal: whoever asks of frames takes none off");
+    };
+    held.view_below(&mut mutator.heap);
+    answer
+}
+
 /// Ends `hold_while_asked`: the stretch runs again as it did, with the records
 /// of the frames the leaf gave objects. Answers the address the call returns
 /// to, the return stub's where that is so of the frame that made it.
@@ -1824,19 +1846,33 @@ pub(crate) fn scope_above<'gc>(
     if let Some(index) = index_holding(mutator, physical) {
         read_all_down_to(mutator, index, Some(physical));
         let held = &mutator.jit.held[index];
+        let callee = held.callee.header;
         // Where the stretch is on top, what stood above it was just popped.
         let is_on_top =
             mutator.heap.innermost_frame() == Some(Heap::physical_frame_of(held.below()));
+        // The frame above may be the entry of the next, whose own header
+        // optimized code may have taken over.
+        let enters_the_next = (mutator.jit.held.get(index + 1)).is_some_and(|next| {
+            matches!(next.entered(), EnteredBy::APush(entry)
+                if Heap::physical_frame_of(entry) == callee)
+        });
         let above = if is_on_top {
             let topmost = frame_read(mutator, index, 0).header();
-            (topmost != physical).then_some(topmost)?
+            ScopeCursor::innermost_of(&mutator.heap, topmost)
+        } else if enters_the_next {
+            let entry = read_outermost(mutator, index + 1);
+            ScopeCursor::running(&mutator.heap, RunningScope::own_of(entry))
         } else {
-            held.callee.header
+            ScopeCursor::standing(mutator.heap.machine_activation_at(callee))
         };
-        let above = ScopeCursor::standing(mutator.heap.machine_activation_at(above));
-        return std::iter::successors(Some(above), |scope| scope.below(&mutator.heap))
-            .take_while(|scope| !scope.is_scope_of(&mutator.heap, frame))
-            .last();
+        // No step past the frame itself, whose own caller was not read.
+        let mut last = None;
+        let mut next = Some(above);
+        while let Some(scope) = next.filter(|scope| !scope.is_scope_of(&mutator.heap, frame)) {
+            last = Some(scope);
+            next = scope.below(&mutator.heap);
+        }
+        return last;
     }
     let below = |held: &HeldStretch| Heap::physical_frame_of(held.below());
     let held = &mutator.jit.held;

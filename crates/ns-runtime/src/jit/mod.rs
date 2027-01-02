@@ -96,6 +96,13 @@ pub(crate) mod held {
         None
     }
 
+    pub(crate) fn with_those_on_top<'gc, Answer>(
+        _mutator: &mut Mutator<'gc>,
+        _asks: impl FnOnce(&mut Mutator<'gc>) -> Answer,
+    ) -> Answer {
+        unreachable!("internal: no compiled frame stands without a JIT")
+    }
+
     pub(crate) fn scope_above<'gc>(
         mutator: &mut Mutator<'gc>,
         frame: FrameReference<'gc>,

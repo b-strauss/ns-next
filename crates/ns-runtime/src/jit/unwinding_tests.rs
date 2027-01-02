@@ -1332,56 +1332,72 @@ crate::for_each_lowering! {
 }
 
 thread_local! {
-    /// The object of `handle:for:`, and how often nothing was found above it.
+    /// The object of `handle:for:`.
     static HOLDER: RefCell<Option<Root>> = const { RefCell::new(None) };
-    static NOTHING_ABOVE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How often nothing was found above it, and how often a scope was.
+    static ABOVE: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
 
 crate::for_each_lowering! {
-    /// Nothing lies above a compiled frame that an unwind left on top of the
-    /// stack, which the depth limit's reserve asks: not the frame just popped,
-    /// whose words say nothing.
+    /// Of compiled frames left on top of the stack, the depth limit's reserve
+    /// finds above one the scope it called, and above the topmost, in which an
+    /// unwind just ended, nothing: not the frame popped, whose words say nothing,
+    /// and not by the header of one of optimized code, which has none.
     // spec: vm.activation.depth-reserve-held-by-frame
     // spec: vm.machine.standing-frames
-    fn nothing_lies_above_a_frame_an_unwind_left_on_top(lowering) {
-        let mut subject = ending(lowering, false);
-        let expected = subject.send("run:", 2).answer;
-        subject.warm("run:", 2, expected);
-        NOTHING_ABOVE.set(0);
-        subject.interpreter.enter(|mutator| {
-            mutator.jit.before_search = Some(|mutator| {
-                let holder = scopes_of(mutator, "handle:for:");
-                let holder = reified(mutator, *holder.first().expect("it runs"));
-                let holder = mutator.new_activation_object(holder);
-                let holder = mutator.stash(crate::Value::object(holder));
-                HOLDER.replace(Some(holder));
+    fn what_lies_above_a_frame_is_asked_of_those_that_stand(lowering) {
+        for optimizes in [false, true] {
+            let mut subject = ending(lowering, optimizes);
+            let expected = subject.send("run:", 2).answer;
+            subject.warm("run:", 2, expected);
+            ABOVE.set([0; 2]);
+            subject.interpreter.enter(|mutator| {
+                mutator.jit.before_search = Some(|mutator| {
+                    // One that was suspended stands nowhere.
+                    let Some(holder) = scopes_of(mutator, "handle:for:").first().copied() else {
+                        return;
+                    };
+                    let holder = reified(mutator, holder);
+                    let holder = mutator.new_activation_object(holder);
+                    let holder = mutator.stash(crate::Value::object(holder));
+                    HOLDER.replace(Some(holder));
+                });
+                mutator.jit.before_resumption = Some(|mutator| {
+                    let Some(holder) = HOLDER.take() else {
+                        return;
+                    };
+                    let object = mutator.fetch(&holder).as_object().expect("an activation");
+                    let frame = mutator.heap.object_frame(object).expect("a frame object");
+                    // The interpreter goes back into code by it as well, from a frame
+                    // of its own on top.
+                    let place = mutator.heap.physical_frame_of_frame(frame);
+                    if place.is_some() && place != mutator.heap.innermost_frame() {
+                        let found = crate::jit::held::with_those_on_top(mutator, |mutator| {
+                            let above = crate::jit::held::scope_above(mutator, frame);
+                            if let Some(above) = above {
+                                crate::jit::held::read_all(mutator);
+                                let below = above.below(&mutator.heap).expect("it");
+                                assert!(below.is_scope_of(&mutator.heap, frame));
+                            }
+                            above.is_some()
+                        });
+                        let mut counts = ABOVE.get();
+                        counts[usize::from(found)] += 1;
+                        ABOVE.set(counts);
+                    }
+                    HOLDER.replace(Some(holder));
+                });
             });
-            mutator.jit.before_resumption = Some(|mutator| {
-                let Some(holder) = HOLDER.take() else {
-                    return;
-                };
-                let object = mutator.fetch(&holder).as_object().expect("an activation");
-                let frame = mutator.heap.object_frame(object).expect("a frame object");
-                // The interpreter goes back into code by it as well, from a frame
-                // of its own on top.
-                let place = mutator.heap.physical_frame_of_frame(frame);
-                if place.is_some()
-                    && place != mutator.heap.innermost_frame()
-                    && crate::jit::held::scope_above(mutator, frame).is_none()
-                {
-                    NOTHING_ABOVE.set(NOTHING_ABOVE.get() + 1);
-                }
-                HOLDER.replace(Some(holder));
+            assert_eq!(subject.send("run:", 2).answer, expected);
+            subject.interpreter.enter(|mutator| {
+                mutator.jit.before_search = None;
+                mutator.jit.before_resumption = None;
             });
-        });
-        assert_eq!(subject.send("run:", 2).answer, expected);
-        subject.interpreter.enter(|mutator| {
-            mutator.jit.before_search = None;
-            mutator.jit.before_resumption = None;
-        });
-        HOLDER.take();
-        if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
-            assert_eq!(NOTHING_ABOVE.get(), 1);
+            HOLDER.take();
+            if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+                let [nothing, something] = ABOVE.get();
+                assert!(nothing == 1 && something > 0, "{optimizes}: {nothing} {something}");
+            }
         }
     }
 }
@@ -1595,6 +1611,60 @@ crate::for_each_lowering! {
                 });
                 assert!(!depths[0].is_empty());
                 assert_eq!(depths[1], depths[0], "{selector}, {optimizes}");
+            }
+        }
+    }
+}
+
+/// `near:` has the depth limit's reserve taken for it, far down, by a message it
+/// does not understand, which is resumed; what it calls then ends an unwind.
+const NEAR_THE_LIMIT: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      | MessageNotUnderstood = platform kernel MessageNotUnderstood. |
+    ) (
+      quiet: way = (
+        way = 1 ifTrue: [^[Error new signal. 0] on: Error do: [:error | 3]].
+        ^[Error new signal. 0] on: Error do: [:error | error return: 4]
+      )
+
+      calls: way = (
+        ^(quiet: way) + 10
+      )
+
+      near: way = (
+        | value |
+        value:: self missing.
+        ^value + (calls: way) + (calls: way)
+      )
+
+      descend: depth = (
+        depth = 0 ifTrue: [
+          ^(([near: 1] on: MessageNotUnderstood do: [:error | error resume: 500]) * 1000) +
+            ([near: 2] on: MessageNotUnderstood do: [:error | error resume: 500])
+        ].
+        ^descend: depth - 1
+      )
+
+      public run: depth = (
+        ^descend: depth
+      )
+    ) : ()
+"};
+
+crate::for_each_lowering! {
+    /// The depth limit's reserve is asked for as an unwind ends, of compiled
+    /// frames that stand on top of the stack with none of the interpreter's above.
+    // spec: runtime.depth-limit
+    // spec: vm.activation.depth-reserve-held-by-frame
+    // spec: vm.machine.standing-frames
+    fn the_reserve_is_asked_for_as_an_unwind_ends_near_the_limit(lowering) {
+        let limit = i64::try_from(crate::interpreter::MAX_ACTIVATION_DEPTH).expect("it fits");
+        for optimizes in [false, true] {
+            let mut subject = Subject::new(NEAR_THE_LIMIT, lowering, optimizes);
+            subject.warm("run:", 2, 526_528);
+            for below in [300, 600, 900] {
+                let ran = subject.send("run:", limit - below);
+                assert_eq!(ran.answer, 526_528, "{below} {optimizes}");
             }
         }
     }
