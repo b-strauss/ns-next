@@ -11472,7 +11472,9 @@ a clean block is made afresh, with a reified frame, at every
 `MakeClosure`;
 [issue 465](../issues/0465-a-block-keeps-every-variable-of-the-vector-it-shares.md),
 a block keeps every variable of the indirection vector it shares, not only
-those it names.
+those it names;
+[issue 472](../issues/0472-a-block-handed-to-a-method-is-called-in-full-at-every-turn.md),
+a block handed to a method is called in full at every turn of its loop.
 
 ### The closure keeps its defining activation
 

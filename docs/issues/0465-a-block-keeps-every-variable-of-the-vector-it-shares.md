@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-12-31
 origin: "A question of the user's about what a block keeps, on feature/standing-frames, 2026-12-31; older than that branch, since closure conversion (2026-09-20). Filed by the user's decision, 2026-12-31."
-related: [49, 114, 381]
+related: [49, 114, 381, 472]
 ---
 
 ### The question

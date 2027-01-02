@@ -208,6 +208,7 @@ copy.
 | [468](0468-no-design-says-how-ns-next-passes-java.md) | No design says how the finished ns-next becomes faster than Java | design-question | jit, memory, image | P2 |
 | [470](0470-the-image-decoder-is-not-searched-for-work-that-grows-faster-than-the-image.md) | The image decoder is not searched for work that grows faster than the image | performance | image | P2 |
 | [471](0471-the-search-for-an-exceptions-handler-runs-in-full-at-every-signal.md) | The search for an exception's handler runs in full at every signal | performance | jit, library | P2 |
+| [472](0472-a-block-handed-to-a-method-is-called-in-full-at-every-turn.md) | A block handed to a method is called in full at every turn of its loop | performance | jit | P2 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |

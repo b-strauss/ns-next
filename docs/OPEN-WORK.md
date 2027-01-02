@@ -52,16 +52,19 @@ that and put to the user before a plan is written.
 
 **A design for fast ordinary blocks**, right after that placement (the user,
 2026-12-31): blocks that leave optimized code, and those no conditional inlines.
-One design covers three issues that decide each other: allocations that start
+One design covers four issues that decide each other: allocations that start
 virtual and are made only where they escape, closures and indirection vectors
 among them ([issue
 49](issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md)), a block
 that needs nothing of its surroundings made once ([issue
-114](issues/0114-clean-block-is-made-afresh-with-reified-frame.md)), and where
-the variables that blocks share and write lie, for speed and memory alike
-([issue
-465](issues/0465-a-block-keeps-every-variable-of-the-vector-it-shares.md)). It
-starts from what blocks still cost once standing optimized frames are measured.
+114](issues/0114-clean-block-is-made-afresh-with-reified-frame.md)), where the
+variables that blocks share and write lie, for speed and memory alike ([issue
+465](issues/0465-a-block-keeps-every-variable-of-the-vector-it-shares.md)), and
+a block handed to a method, whose body is to be inlined where it is called, for
+under 10 ns instead of 32.5 for ten calls ([issue
+472](issues/0472-a-block-handed-to-a-method-is-called-in-full-at-every-turn.md)).
+It starts from what blocks still cost once standing optimized frames are
+measured.
 
 **Splitting at a fast path's merge**, after the step that builds the free
 slots (decided with the user on 2026-12-08,
