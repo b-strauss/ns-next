@@ -13027,6 +13027,24 @@ impl<'gc> Heap<'gc> {
         self.stack.frames.overwrite_past(place.words());
     }
 
+    /// Writes over the words below `stack_pointer`, where machine code is to
+    /// stand once it is entered or the leaf that is about to answer has: what
+    /// the operating system may do at any instruction from then on. A debug
+    /// build does it before every entry and after every leaf, where machine
+    /// code's calls push, so that a word of a frame that Rust leaves below the
+    /// stack pointer is found
+    /// (`r[vm.machine.no-frame-below-stack-pointer]`). Nothing where the code
+    /// goes on on the thread's stack.
+    #[cfg(all(ns_jit, debug_assertions))]
+    pub(crate) fn overwrite_below_stack_pointer(&mut self, stack_pointer: u64) {
+        /// More than a frame of ordinary size has words; the fault room whole
+        /// would be written at every leaf.
+        const WORDS: usize = 512;
+        if let Some(last) = self.position_of_machine_address(stack_pointer) {
+            self.stack.frames.overwrite(last.words() + 1, WORDS);
+        }
+    }
+
     /// Whether every header word of the frame `note_entered_frame` noted is
     /// written over (`overwrite_returned_frame`).
     #[cfg(all(test, ns_jit, debug_assertions))]
@@ -14984,16 +15002,12 @@ impl<'gc> Heap<'gc> {
         self.stack.frames.set_word(base + usize::from(index), word);
     }
 
-    /// Puts `word` at `position` of the activation stack and answers the one that
-    /// lay there, for a refused call whose return address lies in a word its
-    /// callee's frame, pushed meanwhile, takes
-    /// (`jit::interpreted_calls::RowCall`).
+    /// Writes `word` into the first word past the stack's top, which is no
+    /// frame's, and answers its address: where machine code that a leaf pushed a
+    /// frame above goes on standing (`jit::interpreted_calls::RowCall`).
     #[cfg(ns_jit)]
-    pub(crate) fn exchange_stack_word(&mut self, position: StackPosition, word: u64) -> u64 {
-        let place = position.words();
-        let lay = self.stack.frames.word(place);
-        self.stack.frames.set_word(place, word);
-        lay
+    pub(crate) fn lay_past_the_top(&mut self, word: u64) -> u64 {
+        self.stack.frames.lay_past_the_top(word)
     }
 
     /// The value machine code handed a leaf in the machine words as the

@@ -73,7 +73,9 @@ pub(crate) enum BlockWord {
     /// Machine code's own stack pointer while a leaf runs on the thread's
     /// stack, on an architecture whose calls push: a word rather than a
     /// register, since it is needed only across the call, and a
-    /// callee-saved register is worth more to the register cache.
+    /// callee-saved register is worth more to the register cache. A leaf that
+    /// pushed a frame where the code stood writes another one here
+    /// (`interpreted_calls::RowCall`).
     LeafStackPointer = 14,
     /// The address of the site cells (`Cells::site_address` of site 0): a
     /// send's cell lies its site's index cells past it.
@@ -656,30 +658,32 @@ pub(super) fn finish_stub(macro_assembler: MacroAssembler) -> Assembled {
     }
 }
 
-/// The exit stub, which a body jumps to with the exit's kind, program
-/// counter and an address inside it in the roles' `exit_kind`,
-/// `exit_program_counter` and `exit_code_address`: it writes the three
-/// into the block, and first of all every register the exiting code may
-/// hold a value in (`MacroAssembler::save_registers`), since a description
-/// may say that a value lies there; takes a refused call's return address,
-/// which no frame holds (`MacroAssembler::take_refused_return_address`);
-/// when the exiting frame is not the one
-/// the stretch began at (`MacroAssembler::branch_on_stretch_entry`), it has
-/// the frames the exit writes found from the innermost down (`Leaf::WalkExit`),
-/// each frame's caller from its place and its call -- the topmost alone, or at
-/// a poll every one of the stretch --, then materializes each
-/// frame, outermost first (`Leaf::MaterializeFrame`), then the innermost
-/// (`Leaf::MaterializeInnermost`), so that each reads as an interpreted
-/// one before the run loop or any observer runs. Before all that, once what
-/// the exit left is in the block, an exit a collection may be behind asks
-/// whether the frames stand through it instead (`Leaf::Stands`): then nothing
-/// is walked or written, and the frames go on in the same code through the
-/// resume stub (`assemble_resume_stub`). The callee the call stub
-/// called is a compiled frame too, whose walk `jit::called` seeded: the walk
-/// ends at its frame, and with none above it the stub materializes it as the
-/// innermost. Then it resets the stack pointer to the one the entry stub saved,
-/// restores the registers the entry stub saved, the float ones among them, and
-/// returns the kind to `enter`'s caller.
+/// The exit stub, which a body jumps to with the exit's kind, program counter
+/// and an address inside it in the roles' `exit_kind`, `exit_program_counter`
+/// and `exit_code_address`: it writes the three into the block, and first of
+/// all every register the exiting code may hold a value in
+/// (`MacroAssembler::save_registers`), since a description may say that a value
+/// lies there; takes a refused call's return address, which no frame holds
+/// (`MacroAssembler::take_refused_return_address`); when the exiting frame is
+/// not the one the stretch began at
+/// (`MacroAssembler::branch_on_stretch_entry`), it has the frames the exit
+/// writes found from the innermost down (`Leaf::WalkExit`), each frame's caller
+/// from its place and its call -- the topmost alone, or at a poll every one of
+/// the stretch --, then materializes each frame, outermost first
+/// (`Leaf::MaterializeFrame`), then the innermost
+/// (`Leaf::MaterializeInnermost`), so that each reads as an interpreted one
+/// before the run loop or any observer runs. Before all that, once what the
+/// exit left is in the block, an exit a collection may be behind asks whether
+/// the frames stand through it instead (`Leaf::Stands`): then nothing is walked
+/// or written, and the frames go on in the same code through the resume stub
+/// (`assemble_resume_stub`). Every leaf here runs once the stub has left the
+/// activation stack, since what some write there reaches past where the code
+/// stood (`MacroAssembler::leave_the_activation_stack`). The callee the call
+/// stub called is a compiled frame too, whose walk `jit::called` seeded: the
+/// walk ends at its frame, and with none above it the stub materializes it as
+/// the innermost. Then it resets the stack pointer to the one the entry stub
+/// saved, restores the registers the entry stub saved, the float ones among
+/// them, and returns the kind to `enter`'s caller.
 ///
 /// Answers beside the stub where in it an exit goes on once it has been asked
 /// whether the frames stand: there frames that stood and are to leave after all
@@ -725,6 +729,8 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> (Assembled, u32) {
     assembler.compare_immediate(roles.exit_kind(), ExitKind::EdenFull as i32);
     assembler.jump_if(Condition::NotEqual, leaves);
     assembler.bind(asks);
+    // Before the leaf pushes a frame past where the code stood.
+    macro_assembler.leave_the_activation_stack();
     macro_assembler.call_leaf(
         Leaf::Stands.index(),
         [
@@ -741,9 +747,14 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> (Assembled, u32) {
     // frame the run loop entered, interpreted already, while the call
     // stub's is a callee no frame stands for yet, which is the innermost.
     macro_assembler.branch_on_stretch_entry(scratch, walk, done);
+    // Here too, before the leaves write the interpreter's frames, which may end
+    // past where the code stood: an exit that was not asked comes from there,
+    // and frames that stood have been put back there.
+    macro_assembler.leave_the_activation_stack();
     let assembler = macro_assembler.assembler();
     assembler.jump(innermost);
     assembler.bind(walk);
+    macro_assembler.leave_the_activation_stack();
     // The walk, handed the exiting frame's register 0, steps from that
     // frame down and answers how many frames it materializes, and one.
     macro_assembler.call_leaf(

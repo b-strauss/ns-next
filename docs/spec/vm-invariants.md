@@ -4217,6 +4217,32 @@ compiled frame, at a place its register 0 and its argument count give.
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`semantics.block.non-local-return`](language/semantics.md#r-semantics.block.non-local-return)
 
+r[vm.machine.no-frame-below-stack-pointer]
+On x86_64, where machine code stands on the activation stack, no word of a
+frame that is read again lies below the stack pointer while an instruction of
+machine code runs, since an exception, an asynchronous procedure call or a
+signal may write there at any of them. That holds of frames Rust writes for the
+code too, from the moment the leaf that writes them answers until the thread's
+own stack is loaded:
+
+- The exit stub loads the thread's stack before its first leaf and stays on it,
+  so that the callee a leaf there pushes for the interpreter, and the frames an
+  exit rebuilds, which may end past the extent of the frame they come from, lie
+  below no stack pointer of the code's.
+- A leaf that pushes an activation while a call of the code's is under way, as
+  for a row that runs a block or sends a message, has the code go on past that
+  activation: the stack pointer stands in the first word past the stack's top,
+  which holds the call's return address until the exit stub has taken it.
+
+What lies below is never read: the words of a caller past the slots of its call,
+which its callee's frame takes, and those of a frame that returned
+([`vm.machine.returned-frame-never-read`](#r-vm.machine.returned-frame-never-read)).
+On AArch64 the stack pointer never leaves the thread's stack.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`runtime.message-send`](runtime.md#r-runtime.message-send),
+[`runtime.unwind`](runtime.md#r-runtime.unwind)
+
 r[vm.machine.returned-frame-never-read]
 Nothing reads a word of a frame's header, registers or raw area once machine
 code has returned from the frame. Its caller's code takes the value from a
@@ -4624,6 +4650,7 @@ a test switches on for one interpreter is timed by its pacing alone.
 | lean transfer check | debug | As lean code transfers its frame into the body's twin, it traps on a frame that is reified already. | `vm.machine.reify-only-in-twin` |
 | machine return check | debug | Machine code traps before it returns from a frame that is still reified, whatever it returns into, but the stretch's entry frame in a copy that tests for no object, and the divorce of every frame the cut pops, the stretch's entry frame among them, asserts that the frame is unreified after it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
 | returned frame overwriting | debug | After every return of machine code to Rust, before anything else is read, every word from the returned frame's return address on is written over with one that is no value, as far as the fault room reaches, on every architecture. | `vm.machine.returned-frame-never-read` |
+| overwriting below the stack pointer | debug | Before every entry into machine code and after every leaf it calls, on an architecture whose calls push, the 512 words below the stack pointer the code goes on with are written over with one that is no value, where that stack pointer stands on the activation stack. | `vm.machine.no-frame-below-stack-pointer` |
 | entered frame check | debug | At every exit from machine code, the caller, the continuation, the argument count and the counted mark noted of the entered frame before the entry are compared with its header's. | `vm.machine.returned-frame-never-read` |
 | zero word check | debug | Every trace of the activation stack asserts that the words above the outermost frame are 0. | `vm.machine.zero-words-above-outermost-frame` |
 | standing frame check | debug | Before a collection a stretch stands through, every word of an optimized frame that holds a tagged word at times and that no map names is written over with one that names no object. | `vm.machine.standing-frames` |

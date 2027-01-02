@@ -226,10 +226,23 @@ macro_rules! counted {
     ($leaf:ident) => {{
         fn counted(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             mutator.jit.statistics.leaf_calls += 1;
-            $leaf(mutator, arguments)
+            let answer = $leaf(mutator, arguments);
+            #[cfg(debug_assertions)]
+            overwrite_below_stack_pointer(mutator);
+            answer
         }
         counted as ns_memory::Leaf<Mutator<'gc>>
     }};
+}
+
+/// Writes over what lies below the stack pointer the code goes on with
+/// (`Heap::overwrite_below_stack_pointer`).
+#[cfg(debug_assertions)]
+fn overwrite_below_stack_pointer(mutator: &mut Mutator<'_>) {
+    if super::macro_assembler::Abi::host().calls_push() {
+        let stack_pointer = mutator.jit.block.get(BlockWord::LeafStackPointer.index());
+        mutator.heap.overwrite_below_stack_pointer(stack_pointer);
+    }
 }
 
 /// The leaves, in `Leaf` order, each counted and handed the mutator the
@@ -1535,14 +1548,14 @@ fn walk_exit(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 
 /// The exit stub's question whether the frames stand: below the unwind a row
 /// they called ended in (`operations::leaves_for_the_unwind`), below the
-/// activation one pushed (`interpreted_calls::has_pushed`), below a callee
-/// without machine code that they called, pushed here for the interpreter
-/// (`interpreted_calls::call`), or through the safepoint the exit asks for
-/// (`standing::stands`).
+/// activation one pushed (`interpreted_calls::leaves_for_the_pushed`), below a
+/// callee without machine code that they called, pushed here for the
+/// interpreter (`interpreted_calls::call`), or through the safepoint the exit
+/// asks for (`standing::stands`).
 fn stands(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [frame_address, kind, code_address] = arguments;
     if super::operations::leaves_for_the_unwind(mutator)
-        || super::interpreted_calls::has_pushed(mutator)
+        || super::interpreted_calls::leaves_for_the_pushed(mutator)
     {
         return 1;
     }

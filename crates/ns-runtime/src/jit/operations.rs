@@ -136,7 +136,7 @@ pub(super) fn row_of_a_method(row_and_one: u64) -> Option<MirrorPrimitive> {
 /// Whether the operation leaf, which answered no value, left the code with what
 /// its row ended in, rather than declined.
 pub(super) fn has_left(mutator: &Mutator<'_>) -> bool {
-    mutator.jit.unwind.is_some() || super::interpreted_calls::waits_for_its_word(mutator)
+    mutator.jit.unwind.is_some() || super::interpreted_calls::has_pushed(mutator)
 }
 
 /// `Leaf::Operation`: runs the row of the `SendMirror` whose call returns to
@@ -254,7 +254,7 @@ pub(super) fn operation(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// `operation` for a row that may push an activation: it reads no frame, so that
 /// none is held for it. The activation is pushed above the frames here, which the
 /// refused call then leaves for, as it does for one the exit stub asked for
-/// (`interpreted_calls::has_pushed`).
+/// (`interpreted_calls::leaves_for_the_pushed`).
 #[inline(never)]
 fn pushing<'gc>(
     mutator: &mut Mutator<'gc>,

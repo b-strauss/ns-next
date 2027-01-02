@@ -1124,6 +1124,9 @@ pub(crate) struct MacroAssembler {
     /// Whether the code is a stub's, whose caller's return address lies
     /// where the call left it (`begin_called_stub`).
     is_called_stub: bool,
+    /// Whether the code stands on the thread's stack until it ends
+    /// (`leave_the_activation_stack`).
+    has_left_the_activation_stack: bool,
     /// Where register 0 of the scope whose instructions are lowered is
     /// numbered in the frame (`set_scope_offset`): 0 but in an inlined scope
     /// of optimized code.
@@ -1228,6 +1231,7 @@ impl MacroAssembler {
             cold_path_sites: Vec::new(),
             frame_layout: FrameLayout::default(),
             is_called_stub: false,
+            has_left_the_activation_stack: false,
             scope_offset: 0,
             scope_own_slots: None,
             #[cfg(test)]
@@ -2656,25 +2660,45 @@ impl MacroAssembler {
         tagged
     }
 
+    /// Leaves the activation stack for good: the stack pointer of an
+    /// architecture whose calls push goes to where the leaves run, and every
+    /// leaf called from here on finds it there and leaves it there. The exit
+    /// stub's, whose leaves push and rewrite frames that may end past where the
+    /// code left stood (`r[vm.machine.no-frame-below-stack-pointer]`). Elsewhere
+    /// it stands there all along. Keeps the flags and every register.
+    pub(crate) fn leave_the_activation_stack(&mut self) {
+        if self.abi.calls_push() {
+            let stack_pointer = self.roles.stack_pointer;
+            let leaf_frame = self.block_word(BlockWord::LeafFrame);
+            let saved = self.block_word(BlockWord::LeafStackPointer);
+            self.assembler
+                .load(Width::Word64, stack_pointer, leaf_frame);
+            // What a leaf may ask where the code goes on.
+            self.assembler.store(Width::Word64, saved, stack_pointer);
+            self.has_left_the_activation_stack = true;
+        }
+    }
+
     /// Calls `leaf` through the shim with `arguments`, leaving its answer
     /// in the roles' `leaf_result`. Only the pinned roles survive it: the
     /// caller has flushed every value it caches in a scratch register.
     /// Clobbers the flags.
     ///
-    /// The leaf runs on the thread's stack, never on the activation stack
-    /// Rust reaches as memory of its own (`r[vm.machine.leaf-contract]`):
-    /// where machine code's calls push, the stack pointer goes to the
-    /// block's `LeafFrame`, aligned once at the entry (`fix_leaf_frame`),
-    /// and back after the call to where it stood, which waits in the
-    /// block's `LeafStackPointer`, so that no register is pinned for it: a
-    /// leaf never enters machine code, so no second leaf call overwrites
-    /// the word before the first restores it. Elsewhere it stands at
-    /// `LeafFrame` all along, and a stub's return address, which the call
-    /// takes the register of, waits in the block instead
-    /// (`begin_called_stub`). Every operand held in a register is copied to
-    /// the stack before any argument register is written, so an operand may
-    /// sit in any register, an argument register included; a block word is
-    /// read through the context register, which no argument overwrites.
+    /// The leaf runs on the thread's stack, never on the activation stack Rust
+    /// reaches as memory of its own (`r[vm.machine.leaf-contract]`): where
+    /// machine code's calls push, the stack pointer goes to the block's
+    /// `LeafFrame`, aligned once at the entry (`fix_leaf_frame`), and back
+    /// after the call to where it stood, which waits in the block's
+    /// `LeafStackPointer`, so that no register is pinned for it: a leaf never
+    /// enters machine code, so no second leaf call overwrites the word before
+    /// the first restores it. Once the code has left the activation stack for
+    /// good (`leave_the_activation_stack`), nothing of that is done. Elsewhere
+    /// it stands at `LeafFrame` all along, and a stub's return address, which
+    /// the call takes the register of, waits in the block instead
+    /// (`begin_called_stub`). Every operand held in a register is copied to the
+    /// stack before any argument register is written, so an operand may sit in
+    /// any register, an argument register included; a block word is read
+    /// through the context register, which no argument overwrites.
     ///
     /// # Panics
     ///
@@ -2719,13 +2743,14 @@ impl MacroAssembler {
         let saved_stack_pointer = self.block_word(BlockWord::LeafStackPointer);
         let kept_return_address = self.block_word(BlockWord::StubReturnAddress);
         let calls_push = self.abi.calls_push();
-        if calls_push {
+        let on_activation_stack = calls_push && !self.has_left_the_activation_stack;
+        if on_activation_stack {
             let leaf_frame = self.block_word(BlockWord::LeafFrame);
             self.assembler
                 .store(Width::Word64, saved_stack_pointer, stack_pointer);
             self.assembler
                 .load(Width::Word64, stack_pointer, leaf_frame);
-        } else if self.is_called_stub {
+        } else if !calls_push && self.is_called_stub {
             self.assembler.enter_called(kept_return_address);
         }
         let assignments = arguments.into_iter().zip(layout.places).zip(layout.copies);
@@ -2811,10 +2836,10 @@ impl MacroAssembler {
             .load(Width::Word64, roles.idiom_scratch, shim);
         self.annotate(Annotation::Leaf(Leaf::name_of(leaf)));
         self.assembler.call_register(roles.idiom_scratch);
-        if calls_push {
+        if on_activation_stack {
             self.assembler
                 .load(Width::Word64, stack_pointer, saved_stack_pointer);
-        } else if self.is_called_stub {
+        } else if !calls_push && self.is_called_stub {
             self.assembler.restore_return_address(kept_return_address);
         }
     }

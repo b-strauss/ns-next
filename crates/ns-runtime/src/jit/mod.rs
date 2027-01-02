@@ -2564,11 +2564,6 @@ pub(crate) struct JitState {
     /// frames that called it (`interpreted_calls`).
     #[cfg(ns_jit)]
     interpreted_callee: Option<interpreted_calls::InterpretedCallee>,
-    /// The word of the callee a row pushed that the refused call's return address
-    /// lies in until the exit stub has taken it, and where
-    /// (`interpreted_calls::RowCall`).
-    #[cfg(ns_jit)]
-    under_the_return_address: Option<(crate::heap::walk::StackPosition, u64)>,
     /// The unwind a row ended in that the code just left called
     /// (`operations`), until the run loop takes it up.
     #[cfg(ns_jit)]
@@ -2882,8 +2877,6 @@ impl JitState {
             refused_for_an_uncompiled_callee: false,
             #[cfg(ns_jit)]
             interpreted_callee: None,
-            #[cfg(ns_jit)]
-            under_the_return_address: None,
             #[cfg(ns_jit)]
             unwind: None,
             #[cfg(debug_assertions)]
@@ -4131,8 +4124,6 @@ impl JitState {
             refused_for_an_uncompiled_callee: false,
             #[cfg(ns_jit)]
             interpreted_callee: None,
-            #[cfg(ns_jit)]
-            under_the_return_address: None,
             #[cfg(ns_jit)]
             unwind: None,
             #[cfg(debug_assertions)]
@@ -11226,6 +11217,24 @@ mod leaf_stack {
     }
 }
 
+/// Writes over what lies below the stack pointer the code is entered with, or,
+/// where it `resumes`, goes on with (`Heap::overwrite_below_stack_pointer`).
+#[cfg(all(ns_jit, debug_assertions))]
+fn overwrite_below_entry(mutator: &mut Mutator<'_>, resumes: bool, block: &EntryBlock) {
+    use stubs::{BlockWord, SavedRegisters};
+
+    let abi = macro_assembler::Abi::host();
+    if !abi.calls_push() {
+        return;
+    }
+    let word = if resumes {
+        SavedRegisters::word_of(macro_assembler::Roles::of_abi(abi).stack_pointer.0)
+    } else {
+        BlockWord::EnteredStackPointer.index()
+    };
+    (mutator.heap).overwrite_below_stack_pointer(block.get(word));
+}
+
 /// Enters `zone`'s machine code at `stub`, the entry or the call stub,
 /// with `block`, and answers the kind of exit or return it left with, the
 /// counters the code kept added to the statistics.
@@ -11249,6 +11258,8 @@ fn enter_block(
         mutator.jit.verify_unlinked_asked();
         mutator.jit.verify_last_exit_served();
         mutator.jit.entries_in_progress += 1;
+        let resumes = (mutator.jit.zone.as_ref()).is_some_and(|zone| stub == zone.resume_stub);
+        overwrite_below_entry(mutator, resumes, block);
     }
     // The leaves the code calls: the counting copies while the profile
     // counts, so that a plain leaf tests nothing for it.

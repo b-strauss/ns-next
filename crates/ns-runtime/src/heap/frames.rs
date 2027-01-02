@@ -1045,18 +1045,32 @@ impl FrameStack {
         }
     }
 
+    /// `Heap::lay_past_the_top`. The word is committed, a part of the fault room
+    /// (`committed_ordinary_end`), for a frame no reserved push laid.
+    #[cfg(ns_jit)]
+    pub(super) fn lay_past_the_top(&mut self, word: u64) -> u64 {
+        self.reservation.set_suffix_word(self.top, word);
+        self.address_of(self.top)
+    }
+
     /// Writes a word that is no value over every word from position `start`
     /// on, as far as the fault room past it reaches, whatever the top
     /// (`Heap::overwrite_returned_frame`).
     #[cfg(all(ns_jit, debug_assertions))]
     pub(super) fn overwrite_past(&mut self, start: usize) {
+        self.overwrite(start, self.fault_room);
+    }
+
+    /// `overwrite_past` for the `count` words from position `start` on.
+    #[cfg(all(ns_jit, debug_assertions))]
+    pub(super) fn overwrite(&mut self, start: usize, count: usize) {
         // What machine code stored is judged first, and the sentinel, no
         // word of a frame, stands again afterwards.
         #[cfg(test)]
         let seated = self.seat_sentinel;
         #[cfg(test)]
         self.check_seat_sentinel();
-        let end = (start + self.fault_room).min(self.committed);
+        let end = (start + count).min(self.committed);
         self.lent_mut(end).window(start..end).fill(OVERWRITTEN);
         #[cfg(test)]
         if let Some(sentinel) = seated {

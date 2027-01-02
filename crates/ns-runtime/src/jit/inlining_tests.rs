@@ -3879,8 +3879,10 @@ fn the_home_of_a_materialized_block_goes_on_in_its_twin() {
 /// the blocks its code eliminated made: `probe:`'s copy, which `step:with:`'s
 /// copy called, traps, and `step:with:`'s frame, which goes on interpreted once
 /// `probe:` returns, finds its block made, one closure in its local and married
-/// to its frame. The answer is the interpreter's.
+/// to its frame. The answer is the interpreter's. The frames the exit writes end
+/// past where the code that left stood.
 // spec: vm.machine.eliminated-block-made-once
+// spec: vm.machine.no-frame-below-stack-pointer
 #[test]
 fn a_block_in_a_frame_below_an_exit_is_made_there() {
     let _leaving = UncompiledCalleesLeave::at_each_call();

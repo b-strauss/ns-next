@@ -1862,3 +1862,88 @@ crate::for_each_lowering! {
         }
     }
 }
+
+/// Calls of 80 arguments whose callee's frame is pushed above the caller's by a
+/// leaf: a block a row runs, one `valueWithArguments:` runs, and a method without
+/// machine code. What `NAMES` and `SUM` stand for `wide` writes.
+const WIDE: &str = indoc! {"
+    class Subject usingPlatform: platform vmMirror: theMirror = Object new (
+      | private vmMirror = theMirror. |
+    ) (
+      summed: list = (
+        ^vmMirror block: [NAMES | SUM] valueWithArguments: list ifFail: [0]
+      )
+
+      called: list = (
+        ^[NAMES | SUM] valueWithArguments: list
+      )
+
+      METHOD = (
+        ^SUM
+      )
+
+      sent: one = (
+        ^SEND
+      )
+
+      public runs: count = (
+        | sum ::= 0. index ::= 1. list |
+        [index <= count] whileTrue: [
+          list:: {LIST}.
+          sum:: sum + (summed: list) + ((called: list) * 3) + (sent: index).
+          index:: index + 1
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// `WIDE` with its 80 arguments, the first `index` and each one more, and a sum
+/// in which each counts by its place.
+fn wide() -> String {
+    let each = |written: &dyn Fn(usize) -> String, between: &str| {
+        (0..80).map(written).collect::<Vec<_>>().join(between)
+    };
+    WIDE.replace("NAMES", &each(&|place| format!(":part{place}"), " "))
+        .replace(
+            "SUM",
+            &each(&|place| format!("(part{place} * {place})"), " + "),
+        )
+        .replace("LIST", &each(&|place| format!("index + {place}"), ". "))
+        .replace(
+            "METHOD",
+            &each(&|place| format!("take{place}: part{place}"), " "),
+        )
+        .replace(
+            "SEND",
+            &each(&|place| format!("take{place}: one + {place}"), " "),
+        )
+}
+
+crate::for_each_lowering! {
+    /// Every word of a frame a leaf pushes above machine code is there when the
+    /// run loop runs it, whatever the operating system wrote below the stack
+    /// pointer until then, which a debug build's check does: what lies furthest
+    /// from the call is among the 80 arguments summed.
+    // spec: vm.machine.no-frame-below-stack-pointer
+    // spec: vm.machine.interpreted-callee
+    fn a_frame_pushed_above_machine_code_is_whole(lowering) {
+        let source = wide();
+        let mut interpreted = Subject::on_the_mirror(&source, lowering, false);
+        interpreted.interpreter.set_jit_enabled(false);
+        let expected = [3, 40].map(|count| interpreted.send("runs:", count).answer);
+        let method: String = (0..80).map(|place| format!("take{place}:")).collect();
+        for optimizes in [false, true] {
+            let mut subject = Subject::on_the_mirror(&source, lowering, optimizes);
+            body(&mut subject, &method).jit.refuse();
+            subject.warm("runs:", 3, expected[0]);
+            let ran = subject.send("runs:", 40);
+            assert_eq!(ran.answer, expected[1], "{optimizes}");
+            if !a_stress_mode_is_on() && lowering == Lowering::Optimized {
+                let rows = ran.after.operations_pushed - ran.before.operations_pushed;
+                let calls = ran.after.interpreted_calls - ran.before.interpreted_calls;
+                assert!(rows >= 40 && calls >= 80 + rows, "{optimizes}: {rows} {calls}");
+            }
+        }
+    }
+}

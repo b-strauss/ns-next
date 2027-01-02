@@ -17650,20 +17650,21 @@ operation from compiled code with the frames where they are (`JRT_ENTRY`,
 - **A row that runs a block or sends a message** (`MachineCall::Pushing`):
   `blockValue:` and its kin, `block:valueWithArguments:` and `message:sendTo:`.
   It reads no frame, so none is held while it is decided. The activation it
-  answers is pushed above the compiled frames as a callee without machine code is
-  ("The interpreter runs above standing frames"; `interpreted_calls::RowCall`),
-  on the call's slots or past them, and returns into the code that called the
-  row. Where calls push, the return address lies in the word past the slots,
-  which is the activation's too: the exit stub takes the address first, and the
-  activation has its word afterwards (`interpreted_calls::has_pushed`). A block
+  answers is pushed above the compiled frames as a callee without machine code
+  is ("The interpreter runs above standing frames";
+  `interpreted_calls::RowCall`), on the call's slots or past them, and returns
+  into the code that called the row. Where calls push, the code stood at the
+  word past the slots, which is the activation's now, with the call's return
+  address in it: it goes on past the activation instead, and the exit stub takes
+  the address from there ("The return addresses lie in the frames"). A block
   that fails, returns from its home or is unwound through does so as any callee.
   `message:sendTo:` decides its send by the lookup of a public one and takes an
   activation to push, or a value a leaf machine code calls answers
   (`message::decide_for_machine_code`). For every other send it says, before
   anything is changed, that the interpreter runs it: the message may name a
-  method that is itself a row, one the run loop alone may run among them. So does
-  each of these rows near the depth limit, whose errors are the interpreter's to
-  raise (`a_row_that_pushes_returns_into_its_caller`,
+  method that is itself a row, one the run loop alone may run among them. So
+  does each of these rows near the depth limit, whose errors are the
+  interpreter's to raise (`a_row_that_pushes_returns_into_its_caller`,
   `rows_that_push_stand_as_deep_as_any_call`).
 - **A row the run loop runs** (`MachineCall::ByTheLoop`): the bulk forward, the
   MirrorBuilder's check and the install's three rows, `garbageCollect:` and
@@ -18538,62 +18539,56 @@ the baseline JIT's foundation moved" that of the first two.
   4).
 - **The macro assembler** (`jit/macro_assembler.rs`) assembles through
   `Encoding`, one type over both encoders, which the `Abi` chooses
-  (`Abi::Windows64`, `Abi::SystemV`, `Abi::Aapcs64`; `Abi::host()` the
-  build's), so the idioms, the templates and the stubs are written once.
-  It decides which machine
-  register plays which role (`Roles`), the same under both x64
-  conventions, since the pinned ones are registers both have a callee
-  preserve, and under AAPCS64 mapped one to one from x64's ("Fixed
-  registers and the calling convention" below). On x64 `rbx` is the
-  address of the frame's register 0, `r14` the entry
-  block, `r15` the object space's base, `r11` the idioms' own scratch,
-  `rax` a leaf's answer, and nine scratch registers for the templates;
-  the sends' and the stubs' registers are roles of their own -- the
-  argument placement's six, the cell's address, the compared guard, the
-  level, the key, the entry, the callee's receiver and class, the
-  megamorphic stub's rule and hash, the accessor stubs' field, the depth
-  count, the prologue's frame end and stack end, the debug poison, the
-  return address a walk hands over, and the stack pointer itself
-  -- each documented with what it holds and across which idioms. **No
-  file under `jit/` but `macro_assembler.rs` names an architecture's
-  register or its encoder** (`x64`, `aarch64`) outside a test module: a
-  template, a send or a stub is written against the idioms and the
-  roles, never against an encoder, so that an architecture adds an
-  encoder, an arm of `Roles::of_abi`, its convention's facts on `Abi` and
-  nothing above them (decided with the user on 2026-10-29: the split is
-  held by a source scan, `crates/ns-runtime/tests/jit_architecture_split.rs`,
-  rather than a crate of its own). On x64 two registers play no role, `r13`
-  and `rbp`: preserved by both conventions and saved by the entry stub,
-  they are the free registers a value survives a leaf call in, `r13`
-  left for road step 9's register allocation ("The register cache"
-  below); and a leaf call keeps machine code's stack pointer in block word
-  `LeafStackPointer` (14) instead. Its idioms are the only way a
-  template touches a frame, the block, a leaf, a poll or an exit: load and
-  store a frame register, load the receiver, load an immediate word, call
-  a leaf (on the thread's stack, at the place the entry aligned once),
-  exit, exit on a condition,
-  poll, and count a back edge for the tests. In a debug build a frame
-  register's load refuses a dead register's poison word as the
-  interpreter's read does, by an exit of its own (`ExitKind::DeadRegister`,
-  the register's index in block word `ExitRegister`, 30), after which Rust
-  panics with `heap.rs`'s message for it. For a listing of the code
-  ([developer-tool.md](developer-tool.md), "Stage 2: printing code") it
-  records, when asked (`set_annotating`, set from
-  `CompileSettings::annotate`), what each call or jump out of the body
-  reaches -- `call_leaf` the leaf, an exit's jump the exit's kind and
-  program counter, a send's call its cell's site, the polymorphic stub's
-  load, the cut and dispatching stubs, a decided callee's call and the
-  twin transfer as their targets (`annotate`) -- and where code out of
-  the straight line starts (`mark_out_of_line`), as labels bound at the
-  next instruction, which emit no byte: a body compiled annotated has
-  every byte of the body compiled without
-  (`annotating_changes_no_byte`, over every body of the core library
-  and the goldens under all three conventions), and a compile not asked
-  records nothing. `finish_annotated` turns the labels into offsets and
-  answers `instructions_end`, bound before the data words' alignment, so
-  that a listing's `code_end` is the end of the last instruction and no
-  padding is decoded as code; the baseline compiler and the optimizing
-  emitter add the positions of the instructions they lower.
+  (`Abi::Windows64`, `Abi::SystemV`, `Abi::Aapcs64`; `Abi::host()` the build's),
+  so the idioms, the templates and the stubs are written once. It decides which
+  machine register plays which role (`Roles`), the same under both x64
+  conventions, since the pinned ones are registers both have a callee preserve,
+  and under AAPCS64 mapped one to one from x64's ("Fixed registers and the
+  calling convention" below). On x64 `rbx` is the address of the frame's
+  register 0, `r14` the entry block, `r15` the object space's base, `r11` the
+  idioms' own scratch, `rax` a leaf's answer, and nine scratch registers for the
+  templates; the sends' and the stubs' registers are roles of their own -- the
+  argument placement's six, the cell's address, the compared guard, the level,
+  the key, the entry, the callee's receiver and class, the megamorphic stub's
+  rule and hash, the accessor stubs' field, the depth count, the prologue's
+  frame end and stack end, the debug poison, the return address a walk hands
+  over, and the stack pointer itself -- each documented with what it holds and
+  across which idioms. **No file under `jit/` but `macro_assembler.rs` names an
+  architecture's register or its encoder** (`x64`, `aarch64`) outside a test
+  module: a template, a send or a stub is written against the idioms and the
+  roles, never against an encoder, so that an architecture adds an encoder, an
+  arm of `Roles::of_abi`, its convention's facts on `Abi` and nothing above them
+  (decided with the user on 2026-10-29: the split is held by a source scan,
+  `crates/ns-runtime/tests/jit_architecture_split.rs`, rather than a crate of
+  its own). On x64 two registers play no role, `r13` and `rbp`: preserved by
+  both conventions and saved by the entry stub, they are the free registers a
+  value survives a leaf call in, `r13` left for road step 9's register
+  allocation ("The register cache" below); and a leaf call keeps machine code's
+  stack pointer in block word `LeafStackPointer` (14) instead, from which a leaf
+  that pushed a frame has the code go on elsewhere. Its idioms are the only way
+  a template touches a frame, the block, a leaf, a poll or an exit: load and
+  store a frame register, load the receiver, load an immediate word, call a leaf
+  (on the thread's stack, at the place the entry aligned once), exit, exit on a
+  condition, poll, and count a back edge for the tests. In a debug build a frame
+  register's load refuses a dead register's poison word as the interpreter's
+  read does, by an exit of its own (`ExitKind::DeadRegister`, the register's
+  index in block word `ExitRegister`, 30), after which Rust panics with
+  `heap.rs`'s message for it. For a listing of the code
+  ([developer-tool.md](developer-tool.md), "Stage 2: printing code") it records,
+  when asked (`set_annotating`, set from `CompileSettings::annotate`), what each
+  call or jump out of the body reaches -- `call_leaf` the leaf, an exit's jump
+  the exit's kind and program counter, a send's call its cell's site, the
+  polymorphic stub's load, the cut and dispatching stubs, a decided callee's
+  call and the twin transfer as their targets (`annotate`) -- and where code out
+  of the straight line starts (`mark_out_of_line`), as labels bound at the next
+  instruction, which emit no byte: a body compiled annotated has every byte of
+  the body compiled without (`annotating_changes_no_byte`, over every body of
+  the core library and the goldens under all three conventions), and a compile
+  not asked records nothing. `finish_annotated` turns the labels into offsets
+  and answers `instructions_end`, bound before the data words' alignment, so
+  that a listing's `code_end` is the end of the last instruction and no padding
+  is decoded as code; the baseline compiler and the optimizing emitter add the
+  positions of the instructions they lower.
 - **The stubs** (`jit/stubs.rs`), at the zone's base: the entry stub saves
   every general-purpose register either x64 convention has its callee
   preserve, and under AAPCS64 `x19` to `x29` (`Abi::callee_saved`),
@@ -20062,6 +20057,25 @@ frames" says, decision 3.
   debug build writes over everything from the returned frame's word to the
   fault room's end before anything is read, compares the note with the header
   at every exit, and traps in machine code before a reified frame returns.
+- **No frame that is read again lies below the stack pointer**
+  (`r[vm.machine.no-frame-below-stack-pointer]`). Two kinds are written by a
+  leaf and not by the code that stands there: a callee pushed for the
+  interpreter above its compiled caller, and the frames an exit rebuilds, which
+  may end past the extent (`FrameLayout::rebuilt`). From the leaf's answer to
+  the load of the thread's stack some instructions of machine code run, and at
+  each an exception may come. So the exit stub leaves the activation stack
+  before its first leaf and for good
+  (`MacroAssembler::leave_the_activation_stack`), which saves each later leaf
+  its two moves of the stack pointer as well. A row's push is made earlier, by
+  `Leaf::Operation` while the row's call is under way, and the code it returns
+  to reads the call's return address where the stack pointer stands. There the
+  leaf has the code go on past the pushed frame: it writes the address into the
+  first word past the stack's top and that word's address into the block's
+  `LeafStackPointer`, from which the leaf's call loads the stack pointer
+  (`RowCall::push`, `Heap::lay_past_the_top`). That word lies in the fault room.
+  A debug build writes over the 512 words below the stack pointer before every
+  entry and after every leaf, as an exception at the next instruction could
+  (`Heap::overwrite_below_stack_pointer`).
 - **The run loop's frame.** A frame the run loop pushed has the whole header,
   and optimized code that goes on in it keeps the words it uses and no other. So
   the run loop takes the header before it enters (`Heap::take_over`,
@@ -20191,10 +20205,10 @@ frames" says, decision 3.
   prologue compares with lies that much below the committed end, so that the
   room is there at every depth. Only past a push into the reserve, near the
   reservation's end, may it be missing, and there the entry is refused.
-- **The exit stub stands on the thread's stack** from its first leaf on
-  and returns to the run loop as the entry was made. No Rust frame lies
-  between the entry and the compiled frames except a leaf call's, which
-  has returned before any exit.
+- **The exit stub stands on the thread's stack** from before its first leaf on
+  and returns to the run loop as the entry was made. No Rust frame lies between
+  the entry and the compiled frames except a leaf call's, which has returned
+  before any exit.
 - **A panic never unwinds through machine code**: a leaf returns its
   failure as a value, and a panic in one aborts.
 

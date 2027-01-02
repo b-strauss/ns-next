@@ -30,6 +30,7 @@ use crate::trace_events::{DeclinedStub, ProfileKind};
 
 use super::held::{self, AboveStanding};
 use super::leaves::{InitializerDecision, PlacedArguments, decide_initializer, unrecorded_send};
+use super::macro_assembler::Abi;
 use super::materialize::{entry_registers, return_address_of};
 use super::standing::EnteredBy;
 use super::stubs::{BlockWord, ExitKind};
@@ -554,10 +555,11 @@ impl<'call> RowCall<'call> {
     }
 
     /// Pushes the activation `step` is, the row's answer to `arguments`, and says
-    /// whether it did. Where a call pushes its return address, that lies in the
-    /// word past the call's slots, which the frame pushed here takes: it stays
-    /// there until the exit stub has taken it, and the frame's word is kept
-    /// aside, where no collection comes between (`has_pushed`).
+    /// whether it did. Where a call pushes its return address, the code would go
+    /// on standing at that word, past the call's slots, which the frame pushed
+    /// here takes, with the rest of the frame below. So it goes on past the
+    /// frame instead, the return address in the next word, where the exit stub
+    /// takes it from (`r[vm.machine.no-frame-below-stack-pointer]`).
     pub(super) fn push<'gc>(
         &self,
         mutator: &mut Mutator<'gc>,
@@ -566,29 +568,28 @@ impl<'call> RowCall<'call> {
     ) -> bool {
         let RowCall(refused) = self;
         let pushed = refused.push(mutator, arguments, step, FoundBy::ARow);
-        if pushed {
-            let position = (refused.slots).register(u32::from(refused.call.argument_count));
-            let word = (mutator.heap).exchange_stack_word(position, refused.return_address);
-            mutator.jit.under_the_return_address = Some((position, word));
+        if pushed && Abi::host().calls_push() {
+            let stands_at = mutator.heap.lay_past_the_top(refused.return_address);
+            let word = BlockWord::LeafStackPointer.index();
+            mutator.jit.block.set(word, stands_at);
         }
         pushed
     }
 }
 
 /// Whether a row pushed an activation for which the code has still to leave.
-pub(super) fn waits_for_its_word(mutator: &Mutator<'_>) -> bool {
-    mutator.jit.under_the_return_address.is_some()
+pub(super) fn has_pushed(mutator: &Mutator<'_>) -> bool {
+    mutator.jit.interpreted_callee.is_some()
 }
 
 /// Whether the call just refused is that of a row that pushed an activation:
 /// then the exit is of kind `ExitKind::CallInterpreted`, and nothing else of it
-/// is left to do once the frame has the word the return address lay in.
+/// is left to do.
 #[inline(always)]
-pub(super) fn has_pushed(mutator: &mut Mutator<'_>) -> bool {
-    let Some((position, word)) = mutator.jit.under_the_return_address.take() else {
+pub(super) fn leaves_for_the_pushed(mutator: &mut Mutator<'_>) -> bool {
+    if !has_pushed(mutator) {
         return false;
-    };
-    mutator.heap.exchange_stack_word(position, word);
+    }
     let kind = BlockWord::ExitKind.index();
     mutator
         .jit
