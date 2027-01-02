@@ -7890,8 +7890,10 @@ pub(crate) const RECOMPILEE_SEARCH_LENGTH: usize = 10;
 /// Run by the run loop after the exit a run-out takes, which writes the
 /// frame that left alone: the walk reads those below where they stand, each
 /// as it comes to it, in baseline and in optimized code alike
-/// (`held::make_sender_readable`). A scope a standing frame inlined ends it, as
-/// one an exit rebuilt does.
+/// (`held::make_sender_readable`). A scope a standing frame inlined ends it,
+/// whether its copy is installed still or was given up: the next version of
+/// that copy inlines the scope again. One an exit rebuilt ends it only while
+/// the copy is installed (`inlined_into_a_copy_below`).
 #[cfg(ns_jit)]
 pub(crate) fn find_recompilee<'gc>(
     mutator: &mut Mutator<'gc>,
@@ -7908,11 +7910,13 @@ pub(crate) fn find_recompilee<'gc>(
         if distance > RECOMPILEE_SEARCH_LENGTH {
             return (current, RecompileWalkEnd::SearchLength);
         }
-        // A frame whose body a copy below it inlined -- a scope of a copy's
-        // frame, standing or rebuilt by an exit, now or earlier, or a frame
-        // its caller's baseline code pushed while that caller has its copy --
-        // would have a copy of its own that the copy below never enters: the
-        // walk stops, as Strongtalk stops at a compiled frame.
+        // A frame whose body a copy below it inlined -- a scope an exit
+        // rebuilt, now or earlier, or a frame its caller's baseline code
+        // pushed while that caller has its copy -- would have a copy of its
+        // own that the copy below never enters: the walk stops, as Strongtalk
+        // stops at a compiled frame. So it does at a scope of a standing
+        // frame, whose copy may have been given up since: the next version
+        // inlines the scope again.
         let inlined = next.compiled().is_some_and(|name| !name.is_own());
         if inlined || inlined_into_a_copy_below(mutator, next) {
             return (current, RecompileWalkEnd::InlinedIntoACopyBelow);
@@ -7998,8 +8002,8 @@ enum Step {
 ///
 /// Whether a home runs below is read off its object, and the home itself is
 /// looked for among the scopes the walk may go to, as Strongtalk's
-/// `parentOfBlock` does, so that one far down the stack has nothing between
-/// read.
+/// `parentOfBlock` does, so that no more than `RECOMPILEE_SEARCH_LENGTH`
+/// frames are read for one far down the stack.
 #[cfg(ns_jit)]
 fn step_up<'gc>(
     mutator: &mut Mutator<'gc>,
@@ -8066,8 +8070,11 @@ struct Recompilable {
 }
 
 /// What a compile of `scope`'s body would be made of, if a request
-/// for it would compile one: a frame whose body has baseline code here --
-/// beside which optimized code is installed -- no top-level activation,
+/// for it would compile one: a frame whose body has no breakpoint in it,
+/// past which a copy would run, so that `optimize` would put the request
+/// off -- the frame the walk came from is asked for instead --, which has
+/// baseline code here, beside which optimized code is installed, is no
+/// top-level activation,
 /// which machine code never runs, whose pair -- its key's row, or the
 /// body's one uncustomized copy, as the request would name it -- is
 /// neither refused nor has its copy, and which is entered often enough
@@ -8108,6 +8115,9 @@ fn recompilable<'gc>(
         return None;
     }
     let code = scope.code(heap);
+    if code.has_patches() {
+        return None;
+    }
     let body = mutator.jit.installed(&code)?;
     let customized = code.kind == crate::bytecode::CodeKind::Method && body.method.is_some();
     let feedback_base = body.feedback_base;
@@ -8267,8 +8277,8 @@ fn inlines<'gc>(
 
 /// Requests the optimization of `recompilee`'s body, the frame the walk
 /// from `triggering`, whose budget ran out, answered (`find_recompilee`),
-/// for the key read off its header, as `budget_spent` decided it for the
-/// triggering frame (`optimization_due`): the copy for its key, or the
+/// for the key its receiver and its class give (`frame_of`), as
+/// `budget_spent` decided it for the triggering frame (`optimization_due`): the copy for its key, or the
 /// body's one uncustomized copy. The triggering frame's own request when
 /// the walk went nowhere, its budget parked by the run-out; otherwise the
 /// recompilee's budget is parked for its request as a run-out parks it,
@@ -11604,8 +11614,8 @@ fn resumption_after_exit(
             mutator.heap.refuse_dead_register(frame, register)
         }
         // The budget leaf found an optimization due: the walk from the
-        // frame that ran its budget out decides which frame's, among the
-        // activations the exit left, and the frame goes on interpreted,
+        // frame that ran its budget out decides which frame's, among it and
+        // those that stand below it, and the frame goes on interpreted,
         // until its next backward jump or return enters machine code
         // again. Counted against no exit budget, above.
         MachineExit::BudgetSpent { program_counter } => {

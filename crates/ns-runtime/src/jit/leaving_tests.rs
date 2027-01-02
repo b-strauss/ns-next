@@ -18,6 +18,10 @@ use crate::interpreter::inline_cache::MethodSide;
 use crate::interpreter::{Mutator, method_code};
 use crate::jit::optimizing::graph::OwnClass;
 use crate::mixin::MethodEntry;
+use crate::trace_events::{
+    Printing, RecompileWalkEnd, TraceCategories, TraceCategory, TraceEvent, TraceEventKind,
+    TraceFilter, TraceSettings, TraceSink,
+};
 use crate::{Lowering, Symbol};
 
 /// `nested:kind:` stands several times in recursion, across a call too heavy
@@ -3384,10 +3388,11 @@ crate::for_each_lowering! {
 /// `take:at:`, as often as `turns` says: never for `few:`, and for `many:` and
 /// `manyTaken:` often enough that a budget runs out, the block's, whose home
 /// `many:` is, or that of `take:at:`, whose argument's home `manyTaken:` is.
-/// Each answers 0.
+/// `manyNear:` calls `near` there again and again, the home of a block whose
+/// budget runs out two frames above it. Each answers 0.
 const A_HOME_BELOW_A_RECURSION: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
-      | turns ::= 0. takes ::= false. |
+      | turns ::= 0. takes ::= false. nearby ::= false. |
     ) (
       take: block at: index = (
         index < 0 ifTrue: [^block value: index].
@@ -3412,6 +3417,19 @@ const A_HOME_BELOW_A_RECURSION: &str = indoc! {"
         ^sum
       )
 
+      near = (
+        ^self spin: [:value | (value * 3) - (value * 2) - value]
+      )
+
+      callNear = (
+        | index ::= 0. sum ::= 0. |
+        [index < 60] whileTrue: [
+          sum:: sum + self near.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+
       next: depth with: block = (
         | last |
         last:: ((depth max: 1) max: (depth max: 2)) max: ((depth max: 3) max: (depth max: 4)).
@@ -3421,7 +3439,10 @@ const A_HOME_BELOW_A_RECURSION: &str = indoc! {"
       )
 
       down: depth with: block = (
-        depth = 0 ifTrue: [^takes ifTrue: [self spinTaken: block] ifFalse: [self spin: block]].
+        depth = 0 ifTrue: [
+          nearby ifTrue: [^self callNear].
+          ^takes ifTrue: [self spinTaken: block] ifFalse: [self spin: block]
+        ].
         ^self next: depth with: block
       )
 
@@ -3440,33 +3461,83 @@ const A_HOME_BELOW_A_RECURSION: &str = indoc! {"
         takes:: true.
         ^self down: depth with: [:value | value]
       )
+
+      public manyNear: depth = (
+        turns:: 100.
+        nearby:: true.
+        ^self down: depth with: [:value | value]
+      )
     ) : ()
 "};
 
+/// The requests a run made of the optimizing tier: each the body asked for, the
+/// one whose budget ran out and why the walk between them ended.
+#[derive(Clone, Default)]
+struct Requests(Rc<std::cell::RefCell<Vec<(String, String, RecompileWalkEnd)>>>);
+
+impl TraceSink for Requests {
+    fn event(&mut self, event: &TraceEvent) {
+        if let TraceEventKind::OptimizationRequested {
+            spent_by, walk_end, ..
+        } = &event.kind
+        {
+            let asked = event.body.as_ref().expect("a request is for a body");
+            let request = (asked.name.clone(), spent_by.name.clone(), *walk_end);
+            self.0.borrow_mut().push(request);
+        }
+    }
+}
+
 crate::for_each_lowering! {
     /// What the walk for the recompilee costs does not grow with what stands
-    /// between the frame whose budget ran out and the home of its block, or of
-    /// a block it was handed: a home is looked for among the next ten frames
-    /// alone, so that a run-out takes as many steps down the frames below with
-    /// its home five thousand calls down as with it twenty down.
+    /// below the frame whose budget ran out: a home is looked for among the
+    /// next ten frames alone, a block's and that of a block a method was
+    /// handed, and a walk that finds one near goes no further down than that. A
+    /// run-out takes as many steps down the frames below at five thousand of
+    /// them as at twenty, and the walk ends for the same reason.
     // spec: vm.machine.standing-frames
-    fn a_run_out_reads_no_frame_between_it_and_a_home_far_below(lowering) {
-        for selector in ["many:", "manyTaken:"] {
+    fn a_run_out_reads_ten_frames_at_most_for_a_home_far_below(lowering) {
+        for selector in ["many:", "manyTaken:", "manyNear:"] {
             let [shallow, deep] = [20, 5_000].map(|depth| {
                 let mut subject = Subject::new(A_HOME_BELOW_A_RECURSION, lowering, true);
                 subject.warm("few:", 20, 0);
                 subject.interpreter.set_stress(StressMode::OptimizeEarly, false);
                 subject.interpreter.set_optimization_budget(5_000);
-                let before = subject.interpreter.jit_statistics().budget_exits;
+                let requests = Requests::default();
+                subject.interpreter.set_trace(
+                    TraceSettings {
+                        categories: TraceCategories::default().with(TraceCategory::Optimize),
+                        filter: TraceFilter::everything(),
+                        printing: Printing::default(),
+                        print_filter: TraceFilter::everything(),
+                        describe_bodies: false,
+                    },
+                    Box::new(requests.clone()),
+                );
                 let (steps, _) = steps(&mut subject, selector, depth, 0);
-                let exits = subject.interpreter.jit_statistics().budget_exits - before;
-                (steps, exits)
+                (steps, requests.0.take())
             });
             if a_stress_mode_is_on() || lowering == Lowering::Reference {
                 continue;
             }
-            assert!(deep.1 >= 1, "{selector}: {deep:?}");
             assert_eq!(deep, shallow, "{selector}");
+            let asked = |body: &str, spent_by: &str, ends: &[RecompileWalkEnd]| {
+                deep.1.iter().any(|(asked, spent, walk_end)| {
+                    asked == body && spent == spent_by && (ends.is_empty() || ends.contains(walk_end))
+                })
+            };
+            let found = match selector {
+                "many:" => {
+                    let block = "[] in Subject>>many:";
+                    asked(block, block, &[RecompileWalkEnd::NoFramesBetween])
+                }
+                "manyTaken:" => {
+                    let taking = "Subject>>take:at:";
+                    asked(taking, taking, &[RecompileWalkEnd::NoFramesBetween])
+                }
+                _ => asked("Subject>>near", "[] in Subject>>near", &[]),
+            };
+            assert!(found, "{selector}: {deep:?}");
         }
     }
 }

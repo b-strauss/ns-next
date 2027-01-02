@@ -13674,8 +13674,8 @@ parks the row at `i64::MAX` and answers whether an optimization is due
 budget it arms afresh; it compiles nothing. When one is due the code
 takes the exit `ExitKind::BudgetSpent`, counted against no exit budget,
 at the instruction the spend comes before -- the body's first at the
-prologue, the loop's head at a back jump -- and the run loop, where
-every frame the exit left is an activation, walks up the stack for the
+prologue, the loop's head at a back jump -- and the run loop, above the
+frames that stand below the one that left, walks up the stack for the
 frame to request (`jit::find_recompilee`, "Inlining", "The recompilee
 walk" below), records its request and requests a safepoint, the frame going
 on interpreted. Under the stress mode `OPTIMIZE_EARLY`, whose budgets are armed
@@ -15221,8 +15221,11 @@ it would go to could be optimized and the plan a compile of it would
 make inlines the body of the frame it comes from (`inlines`, the very
 tree and plan the compile takes). It stops at a body whose copy below
 inlines it (`inlined_into_a_copy_below`), at a top-level activation, a
-pair refused or with its copy installed, and a sender that has spent
-less than `LEAST_BUDGET_SHARE` of its budget (`recompilable`). **It
+body with a breakpoint in it, a pair refused or with its copy installed,
+and a sender that has spent less than `LEAST_BUDGET_SHARE` of its budget
+(`recompilable`). A copy would run past the breakpoint, so that the request
+would be put off: the frame below is asked for instead, and a block whose home
+holds a breakpoint gets its copy. **It
 goes from a block up to its home only when the home is called often**
 (`called_repeatedly`): the home has no backward jump of its own and
 has been called at least `LEAST_HOME_CALLS`, 4, times since its budget
@@ -15246,16 +15249,18 @@ walk reads each one below as it comes to it, in baseline and in optimized code
 alike (`held::make_sender_readable`), a step a frame. So it goes past a loop
 method that runs in its own copy to the home whose block that copy calls: the
 home is asked for though `to:do:` had its copy long before. A scope that a
-standing frame inlined ends the walk as one an exit rebuilt does, and so does a
-frame whose own copy is installed. A key is read off a scope whose receiver the
+standing frame inlined ends the walk, also where that frame's copy was given up
+since: the copy's next version inlines the scope again. One that an exit rebuilt
+ends it only while the copy is installed. A frame whose own copy is installed
+ends it too. A key is read off a scope whose receiver the
 code made no object of, a double or a block, by the class that one would have
 (`ScopeCursor::receiver_dispatch_id`).
 
 **A run-out costs the same however deep the program stands.** Whether a home
 runs below is read off its object alone, and the home itself is looked for
 among the next ten frames, as Strongtalk's `parentOfBlock` looks for it, so
-that nothing is read on the way to one further down, where the walk ends
-(`a_run_out_reads_no_frame_between_it_and_a_home_far_below`).
+that no more than those ten are read for one further down, where the walk ends
+(`a_run_out_reads_ten_frames_at_most_for_a_home_far_below`).
 
 **Every installed copy is young.** The walk stops at a caller whose key
 has its copy, Strongtalk's stop at young optimized code
@@ -17421,7 +17426,8 @@ returns by has it forgotten first (`held::forget_what_was_read`).
 | a debugger's step (`debugger/stepping.rs`) | the scopes between the topmost and the one the step is taken in, and those a block nests in |
 | the last unhandled stack, an overrun of the depth limit's reserve | every scope |
 | what stands above the reserve's frame (`held::scope_above`) | the scopes of its stretch |
-| the search for the body to compile, and for a copy to switch into | the headers of baseline callers, up to the first frame of optimized code (`make_baseline_callers_readable`) |
+| the search for the body to compile (`jit::find_recompilee`) | the scopes it goes over, ten frames up and ten below each (`make_sender_readable`): code, program counter, class, the receiver's guard and the blocks among the arguments |
+| the search for a copy to switch into | the headers of baseline callers, up to the first frame of optimized code (`make_baseline_callers_readable`) |
 | the unwinder (`held::uncover`) | code, marker and record of each frame it passes |
 | an install, a bulk forward (`held::keep_classes`) | every scope, for the classes of the inlined ones |
 

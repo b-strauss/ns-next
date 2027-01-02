@@ -1087,6 +1087,78 @@ fn a_home_is_found_below_a_loop_method_in_optimized_code() {
     assert!(asked_from_above(&requests, "Test>>second:"), "{requests:?}");
 }
 
+/// A home with a breakpoint in it is not asked for, since no copy of it would
+/// stop there: the walk ends below it, and the block that ran its budget out
+/// gets its copy at once. The breakpoint stands on a statement no call reaches.
+// spec: vm.machine.standing-frames
+#[test]
+fn a_home_with_a_breakpoint_leaves_its_block_its_copy() {
+    let source = indoc! {"
+        class Test = Object new () (
+          each: block upTo: count = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < count] whileTrue: [
+              sum:: sum + (block value: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          home: count = (
+            count < 0 ifTrue: [^0].
+            ^self each: [:value | (value * 3) + (value * 5) - (value * 7)] upTo: count
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 400] whileTrue: [
+              sum:: sum + (self home: 30).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "};
+    let mut remote: Option<DebugRemote> = None;
+    let events = traced_spending(source, &[TraceCategory::Optimize], |interpreter| {
+        interpreter.set_optimization_budget(5_000);
+        let attached = attach_unattended(interpreter);
+        let offset = source.find("^0].").expect("the statement no call reaches");
+        attached.send(Command::SetBreakpoints {
+            module: ModuleName::named("Test"),
+            breakpoints: vec![LineBreakpoint::at_offset(
+                u32::try_from(offset).expect("a small source"),
+            )],
+        });
+        remote = Some(attached);
+    });
+    drop(remote);
+    #[cfg(debug_assertions)]
+    if StressMode::any_is_on_in_environment() {
+        return;
+    }
+    let home = about(&events, "Test>>home:");
+    assert!(
+        !(home.iter()).any(|event| matches!(
+            &event.kind,
+            TraceEventKind::OptimizationRequested { spent_by, .. }
+                if spent_by.name != "Test>>home:"
+        )),
+        "{events:?}"
+    );
+    let block = about(&events, "[] in Test>>home:");
+    assert!(
+        (block.iter()).any(|event| matches!(event.kind, TraceEventKind::Optimized { .. })),
+        "{events:?}"
+    );
+}
+
 /// The caller of two loops in one another is found: `table:` hands
 /// `each:upTo:` a block that hands it another, whose run-out goes up past
 /// `each:`, standing in its copy, to `table:`, and on to `run`, whose plan
@@ -1187,6 +1259,116 @@ fn the_walk_ends_at_a_scope_a_standing_frame_inlined() {
         "{requests:?}"
     );
     assert!(!asked_from_above(&requests, "Test>>apply:"), "{requests:?}");
+}
+
+/// A scope inlined by a copy that was given up while its frame stands ends the
+/// walk too: `turn:`'s next version inlines `apply:` again. The last receiver's
+/// own `weigh:` hands `turn:` a `Float`, at which its copy traps twice at one
+/// site above the frame that stands in it, and then runs its budget out in a
+/// loop.
+// spec: vm.machine.standing-frames
+#[test]
+fn the_walk_ends_at_a_scope_inlined_by_a_copy_given_up() {
+    let source = indoc! {"
+        class Test = Object new (
+          |
+            receivers = Array new: 5.
+          |
+        ) (
+          class Base = Object new () (
+            public weigh: value = (
+              ^value + 1
+            )
+          )
+          class S1 = Base new () ()
+          class S2 = Base new () ()
+          class S3 = Base new () ()
+          class S4 = Base new () ()
+          class S5 = Base new () ()
+          class Last = Base new () (
+            public weigh: value = (
+              |
+                sum ::= 0.
+                index ::= 0.
+              |
+              wear.
+              [index < 3000] whileTrue: [
+                sum:: sum + index.
+                index:: index + 1.
+              ].
+              ^sum
+            )
+          )
+
+          apply: value = (
+            ^((receivers at: (value \\\\ 5) + 1) weigh: value) + value
+          )
+
+          turn: count = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < count] whileTrue: [
+              sum:: sum + (self apply: index).
+              index:: index + 1.
+            ].
+            ^sum
+          )
+
+          wear = (
+            1 to: 6 do: [:each | self turn: -0.5].
+          )
+
+          public run = (
+            |
+              sum ::= 0.
+            |
+            receivers at: 1 put: S1 new.
+            receivers at: 2 put: S2 new.
+            receivers at: 3 put: S3 new.
+            receivers at: 4 put: S4 new.
+            receivers at: 5 put: S5 new.
+            sum:: (self turn: 4000) + (self turn: 4000).
+            receivers at: 1 put: Last new.
+            ^sum + (self turn: 1)
+          )
+        )
+    "};
+    let categories = [TraceCategory::Optimize, TraceCategory::Deoptimize];
+    let events = traced_spending(source, &categories, |interpreter| {
+        interpreter.set_optimization_budget(5_000);
+    });
+    #[cfg(debug_assertions)]
+    if StressMode::any_is_on_in_environment() {
+        return;
+    }
+    let of_turn = |event: &TraceEvent| {
+        let body = event.body.as_ref();
+        body.is_some_and(|body| body.name == "Test>>turn:")
+    };
+    let given_up = (events.iter())
+        .position(|event| of_turn(event) && matches!(event.kind, TraceEventKind::Retired { .. }))
+        .unwrap_or_else(|| panic!("the copy is given up: {events:?}"));
+    let asked = (events.iter())
+        .position(|event| {
+            let body = event.body.as_ref();
+            body.is_some_and(|body| body.name == "Test/Last>>weigh:")
+                && matches!(
+                    event.kind,
+                    TraceEventKind::OptimizationRequested {
+                        walk_end: RecompileWalkEnd::InlinedIntoACopyBelow,
+                        ..
+                    }
+                )
+        })
+        .unwrap_or_else(|| panic!("the walk ends at `apply:`: {events:?}"));
+    assert!(given_up < asked, "{events:?}");
+    assert!(
+        !(events[given_up..asked].iter())
+            .any(|event| of_turn(event) && matches!(event.kind, TraceEventKind::Optimized { .. })),
+        "no other copy came meanwhile: {events:?}"
+    );
 }
 
 /// A hot loop that compares a string with `==`, which the plan inlines

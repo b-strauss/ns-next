@@ -802,7 +802,7 @@ pub enum RecompileWalkEnd {
     /// whose own copy that one would never enter.
     InlinedIntoACopyBelow,
     /// The next frame could not be optimized: no baseline code, a copy
-    /// already, refused, or run too rarely.
+    /// already, refused, a breakpoint in its body, or run too rarely.
     NotRecompilable,
     /// The next frame's plan would not inline the frame the walk came from.
     NotInlined,

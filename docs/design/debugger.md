@@ -3850,8 +3850,9 @@ any transfer exits at once and is not installed. The optimizing
 tier neither optimizes nor inlines a body with a patched slot: `optimize`
 puts a patched body's request off, re-arming its budget rather than
 recording a refusal, so that it is optimized once its breakpoints are
-gone; the snapshot tree's walk answers `CalleeFacts::Other` for a patched
-method callee, which the copy then calls, and neither inlines nor
+gone; the walk for the recompilee never goes up to a patched body, so that
+what runs above it gets its copy meanwhile; the snapshot tree's walk answers
+`CalleeFacts::Other` for a patched method callee, which the copy then calls, and neither inlines nor
 eliminates a patched block, whose closure is made and runs the block's
 own code. `Breakpoint` is a compact
 form only, never an
