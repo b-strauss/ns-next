@@ -1930,13 +1930,15 @@ fn pop_standing(
         let held = &mutator.jit.held[index];
         let header = step.next.header;
         let is_entry = frame.registers == held.entry;
-        let is_target = ends_in_it && target == Some(header);
-        let stops = if is_target {
-            !catches_a_return(&said.installed)
+        // Asked once a frame, since a passed one pays for it too.
+        let arrives = target.is_some_and(|target| !header.is_above(target));
+        let stops = if arrives {
+            !ends_in_it
+                || target != Some(header)
+                || !catches_a_return(&said.installed)
                 || (held.leaving.get(frame.registers)).is_some_and(LeavingFrame::was_opened)
         } else {
-            target.is_some_and(|target| !header.is_above(target))
-                || (said.installed.code.unwind_marker).is_some_and(stops_an_unwind)
+            (said.installed.code.unwind_marker).is_some_and(stops_an_unwind)
         };
         let was_pushed = is_entry && matches!(held.entered(), EnteredBy::APush(_));
         if stops || was_pushed || !end_objects(mutator, index, &step, said) {
@@ -1958,7 +1960,7 @@ fn pop_standing(
                 "internal: the pop of the frame above a stretch leaves the one below it on top"
             );
             held.view_below(&mut mutator.heap);
-            return if is_target {
+            return if arrives {
                 Popped::Target(ArrivedAbove::Interpreted)
             } else {
                 Popped::Stretch
@@ -1970,7 +1972,7 @@ fn pop_standing(
         if step.leaves {
             held.leaving.remove(frame.registers);
         }
-        if is_target {
+        if arrives {
             return Popped::Target(ArrivedAbove::Standing);
         }
     }
