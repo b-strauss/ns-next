@@ -1259,14 +1259,15 @@ crate::for_each_lowering! {
     // spec: runtime.unwind
     fn an_unwind_rebuilds_no_frame_it_ends_in(lowering) {
         let blocks = [("returns:", 1), ("falls:", 0), ("resumes:", 1), ("leaves:", 1)];
-        for (selector, blocks) in blocks {
-            let mut subject = Subject::new(ENDS_ALONE, lowering, false);
+        let tiers = [false, true].into_iter();
+        for (optimizes, (selector, blocks)) in tiers.flat_map(|tier| blocks.map(|one| (tier, one))) {
+            let mut subject = Subject::new(ENDS_ALONE, lowering, optimizes);
             subject.warm(selector, TURNS, TURNS);
             let counts = [20, 40, 80].map(|deep| {
                 subject.send("setDeep:", deep);
                 subject.send(selector, TURNS);
                 let ran = subject.send(selector, TURNS);
-                assert_eq!(ran.answer, TURNS, "{selector}");
+                assert_eq!(ran.answer, TURNS, "{selector}, {optimizes}");
                 let peeled = ran.after.frames_peeled - ran.before.frames_peeled;
                 let passed = ran.after.frames_passed - ran.before.frames_passed;
                 (peeled, passed)
@@ -1276,11 +1277,16 @@ crate::for_each_lowering! {
             }
             let turns = TURNS.unsigned_abs();
             let [(_, few), (_, more), (_, most)] = counts;
-            assert!(counts.iter().all(|(peeled, _)| *peeled == blocks * turns), "{selector}: {counts:?}");
-            assert_eq!(most - more, 2 * (more - few), "{selector}: {counts:?}");
-            // What is resumed is the signal, above all of them.
-            let passes = if selector == "resumes:" { 0 } else { 20 * turns };
-            assert_eq!(more - few, passes, "{selector}: {counts:?}");
+            assert!(counts.iter().all(|(peeled, _)| *peeled == blocks * turns), "{selector}, {optimizes}: {counts:?}");
+            assert_eq!(most - more, 2 * (more - few), "{selector}, {optimizes}: {counts:?}");
+            let passes = match selector {
+                // What is resumed is the signal, above all of them.
+                "resumes:" => 0,
+                // `leave:by:` inlines itself once: two calls are one frame.
+                "leaves:" if optimizes => 10 * turns,
+                _ => 20 * turns,
+            };
+            assert_eq!(more - few, passes, "{selector}, {optimizes}: {counts:?}");
         }
     }
 }
@@ -1376,7 +1382,9 @@ crate::for_each_lowering! {
                             let above = crate::jit::held::scope_above(mutator, frame);
                             if let Some(above) = above {
                                 crate::jit::held::read_all(mutator);
-                                let below = above.below(&mutator.heap).expect("it");
+                                let below = above
+                                    .below(&mutator.heap)
+                                    .expect("the frame asked about lies below the one found");
                                 assert!(below.is_scope_of(&mutator.heap, frame));
                             }
                             above.is_some()
